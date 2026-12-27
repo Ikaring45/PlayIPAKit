@@ -833,6 +833,11 @@ extension UIKitGuest {
             attributes[object,default:[:]]["qos"] = arg
         case ("NSOperationQueue","qualityOfService"): cpu.x[0] = attributes[object]?["qos"] ?? 17
         case ("NSOperationQueue","addOperationWithBlock:"): try enqueueOperation(arg,queue:object)
+        // The guest viewport is 390 by 844 points at a fixed 3x scale.
+        case ("UIScreen","nativeBounds"):
+            for (i,v) in [0.0,0.0,1170.0,2532.0].enumerated() { cpu.fp[i] = Int(bitPattern:UInt(v.bitPattern)) }
+        case ("UIScreen","nativeScale"), ("UIScreen","scale"): cpu.fp[0] = Int(Double(3).bitPattern)
+        case ("UIScreen","maximumFramesPerSecond"): cpu.x[0] = 60
         case ("UIDevice","currentDevice"):
             if collection.device == 0 { collection.device = try make(kind) }
             cpu.x[0] = collection.device

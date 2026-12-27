@@ -11,10 +11,11 @@ struct Frame {
     let pixels: Data
     var screen: GuestScreen?
     var session: GuestSession?
+    var frameworkCalls = [String:Int]()
 }
 
 enum Interpreter {
-    static func run(_ raw: Data, input: UInt32 = 0, storyboard: Storyboard? = nil, sceneDelegate: String? = nil) throws -> Frame {
+    static func run(_ raw: Data, input: UInt32 = 0, storyboard: Storyboard? = nil, sceneDelegate: String? = nil, framework:(String) throws -> Data? = { _ in nil }) throws -> Frame {
         let data = try MachImage.thin(raw)
         return try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Frame in
             func word(_ offset: Int) throws -> UInt32 {
@@ -40,6 +41,7 @@ enum Interpreter {
             }
             guard var pc = entry, pc >= end, pc % 4 == 0 else { throw Stop("LC_MAINが見つかりません") }
             let image = try MachImage(data)
+            try image.link(framework)
             if image.sections["__stubs"] != nil || image.sections["__objc_classlist"] != nil {
                 return try UIKitGuest(image).run(storyboard:storyboard,sceneDelegate:sceneDelegate)
             }

@@ -12,6 +12,14 @@ final class SwiftUIRuntime {
     var body = 0, app = 0, result = 0, metadata = 0
     var viewBody = 0, instance = 0, textStorage = 0
     var vertical = false, insideLabel = false
+    struct Style {
+        var size = 17.0
+        var color = "blackColor"
+    }
+    var styles = [Int:Style]()
+    var stack = false, showingDetail = false
+    var destination: GuestLabel?
+    var root: GuestScreen?
     var buttonTitle: String?
     var state = [Int:UInt8]()
 }
@@ -49,7 +57,7 @@ extension UIKitGuest {
 
     private func textValue(_ address:Int) throws -> String {
         let modifiers = try cpu.read(address &+ 24,8)
-        guard (image.imports[modifiers] == "__swiftEmptyArrayStorage" || modifiers == ui.textStorage),
+        guard (image.imports[modifiers] == "__swiftEmptyArrayStorage" || modifiers == ui.textStorage || ui.styles[modifiers] != nil),
               try cpu.read(address &+ 16,1) == 0 else {
             throw Stop("未対応の SwiftUI View または Text 修飾子")
         }
@@ -59,11 +67,12 @@ extension UIKitGuest {
     private func captureTitle(_ closure:SwiftUIRuntime.Closure) throws -> String {
         guard !ui.insideLabel else { throw Stop("ボタンの入れ子は未対応です") }
         ui.insideLabel = true
-        let registers = cpu.x, floatRegisters = cpu.fp, position = cpu.pc
+        let registers = cpu.x, floatRegisters = cpu.fp, high = cpu.fpHigh, position = cpu.pc
         defer {
             ui.insideLabel = false
             cpu.x = registers
             cpu.fp = floatRegisters
+            cpu.fpHigh = high
             cpu.pc = position
         }
         let buffer = try make("SwiftUI.Label")
@@ -76,6 +85,35 @@ extension UIKitGuest {
     func swiftCall(_ symbol: String) throws -> Bool {
         let x = cpu.x
         switch symbol {
+        case "_$s7SwiftUI4FontV5titleACvgZ":
+            cpu.x[0] = try make("title")
+        case "_$s7SwiftUI5ColorV5greenACvgZ", "_$s7SwiftUI5ColorV6orangeACvgZ":
+            cpu.x[0] = try make(symbol.contains("green") ? "systemGreenColor" : "systemOrangeColor")
+        case "_$s7SwiftUI4TextV4fontyAcA4FontVSgF", "_$s7SwiftUI4TextV15foregroundColoryAcA0E0VSgF":
+            guard ui.styles[x[4]] != nil || x[4] == ui.textStorage || image.imports[x[4]] == "__swiftEmptyArrayStorage"
+                else { throw Stop("未対応の Text 修飾子") }
+            var style = ui.styles[x[4]] ?? .init()
+            switch type(x[0]) {
+            case "title": style.size = 28
+            case "systemGreenColor","systemOrangeColor": style.color = type(x[0])
+            default: throw Stop("未対応の書式")
+            }
+            let token = try make("Text.Style")
+            ui.styles[token] = style
+            cpu.x[0] = x[1]
+            cpu.x[1] = x[2]
+            cpu.x[2] = x[3]
+            cpu.x[3] = token
+        case "_$s7SwiftUI15NavigationStackV4rootACyAA0C4PathVq_Gq_yXE_tcAFRszrlufC":
+            guard !ui.stack, x[0] != 0 else { throw Stop("未対応の NavigationStack") }
+            ui.stack = true
+            cpu.x[20] = x[1]
+            cpu.continuation = x[0]
+        case "_$s7SwiftUI14NavigationLinkV11destination5labelACyxq_Gq__xyXEtcfC":
+            guard ui.stack, ui.buttonTitle == nil else { throw Stop("未対応の NavigationLink") }
+            ui.destination = try textLabel(x[0])
+            ui.buttonTitle = try captureTitle(.init(x[1],x[2]))
+            try cpu.write(x[8],try make("NavigationLink"),8)
         case "_swift_getWitnessTable":
             // A conformance descriptor is the guest handle for these witness lookups.
             guard x[0] != 0 else { throw Stop("空のプロトコル準拠です") }
@@ -166,6 +204,36 @@ extension UIKitGuest {
         try cpu.execute(closure.entry,call:dispatch)
     }
 
+    private func textLabel(_ address:Int) throws -> GuestLabel {
+        var label = GuestLabel()
+        label.text = try textValue(address)
+        label.alignment = 1
+        if let style = ui.styles[try cpu.read(address &+ 24,8)] {
+            label.fontSize = style.size
+            label.color = style.color
+        }
+        let height = ceil(label.fontSize * 1.28)
+        label.rect = [15,422-height/2,360,height]
+        return label
+    }
+
+    func swiftTap(_ button:Int) throws -> Frame {
+        guard let detail = ui.destination, let root = ui.root else {
+            guard button == 1 else { throw Stop("操作対象がありません") }
+            return try swiftFrame(tapped:true)
+        }
+        guard button == (ui.showingDetail ? 2 : 1) else { throw Stop("無効な画面操作") }
+        ui.showingDetail.toggle()
+        var frame = Frame(value:0,steps:cpu.steps,pixels:Data())
+        var back = GuestLabel()
+        back.text = "‹ 戻る"
+        back.color = "systemBlueColor"
+        back.rect = [16,20,100,44]
+        back.button = 2
+        frame.screen = ui.showingDetail ? GuestScreen(depth:1,labels:[detail,back]) : root
+        return frame
+    }
+
     func swiftFrame(tapped:Bool) throws -> Frame {
         guard let descriptor = ui.conformance else { throw Stop("SwiftUI App 未初期化") }
         if tapped {
@@ -188,6 +256,8 @@ extension UIKitGuest {
         ui.action = nil
         ui.buttonTitle = nil
         ui.vertical = false
+        ui.stack = false
+        ui.destination = nil
         cpu.x[31] = argv
         try cpu.write(ui.result+24,0,8)
         if ui.instance == 0 {
@@ -208,10 +278,8 @@ extension UIKitGuest {
         if ui.vertical {
             spacing = Double(bitPattern:UInt64(bitPattern:Int64(try cpu.read(ui.result+8,8))))
             guard spacing.isFinite, abs(spacing) < 400 else { throw Stop("VStack の間隔が不正です") }
-            var heading = GuestLabel()
-            heading.alignment = 1
-            heading.text = try textValue(ui.result+24)
-            heading.rect = [15,422-spacing/2-22,360,22]
+            var heading = try textLabel(ui.result+24)
+            heading.rect[1] = 422-spacing/2-heading.rect[3]
             labels.append(heading)
         }
         var item = GuestLabel()
@@ -221,11 +289,13 @@ extension UIKitGuest {
             item.text = title
             item.button = 1
             item.color = "systemBlueColor"
-        } else { item.text = try textValue(ui.result) }
+        } else { item = try textLabel(ui.result) }
         labels.append(item)
         var frame = Frame(value:0,steps:cpu.steps,pixels:Data())
         frame.screen = GuestScreen(labels:labels)
-        if !tapped && ui.action != nil { frame.session = GuestSession(self) }
+        ui.root = frame.screen
+        frame.frameworkCalls = cpu.frameworkCalls
+        if !tapped && (ui.action != nil || ui.destination != nil) { frame.session = GuestSession(self) }
         return frame
     }
 }

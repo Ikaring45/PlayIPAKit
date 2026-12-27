@@ -2,7 +2,12 @@ import Foundation
 
 /// All addresses below belong to the guest. No guest pointer is a host pointer.
 final class MachImage {
-    let bytes: Data
+    private(set) var bytes: Data
+    var dependencies = [String]()
+    private var sources = [Int:Int]()
+    private var exports = [String:Int]()
+    private(set) var links = [Int:Int]()
+    private(set) var modules = [Int:String]()
     var sections = [String: (address: Int, size: Int)]()
     var segments = [(address: Int, offset: Int, size: Int)]()
     var imports = [Int: String]()
@@ -50,7 +55,7 @@ final class MachImage {
 
     init(_ data: Data) throws {
         bytes = data
-        var p = 32, symbols = 0, strings = 0, indirect = 0, fixups = 0
+        var p = 32, symbols = 0, symbolCount = 0, strings = 0, indirect = 0, fixups = 0
         var bind = 0, bindSize = 0
         var tables = [(address: Int, count: Int, stride: Int, first: Int, stub: Bool)]()
         let n = try read(16)
@@ -78,9 +83,15 @@ final class MachImage {
                         if step > 0 { tables.append((address,span/step,step,try read(q+68),kind == 8)) }
                     }
                 }
-            case 2: symbols = try read(p+8); strings = try read(p+16)
+            case 2: symbols = try read(p+8); symbolCount = try read(p+12); strings = try read(p+16)
+            case 0xc, 0x80000018, 0x8000001f, 0x80000023:
+                let index = try read(p+8)
+                guard index < length, dependencies.count < 512 else { throw Stop("ライブラリ参照が不正です") }
+                dependencies.append(try string(p+index,limit:min(2048,length-index)))
             case 11: indirect = try read(p+56)
             case 0x80000028: start = try read(p+8)
+            case 0x2c,0x21:
+                guard length >= 20, try read(p+16) == 0 else { throw Stop("暗号化された実行ファイルは非対応です") }
             case 0x80000034: fixups = try read(p+8)
             case 0x80000022, 0x22: bind = try read(p+16); bindSize = try read(p+20)
             default: break
@@ -88,7 +99,18 @@ final class MachImage {
             p += length
         }
         start += base
-        guard sections["__objc_classlist"] != nil || sections["__stubs"] != nil else { return }
+        if try read(12) == 6, symbols > 0 {
+            guard symbolCount <= 200000 else { throw Stop("Framework シンボル数超過") }
+            for i in 0..<symbolCount {
+                let row = symbols + 16*i
+                guard try read(row+4,1) & 0xef == 0x0f else { continue }
+                let name = try string(strings+read(row))
+                let address = try read(row+8,8)
+                if let text = sections["__text"], address >= text.address && address < text.address + text.size {
+                    exports[name] = address
+                }
+            }
+        }
         if indirect != 0, symbols != 0 {
             var budget = 200000
             for table in tables {
@@ -100,12 +122,44 @@ final class MachImage {
                     let name = try string(strings + read(symbols+16*index))
                     let a = table.address + i*table.stride
                     imports[a] = name
+                    sources[a] = try read(symbols+16*index+7,1)
                     if !table.stub { relocated[a] = a }
                 }
             }
         }
         if fixups != 0 { try chains(fixups) }
         else if bindSize > 0 { try bindings(bind,bindSize) }
+    }
+
+    // Map each library into a distinct guest address range. No host loader is involved.
+    func link(_ provider:(String) throws -> Data?) throws {
+        for (number,name) in dependencies.enumerated() {
+            guard name.hasPrefix("@rpath/") || name.hasPrefix("@executable_path/Frameworks/") else { continue }
+            let relative = String(name.dropFirst(name.hasPrefix("@rpath/") ? 7 : 28))
+            let parts = relative.split(separator:"/",omittingEmptySubsequences:false)
+            guard parts.count == 2, parts[0].hasSuffix(".framework"), !parts[1].isEmpty,
+                  parts[0] == parts[1] + ".framework" else { continue }
+            guard let data = try provider(relative) else { throw Stop("同梱 Framework がありません: " + relative) }
+            guard modules.count < 16, bytes.count + data.count <= 192<<20 else { throw Stop("Framework 容量超過") }
+            let lib = try MachImage(MachImage.thin(data))
+            guard try lib.read(0) == 0xfeedfacf, try lib.read(4) == 0x0100000c, try lib.read(12) == 6,
+                  lib.base == 0, lib.segments.allSatisfy({ $0.address+$0.size < 0x10000000 }),
+                  lib.sections["__text"] != nil else { throw Stop("未対応の Framework 形式: " + relative) }
+            let slide = 0x200000000 + modules.count * 0x10000000
+            let file = bytes.count
+            modules[slide] = relative
+            bytes.append(lib.bytes)
+            for s in lib.segments { segments.append((slide+s.address,file+s.offset,s.size)) }
+            for (a,sym) in lib.imports where a >= 0 && a < 0x10000000 { imports[slide+a] = sym }
+            for (a,v) in lib.relocated where a >= 0 && a < 0x10000000 && v >= 0 && v < 0x10000000 {
+                relocated[slide+a] = slide+v
+            }
+            for (a,ordinal) in sources where ordinal == number+1 {
+                if let sym = imports[a], let target = lib.exports[sym] {
+                    links[a] = slide + target
+                }
+            }
+        }
     }
 
     private func chains(_ p: Int) throws {
@@ -132,6 +186,7 @@ final class MachImage {
                         let off = table + index * [0,4,8,16][format]
                         let name = try format == 3 ? read(off+4) : read(off) >> 9
                         imports[a] = try string(names+name)
+                        sources[a] = try read(off,format == 3 ? 2 : 1)
                         relocated[a] = a
                     } else {
                         relocated[a] = (bits & 0xfffffffff) + (encoding == 6 ? base : 0)

@@ -10,10 +10,22 @@ final class ModernTests: XCTestCase {
         guard let folder = ProcessInfo.processInfo.environment["MODERN_IPAS"] else {
             throw XCTSkip("Run Modern to build iOS apps and render their guest screens")
         }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at:root) }
-        let store = Library(root:root)
-        let expected: [String:[[String]]] = [
+        try await exercise(folder,expected:modern)
+    }
+
+    func testAdvancedApps() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["ADVANCED_IPAS"] else {
+            throw XCTSkip("Run Advanced to build navigation and framework samples")
+        }
+        let tickets = [["Ticket 210"],["Close ticket"],["Ticket 210"]]
+        try await exercise(folder,expected:[
+            "Routes":tickets, "Modal":tickets,
+            "Travel":[["Travel journal","Open trip"],["Niigata Station","‹ 戻る"],["Travel journal","Open trip"]],
+            "Styled":[["Offline","Connect"],["Connected","Disconnect"],["Offline","Connect"]]
+        ])
+    }
+
+    private let modern: [String:[[String]]] = [
             "Panel":[["Hello, world!","Continue"],["Welcome back","Reset"],["Hello, world!","Continue"]],
             "Welcome":[["Hello, world!"]],
             "Greeting":[["Hello from SwiftUI"]],
@@ -21,6 +33,11 @@ final class ModernTests: XCTestCase {
             "SceneDemo":[["Scene connected"],["Scene tapped"]],
             "Layout":[["Ready","Press here"],["Action received","Storyboard tapped"]]
         ]
+
+    private func exercise(_ folder:String,expected:[String:[[String]]]) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = Library(root:root)
         for name in expected.keys.sorted() {
             let url = URL(fileURLWithPath:folder).appendingPathComponent(name + ".ipa")
             let item = try store.add(url)
@@ -32,10 +49,21 @@ final class ModernTests: XCTestCase {
                     let session = try XCTUnwrap(frame.session)
                     let previous = frame.steps
                     frame = try await session.tap(id)
-                    XCTAssertGreaterThan(frame.steps,previous)
+                    if name != "Travel" { XCTAssertGreaterThan(frame.steps,previous) }
                 }
                 let screen = try XCTUnwrap(frame.screen)
                 XCTAssertEqual(screen.labels.map(\.text),text,name)
+                if name == "Styled" {
+                    XCTAssertEqual(screen.labels.first?.fontSize,28)
+                    XCTAssertEqual(screen.labels.first?.color,index == 1 ? "systemGreenColor" : "systemOrangeColor")
+                }
+                if ["Routes","Modal","Travel"].contains(name) {
+                    XCTAssertEqual(screen.depth,index % 2)
+                }
+                if ["Routes","Modal"].contains(name) {
+                    XCTAssertEqual(frame.frameworkCalls["_ticketLabel"],1)
+                    XCTAssertEqual(frame.frameworkCalls["_ticketPrice"] ?? 0,index > 0 ? 1 : 0)
+                }
                 if name == "Layout" {
                     XCTAssertEqual(try screen.rectangles(width:390,height:844),[[20,334,350,48],[32,406,326,58]])
                     XCTAssertEqual(try screen.rectangles(width:768,height:1024),[[20,424,728,48],[32,496,704,58]])

@@ -86,13 +86,17 @@ public struct PlayIPAView: View {
                                     throw error
                                 }
                             }
-                        }.disabled(busy)
+                        }
+                        .id(screen.depth)
+                        .transition(.opacity)
+                        .disabled(busy)
                     } else if let image = result.image {
                         Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 480)
                     }
                     if result.frame.screen == nil { Text("戻り値  \(result.frame.value)").font(.title2.bold()) }
                     Text("\(result.frame.steps) ステップ").monospacedDigit()
-                }.padding().navigationTitle(result.name)
+                }.animation(.easeInOut(duration:0.22),value:result.frame.screen?.depth)
+                .padding().navigationTitle(result.name)
                     .toolbar { Button("閉じる") { output = nil } }
             }
         }

@@ -8,6 +8,7 @@ struct GuestLabel {
     var rect = [0.0,0.0,390.0,844.0]
 }
 struct GuestScreen {
+    var depth = 0
     var layout: ConstraintLayout?
     func rectangles(width:Double, height:Double) throws -> [[Double]] {
         let frames = labels.map { $0.rect }
@@ -30,6 +31,7 @@ final class UIKitGuest {
     var delegate = 0, visible = 0, appMain = false
     var actions = [Int:(target:Int, selector:String)]()
     var layout: ConstraintLayout?
+    var navigation = GuestNavigation()
     var argv = 0
     var pendingOutlets = [(Int,String,Int)]()
 
@@ -116,7 +118,7 @@ final class UIKitGuest {
             cpu.x[0] = metadata
         case "_objc_msgSendSuper2":
             let selector = try image.cString(cpu.x[1])
-            guard selector == "viewDidLoad" else { throw Stop("未対応の super 呼び出し \(selector)") }
+            guard ["viewDidLoad","viewWillAppear:","viewDidAppear:","viewWillDisappear:","viewDidDisappear:"].contains(selector) else { throw Stop("未対応の super 呼び出し \(selector)") }
             cpu.x[0] = try cpu.read(id,8)
         case "_objc_opt_self", "_swift_getObjCClassFromMetadata", "_swift_bridgeObjectRetain",
              "_swift_beginAccess", "_swift_endAccess", "_swift_bridgeObjectRelease", "_swift_release",
@@ -152,6 +154,7 @@ final class UIKitGuest {
             guard symbol == "_objc_msgSend" || symbol.hasPrefix("_objc_msgSend$") else { throw Stop("未対応の外部関数 \(symbol)") }
             let selector = try symbol == "_objc_msgSend" ? image.cString(cpu.x[1]) : String(symbol.dropFirst(14))
             if id == 0 { return }
+            if let value = try navigation.route(id,selector,arg) { cpu.x[0] = value; return }
             switch selector {
             case "class", "init", "retain", "release", "autorelease": break
             case "new", "alloc": cpu.x[0] = try make(kind)
@@ -248,15 +251,13 @@ final class UIKitGuest {
         for (controller,setter,value) in pendingOutlets {
             try invoke(controller,setter,value)
         }
-        if let controller = attributes[visible]?["setRootViewController:"] {
-            try invoke(controller,"viewDidLoad",0,optional:true)
-        }
+        try updateController()
         cpu.x[0] = launched
         var frame = try snapshot()
         if !actions.isEmpty { frame.session = GuestSession(self) }
         return frame
     }
-    private func invoke(_ target:Int, _ selector:String, _ argument:Int, optional:Bool = false, second:Int = 0) throws {
+    func invoke(_ target:Int, _ selector:String, _ argument:Int, optional:Bool = false, second:Int = 0) throws {
         guard let cls = classes.first(where: { $0.value == type(target) })?.key,
               let entry = try method(cls,selector) else {
             if optional { return }
@@ -269,15 +270,17 @@ final class UIKitGuest {
         try cpu.execute(entry,call:dispatch)
     }
     func tap(_ button: Int) throws -> Frame {
-        if ui.conformance != nil, button == 1 { return try swiftFrame(tapped:true) }
-        guard let action = actions[button] else { throw Stop("未対応のボタン操作です") }
+        if ui.conformance != nil { return try swiftTap(button) }
+        guard let view = attributes[navigation.current]?["view"], children[view]?.contains(button) == true,
+              let action = actions[button] else { throw Stop("未対応のボタン操作です") }
         try invoke(action.target,action.selector,button)
+        try updateController()
+        cpu.x[0] = 0
         return try snapshot()
     }
     private func snapshot() throws -> Frame {
-        guard visible != 0, let controller = attributes[visible]?["setRootViewController:"],
-              let view = attributes[controller]?["view"] else { throw Stop("表示可能なルートビューがありません") }
-        var screen = GuestScreen(layout:layout)
+        guard visible != 0, let view = attributes[navigation.current]?["view"] else { throw Stop("表示可能なルートビューがありません") }
+        var screen = GuestScreen(depth:navigation.depth,layout:layout)
         if let color = attributes[view]?["setBackgroundColor:"] { screen.background = type(color) }
         for child in children[view] ?? [] {
             if var label = labels[child] {
@@ -290,6 +293,7 @@ final class UIKitGuest {
             for i in screen.labels.indices { screen.labels[i].rect = rects[i] }
         }
         var frame = Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data())
+        frame.frameworkCalls = cpu.frameworkCalls
         frame.screen = screen
         return frame
     }

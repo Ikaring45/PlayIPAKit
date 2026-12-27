@@ -1,14 +1,10 @@
 name: Advanced
 on:
   workflow_dispatch:
-    inputs:
-      runner:
-        type: choice
-        options: [macos-15, macos-15-intel]
-        default: macos-15
 jobs:
-  build:
-    runs-on: ${{ inputs.runner }}
+  fixtures:
+    # Intel CI failed in Metal initialization while rendering guest screens.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - run: bash Examples/build-advanced.sh
@@ -17,3 +13,12 @@ jobs:
         with:
           name: Advanced
           path: '*.ipa'
+
+      - run: ADVANCED_IPAS="$PWD" swift test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Screens
+          path: '*.png'
+      - run: xcodebuild -scheme PlayIPAKit -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+

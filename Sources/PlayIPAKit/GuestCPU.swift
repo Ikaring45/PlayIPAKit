@@ -3,6 +3,7 @@ import Foundation
 final class GuestCPU {
     let image: MachImage
     var x = Array(repeating: 0, count: 32)
+    var fpHigh = Array(repeating: 0, count: 32)
     var fp = Array(repeating: 0, count: 32)
     var stack = Data(count: 512*1024)
     // Bounded backing store for guest object fields, with no host pointer access.
@@ -15,6 +16,7 @@ final class GuestCPU {
     }
     let low = 0x700000000
     var pc = 0, steps = 0
+    var frameworkCalls = [String:Int]()
     var zero = false, negative = false, carry = false, overflow = false
     init(_ image: MachImage) {
         self.image = image
@@ -74,6 +76,11 @@ final class GuestCPU {
         while pc != 0 {
             steps += 1
             guard steps <= 500000 else { throw Stop("50万命令の上限に達しました") }
+            if let address = image.links[pc], let name = image.imports[pc] {
+                frameworkCalls[name,default:0] += 1
+                pc = address
+                continue
+            }
             if let name = image.imports[pc] {
                 try call(name)
                 pc = continuation ?? x[30]
@@ -143,6 +150,10 @@ final class GuestCPU {
                 set(a &- (b >> 32))
             case _ where op & 0xffe0fc00 == 0x8b20c000:
                 set(x[n] &+ signed(b,32))
+            case _ where op & 0x7fe00000 == 0x1b000000:
+                let accumulator = op>>10 & 31
+                let v = accumulator == 31 ? 0 : x[accumulator]
+                set(op & 0x8000 == 0 ? v &+ (a &* b) : v &- (a &* b))
             case _ where op & 0x7fe0fc00 == 0x0a200000: set(a & ~b)
             case _ where op & 0x7fe00c00 == 0x1a800000:
                 set(condition(op>>12 & 15) ? a : b)
@@ -205,6 +216,16 @@ final class GuestCPU {
                     let value = try read(address,size)
                     if d != 31 { x[d] = value }
                 } else { try write(address,d == 31 ? 0 : x[d],size) }
+            case _ where op & 0xff800000 == 0x3d800000 || op & 0xffa00c00 == 0x3c800000:
+                let offset = op & 0x1000000 != 0 ? (op>>10 & 4095)*16 : signed(op>>12,9)
+                let address = x[n] &+ offset
+                if op & 0x400000 != 0 {
+                    fp[d] = try read(address,8)
+                    fpHigh[d] = try read(address &+ 8,8)
+                } else {
+                    try write(address,fp[d],8)
+                    try write(address &+ 8,fpHigh[d],8)
+                }
             case _ where op & 0x3b000000 == 0x39000000 || op & 0x3b200000 == 0x38000000:
                 let size = 1 << (op>>30), simd = op & 0x4000000 != 0
                 let scaled = op & 0x1000000 != 0, mode = scaled ? 0 : (op>>10 & 3)
@@ -214,7 +235,7 @@ final class GuestCPU {
                     try write(address,simd ? fp[d] : (d == 31 ? 0 : x[d]),size)
                 } else {
                     let v = try read(address,size)
-                    if simd { fp[d] = v }
+                    if simd { fp[d] = v; fpHigh[d] = 0 }
                     else if d != 31 { x[d] = op & 0x800000 != 0 ? signed(v,size*8) : v }
                 }
                 if mode == 1 || mode == 3 { x[n] &+= delta }

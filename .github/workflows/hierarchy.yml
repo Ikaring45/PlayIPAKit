@@ -1,0 +1,16 @@
+name: Hierarchy
+on:
+  workflow_dispatch:
+jobs:
+  fixtures:
+    # Intel CI failed in Metal initialization while rendering guest screens.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash Examples/build-hierarchy.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Hierarchy
+          path: '*.ipa'
+

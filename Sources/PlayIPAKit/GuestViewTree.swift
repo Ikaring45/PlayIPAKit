@@ -24,8 +24,9 @@ extension UIKitGuest {
     // with the same view tree used by the renderer and hit testing.
     func backingLayer(_ view:Int) throws -> Int {
         if let layer = attributes[view]?["layer"] { return layer }
-        let layer = try make("CALayer")
-        attributes[layer] = ["owner":view,"delegate":view]
+        let layer = try makeViewLayer(view)
+        attributes[layer,default:[:]]["owner"] = view
+        attributes[layer,default:[:]]["delegate"] = view
         attributes[view,default:[:]]["layer"] = layer
         return layer
     }
@@ -35,7 +36,7 @@ extension UIKitGuest {
         let rect = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
         guard rect.allSatisfy({ $0.isFinite && abs($0) < 100000 }) else { throw Stop("不正なフレーム") }
         viewFrames[id] = rect
-        if kind == "UILabel" || kind == "UIButton" {
+        if kind == "UILabel" || kind == "UIButton" || labels[id] != nil {
             labels[id,default:GuestLabel()].rect = rect
         }
     }
@@ -95,6 +96,11 @@ extension UIKitGuest {
                 } else if let color = attributes[id]?["setBackgroundColor:"] {
                     label.background = try displayColor(color)
                 }
+                let state = attributes[id]?["controlState"] ?? 0
+                if let color = attributes[id]?["titleColor"+String(state)] ?? attributes[id]?["titleColor0"] {
+                    label.color = try displayColor(color)
+                }
+                if state & 2 != 0 { label.button = nil }
                 result.append(label)
             }
             for child in children[id] ?? [] {

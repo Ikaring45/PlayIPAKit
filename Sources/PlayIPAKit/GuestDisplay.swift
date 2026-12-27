@@ -46,6 +46,8 @@ struct GuestDisplay: View {
                         .font(.system(size: label.fontSize,weight: label.bold ? .bold : .regular))
                         .foregroundStyle(color(label.color))
                         .lineLimit(1)
+                        .padding(EdgeInsets(top:label.contentInsets[0], leading:label.contentInsets[1],
+                                            bottom:label.contentInsets[2], trailing:label.contentInsets[3]))
                         .frame(width: max(0,r[2]), height: max(0,r[3]),
                                alignment: label.alignment == 1 ? .center : label.alignment == 2 ? .trailing : .leading)
                         .background(color(label.background))

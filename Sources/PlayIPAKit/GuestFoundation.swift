@@ -1077,7 +1077,98 @@ extension UIKitGuest {
                 try cpu.write(cpu.x[2+i],Int(truncatingIfNeeded:values[i].bitPattern),8)
             }
             cpu.x[0] = 1
+        case ("UIColor","CGColor"):
+            let color = try resolvedColor(object)
+            guard let rgba = collection.rgba[color] else { throw Stop("未対応の CGColor 形式") }
+            if attributes[color]?["CGColor"] == nil {
+                let ref = try make("CGColor")
+                collection.rgba[ref] = rgba
+                attributes[color,default:[:]]["CGColor"] = ref
+            }
+            cpu.x[0] = attributes[color]?["CGColor"] ?? 0
+        case ("UIColor","colorWithCGColor:"), ("UIColor","initWithCGColor:"):
+            guard let rgba = collection.rgba[arg], type(arg) == "CGColor" else { throw Stop("不明な CGColor") }
+            let ref = try selector.hasPrefix("init") ? object : make("UIColor")
+            collection.rgba[ref] = rgba
+            attributes[ref,default:[:]]["CGColor"] = arg
+            cpu.x[0] = ref
         case ("UIColor","copy"), ("UIColor","copyWithZone:"): cpu.x[0] = object
+        case ("UIFont","systemFontOfSize:"), ("UIFont","boldSystemFontOfSize:"),
+             ("UIFont","systemFontOfSize:weight:"), ("UIFont","italicSystemFontOfSize:"):
+            let size = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            let weight = selector.hasSuffix("weight:") ? Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[1])) :
+                (selector.hasPrefix("bold") ? 0.4 : 0)
+            guard size.isFinite, (0...4096).contains(size), weight.isFinite else { throw Stop("フォント値が不正です") }
+            let font = try make("UIFont")
+            attributes[font] = ["size":Int(truncatingIfNeeded:(size == 0 ? 17.0 : size).bitPattern),
+                                "weight":Int(truncatingIfNeeded:weight.bitPattern),
+                                "italic":selector.hasPrefix("italic") ? 1 : 0]
+            cpu.x[0] = font
+        case ("UIFont","pointSize"):
+            cpu.fp[0] = attributes[object]?["size"] ?? Int(17.0.bitPattern)
+            cpu.fpHigh[0] = 0
+        case ("UIFont","copy"), ("UIFont","copyWithZone:"): cpu.x[0] = object
+        case ("UIButton","titleLabel"):
+            if attributes[object]?["titleLabel"] == nil {
+                let label = try make("UILabel")
+                attributes[label] = ["buttonOwner":object]
+                attributes[object,default:[:]]["titleLabel"] = label
+            }
+            cpu.x[0] = attributes[object]?["titleLabel"] ?? 0
+        case ("UILabel","setFont:"):
+            guard arg == 0 || type(arg) == "UIFont" else { throw Stop("未対応のフォント") }
+            attributes[object,default:[:]]["font"] = arg
+            let view = attributes[object]?["buttonOwner"] ?? object
+            let size = attributes[arg]?["size"] ?? Int(17.0.bitPattern)
+            labels[view,default:GuestLabel()].fontSize = min(160, max(1, Double(bitPattern:UInt64(truncatingIfNeeded:size))))
+            labels[view]?.bold = Double(bitPattern:UInt64(truncatingIfNeeded:attributes[arg]?["weight"] ?? 0)) >= 0.3
+        case ("UILabel","font"):
+            if attributes[object]?["font"] == nil {
+                let font = try make("UIFont")
+                let view = attributes[object]?["buttonOwner"] ?? object
+                attributes[font] = ["size":Int((labels[view]?.fontSize ?? 17.0).bitPattern)]
+                attributes[object,default:[:]]["font"] = font
+            }
+            cpu.x[0] = attributes[object]?["font"] ?? 0
+        case ("UIButton","adjustsImageWhenHighlighted"), ("UIButton","adjustsImageWhenDisabled"),
+             ("UIButton","showsTouchWhenHighlighted"):
+            cpu.x[0] = attributes[object]?[selector] ?? (selector == "showsTouchWhenHighlighted" ? 0 : 1)
+        case ("UIButton","setAdjustsImageWhenHighlighted:"), ("UIButton","setAdjustsImageWhenDisabled:"),
+             ("UIButton","setShowsTouchWhenHighlighted:"):
+            let key = selector.dropFirst(3).prefix(1).lowercased() + selector.dropFirst(4).dropLast()
+            attributes[object,default:[:]][key] = arg & 1
+        case ("UIButton","setContentEdgeInsets:"):
+            let values = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+            guard values.allSatisfy({ $0.isFinite && abs($0) < 100000 }) else { throw Stop("ボタン余白の値が不正です") }
+            labels[object,default:GuestLabel()].contentInsets = values
+        case ("UIButton","contentEdgeInsets"):
+            let values = labels[object]?.contentInsets ?? [0,0,0,0]
+            for i in 0..<4 {
+                cpu.fp[i] = Int(truncatingIfNeeded:values[i].bitPattern)
+                cpu.fpHigh[i] = 0
+            }
+        case ("UIButton","state"), ("UIControl","state"):
+            cpu.x[0] = attributes[object]?["controlState"] ?? 0
+        case ("UIButton","isEnabled"), ("UIControl","isEnabled"),
+             ("UIButton","isSelected"), ("UIControl","isSelected"),
+             ("UIButton","isHighlighted"), ("UIControl","isHighlighted"),
+             ("UIButton","setEnabled:"), ("UIControl","setEnabled:"),
+             ("UIButton","setSelected:"), ("UIControl","setSelected:"),
+             ("UIButton","setHighlighted:"), ("UIControl","setHighlighted:"):
+            let bit = selector.contains("Enabled") ? 2 : selector.contains("Selected") ? 4 : 1
+            let state = attributes[object]?["controlState"] ?? 0
+            if selector.hasPrefix("set") {
+                let active = (arg & 255 != 0) != (bit == 2)
+                attributes[object,default:[:]]["controlState"] = active ? state | bit : state & ~bit
+            } else { cpu.x[0] = (state & bit != 0) != (bit == 2) ? 1 : 0 }
+        case ("UIView","backgroundColor"), ("UIWindow","backgroundColor"), ("UILabel","backgroundColor"),
+             ("UIButton","backgroundColor"), ("UIControl","backgroundColor"), ("UIScrollView","backgroundColor"),
+             ("UIImageView","backgroundColor"):
+            cpu.x[0] = attributes[object]?["setBackgroundColor:"] ?? 0
+        case ("UIView","setBackgroundColor:"), ("UIWindow","setBackgroundColor:"), ("UILabel","setBackgroundColor:"),
+             ("UIButton","setBackgroundColor:"), ("UIControl","setBackgroundColor:"), ("UIScrollView","setBackgroundColor:"),
+             ("UIImageView","setBackgroundColor:"):
+            attributes[object,default:[:]][selector] = arg
         case ("UIView","layer"), ("UIWindow","layer"), ("UILabel","layer"), ("UIButton","layer"),
              ("UIControl","layer"), ("UIScrollView","layer"), ("UIImageView","layer"):
             cpu.x[0] = try backingLayer(object)
@@ -1856,10 +1947,15 @@ extension UIKitGuest {
             cpu.x[0] = try equal(object,arg) ? 1 : 0
         case ("NSDictionary","count"), ("NSMutableDictionary","count"):
             cpu.x[0] = collection.dictionaries[object]?.count ?? 0
-        case ("NSMutableDictionary","removeObjectForKey:"):
+        case ("NSCache","setObject:forKey:"), ("NSCache","setObject:forKey:cost:"):
+            guard arg != 0, second != 0 else { throw Stop("空のキャッシュ項目") }
+            let k = try key(second)
+            if collection.dictionaries[object]?[k] == nil { try charge(1) }
+            collection.dictionaries[object,default:[:]][k] = arg
+        case ("NSCache","removeObjectForKey:"), ("NSMutableDictionary","removeObjectForKey:"):
             let k = try key(arg)
             collection.dictionaries[object]?.removeValue(forKey:k)
-        case ("NSMutableDictionary","removeAllObjects"):
+        case ("NSCache","removeAllObjects"), ("NSMutableDictionary","removeAllObjects"):
             collection.dictionaries[object] = [:]
         case ("NSDictionary","mutableCopy"), ("NSMutableDictionary","mutableCopy"),
              ("NSMutableDictionary","copy"), ("NSMutableDictionary","copyWithZone:"):
@@ -1871,7 +1967,7 @@ extension UIKitGuest {
             let name = try text(arg)
             guard !name.hasPrefix("@") else { throw Stop("未対応の KVC キー") }
             cpu.x[0] = collection.dictionaries[object]?["s" + name] ?? 0
-        case ("NSDictionary","objectForKey:"), ("NSMutableDictionary","objectForKey:"),
+        case ("NSCache","objectForKey:"), ("NSDictionary","objectForKey:"), ("NSMutableDictionary","objectForKey:"),
              ("NSDictionary","objectForKeyedSubscript:"), ("NSMutableDictionary","objectForKeyedSubscript:"):
             cpu.x[0] = try collection.dictionaries[object]?[key(arg)] ?? 0
         default: return false

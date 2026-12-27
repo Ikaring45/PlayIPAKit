@@ -6,6 +6,7 @@ import Darwin
 
 struct GuestLabel {
     var button: Int?
+    var contentInsets = [0.0,0.0,0.0,0.0]
     var fontSize = 17.0, bold = false
     var background = "clearColor"
     var text = "", color = "blackColor", alignment = 0
@@ -744,6 +745,30 @@ final class UIKitGuest {
         }
     }
 
+    // UIView selects a backing class on the guest metaclass. Preserve the
+    // caller's selector around the nested Objective-C lookups.
+    func makeViewLayer(_ view:Int) throws -> Int {
+        let x = cpu.x, continuation = cpu.continuation
+        defer { cpu.x = x; cpu.continuation = continuation }
+        guard let cls = classIDs[type(view)],
+              let getter = try inheritedMethod(cls,"layerClass",isClass:true) else { return try make("CALayer") }
+        let target = try runBlockHelper(getter,cls,cpu.x[1])
+        var parent = target
+        for _ in 0..<64 {
+            guard classes[parent] != nil else { break }
+            parent = try image.load(parent &+ 8)
+        }
+        guard type(parent) == "CALayer" else { throw Stop("未対応のビュー用レイヤー " + type(target)) }
+        if target == parent { return try make("CALayer") }
+        try initializeClass(target)
+        cpu.continuation = nil
+        try allocateGuest(type(target),initialize:true)
+        var layer = cpu.x[0]
+        if let entry = cpu.continuation { layer = try runBlockHelper(entry,layer,cpu.x[1]) }
+        guard objects[layer] != nil else { throw Stop("レイヤーの初期化失敗") }
+        return layer
+    }
+
     private func allocateGuest(_ kind:String,initialize:Bool,zone:Int = 0) throws {
         guard let cls = classIDs[kind] else {
             cpu.x[0] = try make(kind)
@@ -828,6 +853,15 @@ final class UIKitGuest {
             if let cls = classIDs[kind] { try initializeClass(cls) }
         }
         switch symbol {
+        case "_CGColorGetAlpha":
+            if id == 0 { cpu.fp[0] = 0 }
+            else {
+                guard type(id) == "CGColor", let rgba = collection.rgba[id] else { throw Stop("不明な CGColor") }
+                cpu.fp[0] = Int(truncatingIfNeeded:rgba[3].bitPattern)
+            }
+            cpu.fpHigh[0] = 0
+        case "_CGColorRetain", "_CGColorRelease":
+            guard id == 0 || type(id) == "CGColor" else { throw Stop("不明な CGColor") }
         case "_objc_copyWeak","_objc_moveWeak","_swift_unknownObjectWeakCopyInit","_swift_unknownObjectWeakTakeInit":
             try cpu.write(id,cpu.read(cpu.x[1],8),8)
             if symbol == "_objc_moveWeak" || symbol.hasSuffix("TakeInit") { try cpu.write(cpu.x[1],0,8) }
@@ -1102,6 +1136,11 @@ final class UIKitGuest {
                     parent = try image.load(parent+8)
                 }
                 cpu.x[0] = object
+                if ["initWithFrame:","setFrame:"].contains(selector), ["UIView","UIWindow","UILabel","UIButton","UIControl",
+                        "UIImageView","UIScrollView","UICollectionViewCell"].contains(type(parent)) {
+                    try storeViewFrame(object,kind:type(parent))
+                    return
+                }
                 if parent != 0, try foundation(selector,object,type(parent),arg) { return }
             }
             guard ["init","viewDidLoad","viewWillAppear:","viewDidAppear:","viewWillDisappear:","viewDidDisappear:"].contains(selector) else { throw Stop("未対応の super 呼び出し \(selector)") }
@@ -2186,6 +2225,14 @@ final class UIKitGuest {
                 }
             }
             if try foundation(selector,id,kind,arg) { return }
+            if let owner = attributes[id]?["owner"], attributes[owner]?["layer"] == id,
+               ["setHidden:","isHidden","frame","bounds","setFrame:"].contains(selector) {
+                if let cls = classIDs[kind], let entry = try inheritedMethod(cls,selector,isClass:false) {
+                    cpu.continuation = entry
+                    return
+                }
+                if try foundation(selector,id,"CALayer",arg) { return }
+            }
             if let value = try navigation.route(id,selector,arg) { cpu.x[0] = value; return }
             switch selector {
             case "conformsToProtocol:": cpu.x[0] = try conforms(id,to:arg) ? 1 : 0
@@ -2223,7 +2270,21 @@ final class UIKitGuest {
                 if collection.screen == 0 { collection.screen = try make("UIScreen") }
                 cpu.x[0] = collection.screen
             case "bounds", "frame": readViewFrame(id,bounds:selector == "bounds")
-            case "initWithFrame:", "setFrame:": try storeViewFrame(id,kind:kind)
+            case "initWithFrame:", "setFrame:":
+                var base = kind
+                if let cls = classIDs[kind] {
+                    if let entry = try inheritedMethod(cls,selector,isClass:false) {
+                        cpu.continuation = entry
+                        return
+                    }
+                    var parent = cls
+                    for _ in 0..<64 {
+                        guard classes[parent] != nil else { break }
+                        parent = try image.load(parent &+ 8)
+                    }
+                    base = type(parent)
+                }
+                try storeViewFrame(id,kind:base)
             case "view":
                 if attributes[id]?["view"] == nil { attributes[id,default:[:]]["view"] = try make("UIView") }
                 cpu.x[0] = attributes[id]?["view"] ?? 0
@@ -2235,13 +2296,23 @@ final class UIKitGuest {
                     labels[id]?.alignment = 1
                     labels[id]?.color = "whiteColor"
                 }
-            case "setTitleColor:forState:": labels[id,default:GuestLabel()].color = try displayColor(arg)
+            case "setTitleColor:forState:":
+                let state = cpu.x[3]
+                guard state & ~0xf == 0 else { throw Stop("未対応のボタン状態") }
+                attributes[id,default:[:]]["titleColor"+String(state)] = arg == 0 ? nil : arg
+            case "currentTitleColor","titleColorForState:":
+                let state = selector == "currentTitleColor" ? (attributes[id]?["controlState"] ?? 0) : arg
+                cpu.x[0] = attributes[id]?["titleColor"+String(state)] ?? attributes[id]?["titleColor0"] ?? 0
             case "addTarget:action:forControlEvents:":
                 if cpu.x[4] & 64 != 0 { actions[id] = (arg,try selectorName(cpu.x[3])) }
             case "setText:": labels[id,default:GuestLabel()].text = try text(arg)
             case "setTextColor:": labels[id,default:GuestLabel()].color = try displayColor(arg)
             case "setTextAlignment:": labels[id,default:GuestLabel()].alignment = arg
-            case "setBackgroundColor:", "setRootViewController:", "setWindow:":
+            case "setBackgroundColor:":
+                if let cls = classIDs[kind], let entry = try inheritedMethod(cls,selector,isClass:false) {
+                    cpu.continuation = entry
+                } else { attributes[id,default:[:]][selector] = arg }
+            case "setRootViewController:", "setWindow:":
                 attributes[id,default:[:]][selector] = arg
             case "window": cpu.x[0] = attributes[id]?["setWindow:"] ?? 0
             case "addSubview:": try attachView(arg,to:id)

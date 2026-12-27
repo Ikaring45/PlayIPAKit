@@ -639,6 +639,157 @@ final class GuestRuntimeTests: XCTestCase {
         cpu.x[3] = 0
         try g.dispatch("_objc_msgSendSuper2")
         XCTAssertEqual(cpu.x[0],owner)
+        g.image.imports[4200] = "_OBJC_CLASS_$_UIButton"
+        for (i,c) in "initWithFrame:".utf8CString.enumerated() { try cpu.write(selector+i,Int(c),1) }
+        cpu.x[0] = selector
+        try g.dispatch("_sel_registerName")
+        cpu.x[1] = cpu.x[0]
+        cpu.x[0] = receiver
+        let rect = [9.0,20,150,32]
+        for (i,v) in rect.enumerated() { cpu.fp[i] = Int(truncatingIfNeeded:v.bitPattern) }
+        try g.dispatch("_objc_msgSendSuper2")
+        XCTAssertEqual(g.labels[owner]?.rect,rect)
+        XCTAssertEqual(cpu.x[0],owner)
+        let parent = try g.make("UIView")
+        try g.attachView(owner,to:parent)
+        g.labels[owner]?.button = owner
+        for (key,value,expected) in [("Enabled",0,2),("Selected",1,6),("Highlighted",1,7),
+                                     ("Enabled",1,5),("Highlighted",0,4),("Selected",0,0)] {
+            XCTAssertTrue(try g.foundation("set"+key+":",owner,"UIButton",value))
+            XCTAssertTrue(try g.foundation("is"+key,owner,"UIButton",0))
+            XCTAssertEqual(cpu.x[0],value)
+            XCTAssertTrue(try g.foundation("state",owner,"UIButton",0))
+            XCTAssertEqual(cpu.x[0],expected)
+            XCTAssertEqual(try g.displayedLabels(in:parent).first?.button,expected & 2 == 0 ? owner : nil)
+        }
+    }
+
+    func testCustomViewLayer() throws {
+        var data = Data(count:32+1024)
+        let base = 4096
+        func store(_ offset:Int,_ value:Int,_ bytes:Int = 8) {
+            for i in 0..<bytes { data[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        // View, metaclass, +layerClass and its returned layer subclass.
+        store(0,base+64)
+        store(8,8192)
+        store(32,base+704)
+        store(64+32,base+128)
+        store(128+32,base+192)
+        store(192,24,4)
+        store(196,1,4)
+        store(200,base+256)
+        store(216,base+320)
+        for (i,c) in "layerClass".utf8.enumerated() { store(256+i,Int(c),1) }
+        store(320,0xd2800000 | ((base+384)<<5),4) // mov x0, #layer
+        store(324,0xd65f03c0,4)
+        store(384,base+448)
+        store(392,8200)
+        store(416,base+512)
+        store(480,base+576)
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((base,32,1024))
+        g.image.imports[8192] = "_OBJC_CLASS_$_UIButton"
+        g.image.imports[8200] = "_OBJC_CLASS_$_CALayer"
+        g.classes[base] = "SampleButton"
+        g.classIDs["SampleButton"] = base
+        g.classes[base+384] = "SampleLayer"
+        g.classIDs["SampleLayer"] = base+384
+        let view = try g.make("SampleButton")
+        g.cpu.x[0] = view
+        g.cpu.x[1] = 42
+        let layer = try g.backingLayer(view)
+        XCTAssertEqual(g.cpu.x[1],42)
+        XCTAssertEqual(g.cpu.x[0],view)
+        XCTAssertEqual(g.type(layer),"SampleLayer")
+        XCTAssertEqual(try g.backingLayer(view),layer)
+        XCTAssertEqual(g.attributes[layer]?["delegate"],view)
+        g.cpu.x[0] = layer
+        g.cpu.x[2] = 1
+        try g.dispatch("_objc_msgSend$setHidden:")
+        XCTAssertEqual(g.attributes[view]?["setHidden:"],1)
+        let color = try g.make("UIColor")
+        g.cpu.x[0] = view
+        g.cpu.x[2] = color
+        try g.dispatch("_objc_msgSend$setBackgroundColor:")
+        g.cpu.x[0] = view
+        try g.dispatch("_objc_msgSend$backgroundColor")
+        XCTAssertEqual(g.cpu.x[0],color)
+        g.cpu.x[0] = view
+        g.addedMethods["SampleButton",default:[:]]["initWithFrame:"] = base+324
+        try g.dispatch("_objc_msgSend$initWithFrame:")
+        XCTAssertEqual(g.cpu.continuation,base+324)
+        g.cpu.continuation = nil
+        XCTAssertTrue(try g.foundation("adjustsImageWhenHighlighted",view,"UIButton",0))
+        XCTAssertEqual(g.cpu.x[0],1)
+        XCTAssertTrue(try g.foundation("setAdjustsImageWhenHighlighted:",view,"UIButton",0))
+        XCTAssertTrue(try g.foundation("adjustsImageWhenHighlighted",view,"UIButton",0))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testGuestColorAlphaRoundTrip() throws {
+        let g = try guest()
+        let values = [0.1,0.2,0.4,0.75]
+        for (i,c) in values.enumerated() { g.cpu.fp[i] = Int(c.bitPattern) }
+        XCTAssertTrue(try g.foundation("colorWithRed:green:blue:alpha:",0,"UIColor",0))
+        let color = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("CGColor",color,"UIColor",0))
+        let cg = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("CGColor",color,"UIColor",0))
+        XCTAssertEqual(g.cpu.x[0],cg)
+        try g.dispatch("_CGColorGetAlpha")
+        XCTAssertEqual(g.cpu.fp[0],Int(values[3].bitPattern))
+        XCTAssertTrue(try g.foundation("colorWithCGColor:",0,"UIColor",cg))
+        XCTAssertEqual(g.collection.rgba[g.cpu.x[0]],values)
+        g.cpu.x[0] = 0
+        try g.dispatch("_CGColorGetAlpha")
+        XCTAssertEqual(g.cpu.fp[0],0)
+    }
+
+    func testSystemFontCacheAndButtonTitle() throws {
+        let g = try guest()
+        let button = try g.make("UIButton")
+        let insets = [5.0,4.0,3.0,-2.0]
+        for (i,v) in insets.enumerated() { g.cpu.fp[i] = Int(truncatingIfNeeded:v.bitPattern) }
+        XCTAssertTrue(try g.foundation("setContentEdgeInsets:",button,"UIButton",0))
+        for i in 0..<4 { g.cpu.fp[i] = 0 }
+        XCTAssertTrue(try g.foundation("contentEdgeInsets",button,"UIButton",0))
+        XCTAssertEqual(g.cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) },insets)
+        let root = try g.make("UIView")
+        try g.attachView(button,to:root)
+        for (state,name) in [(0,"blueColor"),(2,"redColor")] {
+            g.cpu.x[0] = button
+            g.cpu.x[2] = try g.make(name)
+            g.cpu.x[3] = state
+            try g.dispatch("_objc_msgSend$setTitleColor:forState:")
+        }
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.color,"blueColor")
+        XCTAssertTrue(try g.foundation("setEnabled:",button,"UIButton",0))
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.color,"redColor")
+        let key = try g.make("NSString"), second = try g.make("NSString")
+        g.stringValues[key] = "button"
+        g.stringValues[second] = "button"
+        let cache = try g.make("NSCache")
+        g.cpu.fp[0] = Int(15.5.bitPattern)
+        XCTAssertTrue(try g.foundation("boldSystemFontOfSize:",0,"UIFont",0))
+        let font = g.cpu.x[0]
+        g.cpu.x[3] = key
+        XCTAssertTrue(try g.foundation("setObject:forKey:",cache,"NSCache",font))
+        XCTAssertTrue(try g.foundation("objectForKey:",cache,"NSCache",second))
+        XCTAssertEqual(g.cpu.x[0],font)
+        XCTAssertTrue(try g.foundation("titleLabel",button,"UIButton",0))
+        let title = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("setFont:",title,"UILabel",font))
+        XCTAssertEqual(g.labels[button]?.fontSize,15.5)
+        XCTAssertEqual(g.labels[button]?.bold,true)
+        XCTAssertTrue(try g.foundation("font",title,"UILabel",0))
+        XCTAssertEqual(g.cpu.x[0],font)
+        g.cpu.fp[0] = 0
+        XCTAssertTrue(try g.foundation("pointSize",font,"UIFont",0))
+        XCTAssertEqual(g.cpu.fp[0],Int(15.5.bitPattern))
+        XCTAssertTrue(try g.foundation("removeAllObjects",cache,"NSCache",0))
+        XCTAssertTrue(try g.foundation("objectForKey:",cache,"NSCache",key))
+        XCTAssertEqual(g.cpu.x[0],0)
     }
 
     func testProgrammaticControllerInitialization() throws {

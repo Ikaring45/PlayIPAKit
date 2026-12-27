@@ -27,6 +27,13 @@ extension UIKitGuest {
         var entries = 0, defaults = 0
     }
 
+    var guestOSVersion:OperatingSystemVersion {
+        #if os(iOS)
+        return ProcessInfo.processInfo.operatingSystemVersion
+        #else
+        return OperatingSystemVersion(majorVersion:16,minorVersion:0,patchVersion:0)
+        #endif
+    }
     func guestDirectory(_ directory:Int) -> String? {
         [5:"/App/Library",9:"/App/Documents",13:"/App/Library/Caches",14:"/App/Library/Application Support"][directory]
     }
@@ -845,12 +852,9 @@ extension UIKitGuest {
             cpu.x[0] = try property("iPad")
         case ("UIDevice","systemName"): cpu.x[0] = try property("iPadOS")
         case ("UIDevice","systemVersion"):
-            #if os(iOS)
-            let os = ProcessInfo.processInfo.operatingSystemVersion
-            cpu.x[0] = try property([os.majorVersion,os.minorVersion,os.patchVersion].map(String.init).joined(separator:"."))
-            #else
-            cpu.x[0] = try property("16.0")
-            #endif
+            let os = guestOSVersion
+            cpu.x[0] = try property(os.patchVersion == 0 ? "\(os.majorVersion).\(os.minorVersion)" :
+                "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
         case ("UIDevice","userInterfaceIdiom"): cpu.x[0] = 1
         case ("UIDevice","identifierForVendor"), ("UIDevice","orientation"),
              ("UIDevice","batteryState"), ("UIDevice","proximityState"): cpu.x[0] = 0
@@ -868,6 +872,12 @@ extension UIKitGuest {
         // Keep reported memory consistent with the guest's page count.
         case ("NSProcessInfo","physicalMemory"): cpu.x[0] = cpu.heapLimit
         case ("NSProcessInfo","processorCount"), ("NSProcessInfo","activeProcessorCount"): cpu.x[0] = 1
+        case ("NSProcessInfo","operatingSystemVersion"):
+            let os = guestOSVersion
+            // ARM64 indirect result for the three-word version structure.
+            try cpu.write(cpu.x[8],os.majorVersion,8)
+            try cpu.write(cpu.x[8] &+ 8,os.minorVersion,8)
+            try cpu.write(cpu.x[8] &+ 16,os.patchVersion,8)
         case ("NSProcessInfo","environment"): cpu.x[0] = try make("NSDictionary")
         case ("NSProcessInfo","arguments"):
             let list = try make("NSArray")

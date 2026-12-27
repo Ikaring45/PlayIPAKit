@@ -650,7 +650,7 @@ extension UIKitGuest {
                     else { value += padding + number }
                 case "@":
                     if raw == 0 { value += "(null)" }
-                    else if type(raw) == "NSString" { value += try text(raw) }
+                    else if type(raw) == "NSString" || type(raw) == "NSMutableString" { value += try text(raw) }
                     else if let number = collection.numbers[raw] { value += String(number) }
                     else { throw Stop("未対応の書式オブジェクト") }
                 default: throw Stop("未対応の NSString 書式")
@@ -1220,28 +1220,42 @@ extension UIKitGuest {
                 collection.typeNames[code] = name
             }
             cpu.x[0] = collection.typeNames[code]!
-        case ("NSNumber","numberWithInt:"), ("NSNumber","numberWithUnsignedInt:"),
+        case ("NSNumber","numberWithLong:"), ("NSNumber","numberWithUnsignedLong:"),
+             ("NSNumber","numberWithChar:"), ("NSNumber","numberWithUnsignedChar:"),
+             ("NSNumber","numberWithShort:"), ("NSNumber","numberWithUnsignedShort:"),
+             ("NSNumber","numberWithInt:"), ("NSNumber","numberWithUnsignedInt:"),
              ("NSNumber","numberWithBool:"), ("NSNumber","numberWithInteger:"),
              ("NSNumber","numberWithUnsignedInteger:"), ("NSNumber","numberWithLongLong:"),
              ("NSNumber","numberWithUnsignedLongLong:"):
             let value = try make("NSNumber")
             let encoding:[String:UInt8] = ["numberWithBool:":99, "numberWithInt:":105, "numberWithUnsignedInt:":73,
-                "numberWithUnsignedInteger:":81, "numberWithUnsignedLongLong:":81] // c, i, I, Q
+                "numberWithUnsignedInteger:":81, "numberWithUnsignedLongLong:":81, "numberWithUnsignedLong:":81,
+                "numberWithChar:":99, "numberWithUnsignedChar:":67, "numberWithShort:":115, "numberWithUnsignedShort:":83]
             collection.numberTypes[value] = encoding[selector] ?? 113
             switch selector {
             case "numberWithBool:": collection.numbers[value] = arg & 1
+            case "numberWithChar:": collection.numbers[value] = Int(Int8(truncatingIfNeeded:arg))
+            case "numberWithShort:": collection.numbers[value] = Int(Int16(truncatingIfNeeded:arg))
+            case "numberWithUnsignedChar:": collection.numbers[value] = arg & 255
+            case "numberWithUnsignedShort:": collection.numbers[value] = arg & 65535
             case "numberWithInt:": collection.numbers[value] = Int(Int32(truncatingIfNeeded:arg))
             case "numberWithUnsignedInt:": collection.numbers[value] = arg & 0xffffffff
             default: collection.numbers[value] = arg
             }
             cpu.x[0] = value
-        case ("NSNumber","longValue"), ("NSNumber","unsignedLongValue"),
+        case ("NSNumber","shortValue"), ("NSNumber","unsignedShortValue"),
+             ("NSNumber","charValue"), ("NSNumber","unsignedCharValue"),
+             ("NSNumber","longValue"), ("NSNumber","unsignedLongValue"),
              ("NSNumber","intValue"), ("NSNumber","unsignedIntValue"), ("NSNumber","boolValue"),
              ("NSNumber","integerValue"), ("NSNumber","unsignedIntegerValue"),
              ("NSNumber","longLongValue"), ("NSNumber","unsignedLongLongValue"):
             guard let value = try numberValue(object) else { return false }
             switch selector {
             case "boolValue": cpu.x[0] = value == 0 ? 0 : 1
+            case "charValue": cpu.x[0] = Int(Int8(truncatingIfNeeded:value)) & 0xffffffff
+            case "unsignedCharValue": cpu.x[0] = value & 255
+            case "shortValue": cpu.x[0] = Int(Int16(truncatingIfNeeded:value)) & 0xffffffff
+            case "unsignedShortValue": cpu.x[0] = value & 65535
             case "intValue","unsignedIntValue": cpu.x[0] = value & 0xffffffff
             default: cpu.x[0] = value
             }
@@ -1348,7 +1362,7 @@ extension UIKitGuest {
              ("NSMutableArray","sortUsingDescriptors:"),
              ("NSArray","sortedArrayUsingSelector:"), ("NSMutableArray","sortedArrayUsingSelector:"),
              ("NSMutableArray","sortUsingSelector:"):
-            let comparison = try selector.hasSuffix("Selector:") ? image.cString(arg) : nil
+            let comparison = try selector.hasSuffix("Selector:") ? selectorName(arg) : nil
             if let comparison, !["compare:","caseInsensitiveCompare:","localizedCompare:","localizedCaseInsensitiveCompare:"].contains(comparison) {
                 throw Stop("未対応の比較メソッド " + comparison)
             }

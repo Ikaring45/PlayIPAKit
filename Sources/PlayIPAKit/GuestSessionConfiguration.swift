@@ -53,6 +53,26 @@ extension UIKitGuest {
     // path on the requested guest queue without inspecting host interfaces.
     func pathCall(_ symbol:String,_ id:Int,_ arg:Int) throws {
         switch symbol {
+        case "_SCNetworkReachabilityCreateWithAddress", "_SCNetworkReachabilityCreateWithName":
+            guard arg != 0 else { cpu.x[0] = 0; return }
+            if symbol.hasSuffix("Address") {
+                let length = try cpu.read(arg,1), family = try cpu.read(arg &+ 1,1)
+                guard (family == 2 && length == 16) || (family == 30 && length == 28) else {
+                    cpu.x[0] = 0
+                    return
+                }
+                _ = try cpu.read(arg &+ (length-1),1)
+            } else {
+                var n = 0
+                while n < 256, try cpu.read(arg &+ n,1) != 0 { n += 1 }
+                guard (1...255).contains(n) else { cpu.x[0] = 0; return }
+            }
+            cpu.x[0] = try make("SCNetworkReachability")
+        case "_SCNetworkReachabilityGetFlags":
+            guard type(id) == "SCNetworkReachability", arg != 0 else { cpu.x[0] = 0; return }
+            // A successful query of the guest's offline state. No DNS or host network access.
+            try cpu.write(arg,0,4)
+            cpu.x[0] = 1
         case "_nw_path_monitor_create", "_nw_path_monitor_create_with_type":
             cpu.x[0] = try make("OS_nw_path_monitor")
         case "_nw_path_monitor_set_queue", "_nw_path_monitor_set_update_handler":

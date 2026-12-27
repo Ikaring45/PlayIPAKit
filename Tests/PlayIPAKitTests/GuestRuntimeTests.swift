@@ -271,6 +271,187 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],1)
     }
 
+    func testGuestTimeOfDay() throws {
+        let g = try guest()
+        let slot = try g.cpu.reserve(32)
+        g.cpu.x[0] = slot
+        g.cpu.x[1] = slot+16
+        try g.dispatch("_gettimeofday")
+        XCTAssertEqual(g.cpu.x[0],0)
+        let date = Date(timeIntervalSince1970:Double(try g.cpu.read(slot,8)))
+        let daylight = TimeZone.current.isDaylightSavingTime(for:date)
+        let minutes = -TimeZone.current.secondsFromGMT(for:date)/60 + (daylight ? 60 : 0)
+        XCTAssertEqual(try g.cpu.read(slot+16,4),minutes & 0xffffffff)
+        XCTAssertEqual(try g.cpu.read(slot+20,4),daylight ? 1 : 0)
+        XCTAssertTrue(try g.cpu.read(slot+8,4) < 1_000_000)
+    }
+
+    func testGuestImageAddress() throws {
+        let g = try UIKitGuest(MachImage(Data(count:64)),info:["CFBundleExecutable":"Sample"])
+        g.image.segments.append((4096,32,32))
+        g.image.base = 4096
+        let out = try g.cpu.reserve(32)
+        g.cpu.x[0] = 4127
+        g.cpu.x[1] = out
+        try g.dispatch("_dladdr")
+        XCTAssertEqual(g.cpu.x[0],1)
+        XCTAssertEqual(try g.cpu.read(out+8,8),4096)
+        let path = try g.cpu.read(out,8)
+        for (i,c) in "/App/Sample.app/Sample".utf8CString.enumerated() {
+            XCTAssertEqual(try g.cpu.read(path+i,1),Int(c))
+        }
+        g.cpu.x[0] = 4128
+        try g.dispatch("_dladdr")
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testGuestAccessChecks() throws {
+        let g = try guest()
+        func access(_ path:String,_ mode:Int) throws -> Int {
+            let slot = try g.cpu.reserve(path.utf8.count+1)
+            for (i,b) in path.utf8CString.enumerated() { try g.cpu.write(slot+i,Int(b),1) }
+            g.cpu.x[0] = slot
+            g.cpu.x[1] = mode
+            try g.dispatch("_access")
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try access("/App/tmp",7),0)
+        let file = "/App/tmp/note"
+        XCTAssertEqual(try access(file,0),0xffffffff)
+        XCTAssertEqual(try g.cpu.read(g.guestErrno,4),2)
+        g.collection.files[file] = Data()
+        XCTAssertEqual(try access(file,6),0)
+        XCTAssertEqual(try access(file,1),0xffffffff)
+        XCTAssertEqual(try g.cpu.read(g.guestErrno,4),13)
+    }
+
+    func testGuestCStringSplit() throws {
+        let g = try guest()
+        let buffer = try g.cpu.reserve(32)
+        for (i,c) in ",A,,BC".utf8CString.enumerated() { try g.cpu.write(buffer+i,Int(c),1) }
+        try g.cpu.write(buffer+8,44,2)
+        for (input,expected) in [(buffer,buffer+1),(0,buffer+4),(0,0)] {
+            g.cpu.x[0] = input
+            g.cpu.x[1] = buffer+8
+            g.cpu.x[2] = buffer+16
+            try g.dispatch("_strtok_r")
+            XCTAssertEqual(g.cpu.x[0],expected)
+        }
+        XCTAssertEqual(try g.cpu.read(buffer+2,1),0)
+    }
+
+    func testOfflineGuestReachability() throws {
+        let g = try guest()
+        let slot = try g.cpu.reserve(32)
+        try g.pathCall("_SCNetworkReachabilityCreateWithAddress",0,slot)
+        XCTAssertEqual(g.cpu.x[0],0)
+        for (family,size) in [(2,16),(30,28)] {
+            try g.cpu.write(slot,size,1)
+            try g.cpu.write(slot+1,family,1)
+            try g.pathCall("_SCNetworkReachabilityCreateWithAddress",0,slot)
+            let ref = g.cpu.x[0]
+            XCTAssertNotEqual(ref,0)
+            try g.cpu.write(slot+28,0xabcdef01,4)
+            try g.pathCall("_SCNetworkReachabilityGetFlags",ref,slot+28)
+            XCTAssertEqual(g.cpu.x[0],1)
+            XCTAssertEqual(try g.cpu.read(slot+28,4),0)
+        }
+    }
+
+    func testDarwinStaticMutex() throws {
+        let g = try guest()
+        let lock = try g.cpu.reserve(64)
+        func call(_ op:String) throws -> Int {
+            g.cpu.x[0] = lock
+            try g.dispatch("_pthread_mutex_" + op)
+            return g.cpu.x[0]
+        }
+        XCTAssertThrowsError(try call("lock"))
+        try g.cpu.write(lock,0x32aaaba7,8)
+        XCTAssertEqual(try call("lock"),0)
+        XCTAssertEqual(try call("trylock"),16)
+        XCTAssertEqual(try call("destroy"),16)
+        XCTAssertEqual(try call("unlock"),0)
+        XCTAssertEqual(try call("destroy"),0)
+        XCTAssertThrowsError(try call("lock"))
+        try g.cpu.write(lock,0x32aaaba2,8)
+        XCTAssertEqual(try call("trylock"),0)
+        XCTAssertEqual(try call("lock"),0)
+        XCTAssertEqual(try call("unlock"),0)
+        XCTAssertEqual(try call("destroy"),16)
+        XCTAssertEqual(try call("unlock"),0)
+        XCTAssertEqual(try call("destroy"),0)
+    }
+
+    func testGuestSelectorLifetimeAndDispatch() throws {
+        let g = try guest()
+        let name = try g.make("NSString"), source = try g.cpu.reserve(8)
+        g.stringValues[name] = "length"
+        for (i,byte) in "length".utf8CString.enumerated() { try g.cpu.write(source+i,Int(byte),1) }
+        g.cpu.x[0] = source
+        try g.dispatch("_sel_registerName")
+        let selector = g.cpu.x[0]
+        try g.cpu.write(source,0,1)
+        g.cpu.x[0] = name
+        try g.dispatch("_NSSelectorFromString")
+        XCTAssertEqual(g.cpu.x[0],selector)
+        try g.dispatch("_NSStringFromSelector")
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"length")
+        g.cpu.x[0] = name
+        g.cpu.x[1] = selector
+        try g.dispatch("_objc_msgSend")
+        XCTAssertEqual(g.cpu.x[0],6)
+    }
+
+    func testGuestMutableCFString() throws {
+        let g = try guest()
+        let cpu = g.cpu, buffer = try cpu.reserve(32)
+        func call(_ name:String,_ args:Int...) throws -> Int {
+            for (i,arg) in args.enumerated() { cpu.x[i] = arg }
+            try g.dispatch("_CFString" + name)
+            return cpu.x[0]
+        }
+        let value = "東京"
+        for (i,b) in value.utf8CString.enumerated() { try cpu.write(buffer+i,Int(b),1) }
+        let result = try call("CreateMutable",0,0)
+        _ = try call("AppendCString",result,buffer,0x08000100)
+        let copy = try call("CreateCopy",0,result)
+        _ = try call("Append",result,copy)
+        XCTAssertEqual(try g.text(copy),value)
+        XCTAssertEqual(try g.text(result),value+value)
+        XCTAssertEqual(try call("GetCString",result,buffer,12,0x08000100),0)
+        XCTAssertEqual(try call("GetCString",result,buffer,13,0x08000100),1)
+        XCTAssertEqual(try cpu.read(buffer+12,1),0)
+        let back = try call("CreateWithCString",0,buffer,0x08000100)
+        XCTAssertEqual(try g.text(back),value+value)
+    }
+
+    func testLocalCFNotification() throws {
+        var data = Data(count:32)
+        // Store userInfo into the guest observer context, then return.
+        for var op:UInt32 in [0xf9000024,0xd65f03c0] { withUnsafeBytes(of:&op) { data.append(contentsOf:$0) } }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,8))
+        let cpu = g.cpu, slot = try cpu.reserve(8)
+        let name = try g.make("NSString")
+        g.stringValues[name] = "event"
+        try g.dispatch("_CFNotificationCenterGetLocalCenter")
+        let center = cpu.x[0]
+        func send(_ operation:String,_ args:Int...) throws {
+            cpu.x[0] = center
+            for (i,arg) in args.enumerated() { cpu.x[i+1] = arg }
+            try g.dispatch("_CFNotificationCenter" + operation)
+        }
+        try send("AddObserver",slot,4096,name,42,0)
+        try send("PostNotification",name,43,81,0)
+        XCTAssertEqual(try cpu.read(slot,8),0)
+        try send("PostNotification",name,42,82,0)
+        XCTAssertEqual(try cpu.read(slot,8),82)
+        try send("RemoveObserver",slot,name,42)
+        try send("PostNotification",name,42,83,0)
+        XCTAssertEqual(try cpu.read(slot,8),82)
+    }
+
     func testGuestHexDigits() throws {
         let g = try guest()
         for c in 0...255 {
@@ -977,6 +1158,9 @@ final class GuestRuntimeTests: XCTestCase {
         let g = try guest()
         let number = try g.make("NSNumber")
         let cases:[(String,Int,Int,UInt8)] = [
+            ("numberWithLong:",-100,0,UInt8(ascii:"q")),
+            ("numberWithUnsignedShort:",65535,0,UInt8(ascii:"S")),
+            ("numberWithChar:",0xff,0,UInt8(ascii:"c")),
             ("numberWithInt:",0xfffffffe,0,UInt8(ascii:"i")),
             ("numberWithUnsignedLongLong:",1<<40,0,UInt8(ascii:"Q")),
             ("numberWithFloat:",0,Int(Float(1.5).bitPattern),UInt8(ascii:"f")),

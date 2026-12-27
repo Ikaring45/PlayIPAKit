@@ -74,10 +74,12 @@ final class UIKitGuest {
     var currentQueueLabel = "com.apple.main-thread"
     var inBackgroundBlock = false
     private var byrefCounts = [Int:Int]()
+    private var localCFNotificationCenter = 0
+    private var cfObservers = [(observer:Int,entry:Int,name:String?,sender:Int)]()
     private var copyDepth = 0
 
     @discardableResult
-    func runBlockHelper(_ entry:Int,_ dest:Int,_ source:Int,_ argument:Int = 0) throws -> Int {
+    func runBlockHelper(_ entry:Int,_ dest:Int,_ source:Int,_ argument:Int = 0,_ fourth:Int = 0,_ fifth:Int = 0) throws -> Int {
         guard entry != 0, copyDepth < 16 else { throw Stop("ブロックのコピー処理上限") }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc, resume = cpu.continuation
         let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
@@ -91,6 +93,8 @@ final class UIKitGuest {
         cpu.x[0] = dest
         cpu.x[1] = source
         cpu.x[2] = argument
+        cpu.x[3] = fourth
+        cpu.x[4] = fifth
         try cpu.execute(entry,call:dispatch)
         return cpu.x[0]
     }
@@ -318,6 +322,8 @@ final class UIKitGuest {
     var anonymousRegions = [Int:Int]()
     var conditionVariables = Set<Int>()
     var mutexDepth = [Int:Int]()
+    private var recursiveMutexes = Set<Int>()
+    private var checkedMutexes = Set<Int>()
     var recursiveLocks = [Int:Int]()
     var globalsByPriority = [Int:Int]()
     var queues = [Int:String]()
@@ -348,6 +354,7 @@ final class UIKitGuest {
     var actions = [Int:(target:Int, selector:String)]()
     var layout: ConstraintLayout?
     var navigation = GuestNavigation()
+    private var imagePathPointers = [Int:Int]()
     private var randSeed = 1
     var argv = 0, guestErrno = 0
     var pendingOutlets = [(Int,String,Int)]()
@@ -537,7 +544,7 @@ final class UIKitGuest {
 
     private func responds(_ id:Int,_ key:Int, instance:Bool = false) throws -> Bool {
         guard id != 0, key != 0 else { return false }
-        let selector = try image.cString(key)
+        let selector = try selectorName(key)
         let saved = cpu.x[1]
         defer { cpu.x[1] = saved }
         var cls = classIDs[type(id)] ?? 0
@@ -546,6 +553,14 @@ final class UIKitGuest {
             let receiver = try instance || classes[id] == nil ? cls : image.load(cls)
             if try method(receiver,selector) != nil { return true }
             cls = try image.load(cls &+ 8)
+        }
+        if type(id) == "NSNumber", instance || image.imports[id] == nil {
+            if ["charValue","unsignedCharValue","shortValue","unsignedShortValue",
+                "intValue","unsignedIntValue","boolValue","integerValue","unsignedIntegerValue",
+                "longValue","unsignedLongValue","longLongValue","unsignedLongLongValue","floatValue",
+                "doubleValue","objCType","isEqualToNumber:","isEqual:","copy","copyWithZone:"].contains(selector) {
+                return true
+            }
         }
         return ["init","class","description","isKindOfClass:","respondsToSelector:","conformsToProtocol:"].contains(selector)
     }
@@ -739,6 +754,23 @@ final class UIKitGuest {
         localArchInfo = p
         return p
     }
+    private var registeredSelectors = [String:Int]()
+    private var selectorNames = [Int:String]()
+    func selectorName(_ address:Int) throws -> String {
+        try selectorNames[address] ?? image.cString(address)
+    }
+    private func registerSelector(_ name:String) throws -> Int {
+        if let known = registeredSelectors[name] { return known }
+        let bytes = name.utf8CString
+        guard bytes.count <= 4097, !name.utf8.contains(0), registeredSelectors.count < 4096,
+              cpu.remainingTransfer >= bytes.count else { throw Stop("セレクター登録上限") }
+        let slot = try cpu.reserve(bytes.count)
+        for (i,byte) in bytes.enumerated() { try cpu.write(slot+i,Int(byte),1) }
+        cpu.remainingTransfer -= bytes.count
+        registeredSelectors[name] = slot
+        selectorNames[slot] = name
+        return slot
+    }
     private func runtimeName(_ id:Int) throws -> String {
         var name = [UInt8]()
         for i in 0...4096 {
@@ -819,7 +851,7 @@ final class UIKitGuest {
             addedMethods[kind,default:[:]][name] = arg
             cpu.x[0] = symbol == "_class_addMethod" ? 1 : (old ?? 0)
         case "_class_getInstanceMethod", "_class_getClassMethod":
-            let selector = try image.cString(cpu.x[1])
+            let selector = try selectorName(cpu.x[1])
             var cls = id
             cpu.x[0] = 0
             for _ in 0..<64 {
@@ -940,6 +972,19 @@ final class UIKitGuest {
             else if let cls = classIDs[kind] { cpu.x[0] = cls }
             else { throw Stop("未対応の object_getClass " + kind) }
         case "_class_copyMethodList": cpu.x[0] = try copyMethods(id,cpu.x[1])
+        case "_sel_registerName","_sel_getUid","_NSSelectorFromString":
+            guard id != 0 else { return }
+            cpu.x[0] = try registerSelector(symbol == "_NSSelectorFromString" ? text(id) : runtimeName(id))
+        case "_sel_isEqual":
+            let other = cpu.x[1]
+            if id == other { cpu.x[0] = 1 }
+            else if id == 0 || other == 0 { cpu.x[0] = 0 }
+            else { cpu.x[0] = try selectorName(id) == selectorName(other) ? 1 : 0 }
+        case "_NSStringFromSelector":
+            guard id != 0 else { return }
+            let result = try make("NSString")
+            stringValues[result] = try selectorName(id)
+            cpu.x[0] = result
         case "_sel_getName": break
         case "_method_getImplementation": cpu.x[0] = methodHandles[id]?.entry ?? 0
         case "_method_getTypeEncoding": cpu.x[0] = methodTypes[id] ?? 0
@@ -962,7 +1007,7 @@ final class UIKitGuest {
         case "_swift_getObjectType":
             cpu.x[0] = try guestObjectType(id)
         case "_objc_msgSendSuper2":
-            let selector = try image.cString(cpu.x[1])
+            let selector = try selectorName(cpu.x[1])
             let current = try cpu.read(id &+ 8,8)
             let object = try cpu.read(id,8)
             if classes[current] != nil || metaOwners[current] != nil {
@@ -1003,6 +1048,34 @@ final class UIKitGuest {
             let result = try make("NSString")
             stringValues[result] = try swiftString(id,cpu.x[1])
             cpu.x[0] = result
+        case "_CFNotificationCenterGetLocalCenter":
+            if localCFNotificationCenter == 0 { localCFNotificationCenter = try make("CFNotificationCenter") }
+            cpu.x[0] = localCFNotificationCenter
+        case "_CFNotificationCenterAddObserver","_CFNotificationCenterRemoveObserver",
+             "_CFNotificationCenterRemoveEveryObserver","_CFNotificationCenterPostNotification",
+             "_CFNotificationCenterPostNotificationWithOptions":
+            guard id != 0, id == localCFNotificationCenter else { throw Stop("ゲスト外の通知センター") }
+            let ref = cpu.x[1]
+            func name(_ pointer:Int) throws -> String? {
+                try pointer == 0 ? nil : (image.imports[pointer] ?? text(pointer))
+            }
+            switch symbol {
+            case "_CFNotificationCenterAddObserver":
+                guard arg != 0, cfObservers.count < 1024 else { throw Stop("CF 通知の登録上限または不正なコールバック") }
+                cfObservers.append((ref,arg,try name(cpu.x[3]),cpu.x[4]))
+            case "_CFNotificationCenterRemoveEveryObserver":
+                cfObservers.removeAll { $0.observer == ref }
+            case "_CFNotificationCenterRemoveObserver":
+                let key = try name(arg), sender = cpu.x[3]
+                cfObservers.removeAll { $0.observer == ref && (key == nil || key == $0.name) && (sender == 0 || sender == $0.sender) }
+            default:
+                guard let key = try name(ref) else { throw Stop("通知名がありません") }
+                let info = cpu.x[3]
+                for observer in cfObservers where (observer.name == nil || observer.name == key) &&
+                                                     (observer.sender == 0 || observer.sender == arg) {
+                    try runBlockHelper(observer.entry,id,observer.observer,ref,arg,info)
+                }
+            }
         case "_CFRunLoopObserverCreate":
             guard cpu.x[4] != 0, observers.count < 256 else { throw Stop("RunLoop 登録上限") }
             let context = try cpu.x[5] == 0 ? 0 : cpu.read(cpu.x[5] &+ 8,8)
@@ -1018,6 +1091,117 @@ final class UIKitGuest {
             let main = symbol == "_CFRunLoopGetMain" || !inBackgroundBlock
             if loops[main] == nil { loops[main] = try make("CFRunLoop") }
             cpu.x[0] = loops[main] ?? 0
+        case "_CFBundleGetMainBundle":
+            _ = try foundation("mainBundle",0,"NSBundle",0)
+        case "_CFBundleGetIdentifier","_CFBundleGetInfoDictionary","_CFBundleGetLocalInfoDictionary",
+             "_CFBundleGetValueForInfoDictionaryKey","_CFBundleCopyBundleURL","_CFBundleCopyExecutableURL",
+             "_CFBundleCopyResourcesDirectoryURL","_CFBundleCopyBundleLocalizations":
+            guard mainBundle != 0, id == mainBundle else { throw Stop("メイン以外のバンドルは未対応です") }
+            let selector:String
+            var key = cpu.x[1]
+            switch symbol {
+            case "_CFBundleGetIdentifier": selector = "bundleIdentifier"
+            case "_CFBundleGetInfoDictionary": selector = "infoDictionary"
+            case "_CFBundleGetLocalInfoDictionary": selector = "localizedInfoDictionary"
+            case "_CFBundleCopyBundleURL": selector = "bundleURL"
+            case "_CFBundleCopyExecutableURL": selector = "executableURL"
+            case "_CFBundleCopyResourcesDirectoryURL": selector = "resourceURL"
+            case "_CFBundleCopyBundleLocalizations": selector = "localizations"
+            default:
+                selector = "objectForInfoDictionaryKey:"
+                if let constant = image.imports[key], constant.hasPrefix("_kCFBundle"), constant.hasSuffix("Key") {
+                    key = try make("NSString")
+                    stringValues[key] = String(constant.dropFirst(2).dropLast(3))
+                }
+            }
+            _ = try foundation(selector,id,"NSBundle",key)
+        case "_CFStringCreateMutable","_CFStringCreateMutableCopy":
+            let capacity = cpu.x[1]
+            guard (0...65536).contains(capacity) else { throw Stop("可変文字列の上限") }
+            let value = try symbol == "_CFStringCreateMutable" ? "" : text(arg)
+            let result = try make("NSMutableString")
+            stringValues[result] = value
+            cpu.x[0] = result
+        case "_CFStringAppend","_CFStringAppendCString","_CFStringAppendCharacters","_CFStringAppendFormat","_CFStringReplaceAll":
+            guard kind == "NSMutableString" else { throw Stop("可変文字列ではありません") }
+            let value:Int
+            switch symbol {
+            case "_CFStringAppendFormat":
+                _ = try foundation("appendFormat:",id,kind,arg)
+                return
+            case "_CFStringAppendCString":
+                try dispatch("_CFStringCreateWithCString")
+                value = cpu.x[0]
+                guard value != 0 else { throw Stop("不正な C 文字列") }
+            case "_CFStringAppendCharacters":
+                guard (0...8192).contains(arg) else { throw Stop("文字数の上限") }
+                let source = cpu.x[1]
+                let units = try (0..<arg).map { UInt16(try cpu.read(source &+ 2*$0,2)) }
+                value = try make("NSString")
+                stringValues[value] = String(decoding:units,as:UTF16.self)
+            default: value = cpu.x[1]
+            }
+            _ = try foundation(symbol == "_CFStringReplaceAll" ? "setString:" : "appendString:",id,kind,value)
+        case "_CFStringHasPrefix","_CFStringHasSuffix":
+            let source = try text(id), other = try text(cpu.x[1])
+            let matches = symbol == "_CFStringHasPrefix" ? source.hasPrefix(other) : source.hasSuffix(other)
+            cpu.x[0] = matches ? 1 : 0
+        case "_CFStringGetCharacterAtIndex":
+            let units = try text(id).utf16, index = cpu.x[1]
+            guard (0..<units.count).contains(index) else { throw Stop("文字の範囲外") }
+            cpu.x[0] = Int(units[units.index(units.startIndex,offsetBy:index)])
+        case "_CFStringGetCharacters","_CFStringCreateWithSubstring":
+            let substring = symbol == "_CFStringCreateWithSubstring"
+            let source = try text(substring ? cpu.x[1] : id) as NSString
+            let start = substring ? arg : cpu.x[1], count = substring ? cpu.x[3] : arg
+            guard start >= 0, count >= 0, start <= source.length-count else { throw Stop("部分文字列の範囲外") }
+            if substring {
+                let result = try make("NSString")
+                stringValues[result] = source.substring(with:NSRange(location:start,length:count))
+                cpu.x[0] = result
+            } else {
+                guard count <= cpu.remainingTransfer/2 else { throw Stop("文字列の転送上限") }
+                cpu.remainingTransfer -= 2*count
+                for i in 0..<count { try cpu.write(cpu.x[3] &+ 2*i,Int(source.character(at:start+i)),2) }
+            }
+        case "_CFStringCompare","_CFStringFind":
+            guard arg & ~0x1fd == 0 else { throw Stop("未対応の文字列比較オプション") }
+            let source = try text(id) as NSString, query = try text(cpu.x[1])
+            var options = NSString.CompareOptions(rawValue:UInt(arg & 0x1cd))
+            if arg & 16 == 0 { options.insert(.literal) }
+            let locale:Locale? = arg & 32 != 0 ? .current : nil
+            let range = NSRange(location:0,length:source.length)
+            if symbol == "_CFStringCompare" {
+                cpu.x[0] = source.compare(query,options:options,range:range,locale:locale).rawValue
+            } else {
+                let found = source.range(of:query,options:options,range:range,locale:locale)
+                cpu.x[0] = found.location == NSNotFound ? -1 : found.location
+                cpu.x[1] = found.length
+            }
+        case "_CFStringCreateCopy":
+            let original = cpu.x[1]
+            if type(original) == "NSString" { cpu.x[0] = original }
+            else {
+                let copy = try make("NSString")
+                stringValues[copy] = try text(original)
+                cpu.x[0] = copy
+            }
+        case "_CFStringGetCString":
+            let destination = cpu.x[1], code = cpu.x[3] & 0xffffffff
+            guard code == 0x08000100 || code == 0x0600 else { throw Stop("未対応の CFString エンコード") }
+            let saved = (cpu.x[3],cpu.x[4])
+            defer { (cpu.x[3],cpu.x[4]) = saved }
+            cpu.x[3] = arg
+            cpu.x[4] = code == 0x0600 ? 1 : 4
+            _ = try foundation("getCString:maxLength:encoding:",id,"NSString",destination)
+        case "_CFStringGetMaximumSizeForEncoding":
+            guard (0...1<<30).contains(id) else { cpu.x[0] = -1; return }
+            switch cpu.x[1] & 0xffffffff {
+            case 0x08000100: cpu.x[0] = id * 3
+            case 0x0600: cpu.x[0] = id
+            case 0x0100,0x14000100: cpu.x[0] = id * 2
+            default: cpu.x[0] = -1
+            }
         case "_CFStringCreateWithCString":
             let code = arg & 0xffffffff
             guard code == 0x08000100 || code == 0x0600 else { throw Stop("未対応の CFString エンコード") }
@@ -1134,20 +1318,40 @@ final class UIKitGuest {
         case "_pthread_mutex_init":
             guard id != 0, cpu.x[1] == 0, mutexDepth.count < 65536 else { throw Stop("未対応の pthread_mutex 属性") }
             mutexDepth[id] = 0
+            recursiveMutexes.remove(id)
+            checkedMutexes.remove(id)
             cpu.x[0] = 0
         case "_pthread_mutex_lock","_pthread_mutex_trylock","_pthread_mutex_unlock","_pthread_mutex_destroy":
+            if mutexDepth[id] == nil, id != 0, mutexDepth.count < 65536 {
+                // Darwin pthread_impl.h static initializers in guest memory.
+                let signature = try cpu.read(id,8)
+                switch signature {
+                case 0x32aaaba7,0x32aaaba3: break
+                case 0x32aaaba1: checkedMutexes.insert(id)
+                case 0x32aaaba2: recursiveMutexes.insert(id)
+                default: throw Stop("未登録の pthread_mutex")
+                }
+                mutexDepth[id] = 0
+            }
             guard let depth = mutexDepth[id] else { throw Stop("未登録の pthread_mutex") }
             switch symbol {
             case "_pthread_mutex_destroy":
                 guard depth == 0 else { cpu.x[0] = 16; return }
+                try cpu.write(id,0,8)
                 mutexDepth[id] = nil
+                recursiveMutexes.remove(id)
+                checkedMutexes.remove(id)
             case "_pthread_mutex_unlock":
-                guard depth == 1 else { throw Stop("未取得の pthread_mutex") }
-                mutexDepth[id] = 0
+                if depth == 0, checkedMutexes.contains(id) || recursiveMutexes.contains(id) { cpu.x[0] = 1; return }
+                guard depth > 0 else { throw Stop("未取得の pthread_mutex") }
+                mutexDepth[id] = depth-1
             default:
-                if depth == 1 && symbol == "_pthread_mutex_trylock" { cpu.x[0] = 16; return }
-                guard depth == 0 else { throw Stop("pthread_mutex の再入") }
-                mutexDepth[id] = 1
+                if depth > 0 && !recursiveMutexes.contains(id) {
+                    if symbol == "_pthread_mutex_trylock" { cpu.x[0] = 16; return }
+                    if checkedMutexes.contains(id) { cpu.x[0] = 11; return }
+                    throw Stop("pthread_mutex の再入")
+                }
+                mutexDepth[id] = depth+1
             }
             cpu.x[0] = 0
         case "_pthread_self":
@@ -1407,6 +1611,32 @@ final class UIKitGuest {
             default: match = (33...126).contains(c) && !upper && !lower && !digit
             }
             cpu.x[0] = match ? 1 : 0
+        case "_strtok_r":
+            // Maintain the caller's cursor and terminate each token in guest memory.
+            let separators = cpu.x[1]
+            var cursor = try id != 0 ? id : cpu.read(arg,8)
+            guard cursor != 0 else { cpu.x[0] = 0; return }
+            var delimiters = Set<Int>()
+            for i in 0...1024 {
+                let c = try cpu.read(separators &+ i,1)
+                if c == 0 { break }
+                guard i < 1024 else { throw Stop("区切り文字の上限") }
+                delimiters.insert(c)
+            }
+            var start = 0
+            for _ in 0..<min(65536,cpu.remainingTransfer) {
+                cpu.remainingTransfer -= 1
+                let c = try cpu.read(cursor,1)
+                if c == 0 || (start != 0 && delimiters.contains(c)) {
+                    if c != 0 { try cpu.write(cursor,0,1) }
+                    try cpu.write(arg,c == 0 ? 0 : cursor &+ 1,8)
+                    cpu.x[0] = start
+                    return
+                }
+                if start == 0 && !delimiters.contains(c) { start = cursor }
+                cursor &+= 1
+            }
+            throw Stop("文字列の分割上限")
         case "_memchr","_strchr","_strrchr":
             let bound = symbol == "_memchr" ? arg : Int.max
             guard bound >= 0 else { throw Stop("文字列範囲不正") }
@@ -1575,7 +1805,7 @@ final class UIKitGuest {
              "_UIAccessibilityIsVoiceOverRunning", "_UIAccessibilityIsSwitchControlRunning":
             // The virtual screen has no assistive services or color filters.
             cpu.x[0] = 0
-        case _ where symbol.hasPrefix("_nw_path_"):
+        case _ where symbol.hasPrefix("_nw_path_") || symbol.hasPrefix("_SCNetworkReachability"):
             try pathCall(symbol,id,cpu.x[1])
         case "_CC_SHA256":
             try guestSHA256(input:id,count:cpu.x[1] & 0xffffffff,output:arg)
@@ -1588,6 +1818,49 @@ final class UIKitGuest {
         case "_NXFreeArchInfo":
             guard id == 0 || id == localArchInfo else { throw Stop("不明なアーキテクチャ情報") }
         case "_getpid": cpu.x[0] = 1 // One process within this guest.
+        case "_dladdr":
+            // Only images mapped by the interpreter have a guest address.
+            // Nearest-symbol information is unavailable for stripped images.
+            let out = cpu.x[1]
+            guard out != 0, let offset = try? image.offset(id),
+                  let executable = info["CFBundleExecutable"] as? String,
+                  !executable.contains("/"), !executable.utf8.contains(0) else { cpu.x[0] = 0; return }
+            let base:Int, component:String
+            if offset < image.bytes.count {
+                base = image.base
+                component = executable
+            } else if let lib = image.modules.first(where:{ id >= $0.key && id-$0.key < 0x10000000 }) {
+                base = lib.key
+                component = "Frameworks/" + lib.value
+            } else { cpu.x[0] = 0; return }
+            if imagePathPointers[base] == nil {
+                let path = ("/App/" + executable + ".app/" + component).utf8CString
+                guard path.count <= 4096 else { throw Stop("イメージのパス上限") }
+                let ptr = try cpu.reserve(path.count)
+                for (i,c) in path.enumerated() { try cpu.write(ptr+i,Int(c),1) }
+                imagePathPointers[base] = ptr
+            }
+            try cpu.write(out,imagePathPointers[base]!,8)
+            try cpu.write(out &+ 8,base,8)
+            try cpu.write(out &+ 16,0,8)
+            try cpu.write(out &+ 24,0,8)
+            cpu.x[0] = 1
+        case "_access":
+            // Resolve only the in-memory filesystem shared with guest NSFileManager.
+            let mode = cpu.x[1] & 0xffffffff
+            let path = try runtimeName(id)
+            let directory = collection.directories.contains(path)
+            let file = collection.files[path] != nil || sql.contains(path)
+            let error:Int
+            if mode > 7 { error = 22 }
+            else if !directory && !file { error = 2 }
+            else if !directory && mode & 1 != 0 { error = 13 }
+            else { error = 0 }
+            if error != 0 {
+                if guestErrno == 0 { guestErrno = try make("errno") }
+                try cpu.write(guestErrno,error,4)
+            }
+            cpu.x[0] = error == 0 ? 0 : 0xffffffff
         case "___error", "_sysctl", "_sysctlbyname":
             // Keep system queries inside the interpreter. No host sysctl access.
             if guestErrno == 0 { guestErrno = try make("errno") }
@@ -1621,10 +1894,19 @@ final class UIKitGuest {
             if id != 0 { try cpu.write(id,seconds,8) }
             cpu.x[0] = seconds
         case "_gettimeofday":
-            guard cpu.x[1] == 0 else { throw Stop("タイムゾーン照会は未対応です") }
-            let microseconds = Int(Date().timeIntervalSince1970 * 1_000_000)
-            try cpu.write(id,microseconds / 1_000_000,8)
-            try cpu.write(id &+ 8,microseconds % 1_000_000,4)
+            let now = Date()
+            if id != 0 {
+                let microseconds = Int(now.timeIntervalSince1970 * 1_000_000)
+                try cpu.write(id,microseconds / 1_000_000,8)
+                try cpu.write(id &+ 8,microseconds % 1_000_000,4)
+            }
+            if cpu.x[1] != 0 {
+                let zone = TimeZone.current
+                let daylight = zone.isDaylightSavingTime(for:now)
+                let minutesWest = -zone.secondsFromGMT(for:now) / 60 + (daylight ? 60 : 0)
+                try cpu.write(cpu.x[1],minutesWest,4)
+                try cpu.write(cpu.x[1] &+ 4,daylight ? 1 : 0,4)
+            }
             cpu.x[0] = 0
         case "_CMTimeMake","_CMTimeMakeWithEpoch":
             let scale = Int(Int32(truncatingIfNeeded:cpu.x[1]))
@@ -1680,7 +1962,7 @@ final class UIKitGuest {
             let swiftName = "_TtP" + parts.map { String($0.utf8.count) + $0 }.joined() + "_"
             cpu.x[0] = protocolIDs[name] ?? (parts.count == 2 ? protocolIDs[swiftName] : nil) ?? 0
         case "_protocol_getMethodDescription":
-            let key = try image.cString(cpu.x[1])
+            let key = try selectorName(cpu.x[1])
             let offset = 24 + (arg == 0 ? 16 : 0) + (cpu.x[3] == 0 ? 8 : 0)
             cpu.x[0] = 0
             cpu.x[1] = 0
@@ -1749,7 +2031,7 @@ final class UIKitGuest {
                 if let r = Int(symbol.dropFirst(prefix.count)), (0..<31).contains(r) { return }
             }
             guard symbol == "_objc_msgSend" || symbol.hasPrefix("_objc_msgSend$") else { throw Stop("未対応の外部関数 \(symbol)") }
-            let selector = try symbol == "_objc_msgSend" ? image.cString(cpu.x[1]) : String(symbol.dropFirst(14))
+            let selector = try symbol == "_objc_msgSend" ? selectorName(cpu.x[1]) : String(symbol.dropFirst(14))
             if id == 0 { return }
             if selector == "copy" || selector == "copyWithZone:" {
                 if image.imports[id] == "__NSConcreteGlobalBlock" { return }
@@ -1769,7 +2051,7 @@ final class UIKitGuest {
             case "respondsToSelector:": cpu.x[0] = try responds(id,arg) ? 1 : 0
             case "isKindOfClass:", "isSubclassOfClass:": cpu.x[0] = try matches(id,arg) ? 1 : 0
             case "performSelector:", "performSelector:withObject:", "performSelector:withObject:withObject:":
-                let target = try image.cString(arg)
+                let target = try selectorName(arg)
                 guard !target.hasPrefix("performSelector:") else { throw Stop("セレクタの再帰") }
                 cpu.x[1] = arg
                 cpu.x[2] = selector == "performSelector:" ? 0 : cpu.x[3]
@@ -1813,7 +2095,7 @@ final class UIKitGuest {
                 }
             case "setTitleColor:forState:": labels[id,default:GuestLabel()].color = type(arg)
             case "addTarget:action:forControlEvents:":
-                if cpu.x[4] & 64 != 0 { actions[id] = (arg,try image.cString(cpu.x[3])) }
+                if cpu.x[4] & 64 != 0 { actions[id] = (arg,try selectorName(cpu.x[3])) }
             case "setText:": labels[id,default:GuestLabel()].text = try text(arg)
             case "setTextColor:": labels[id,default:GuestLabel()].color = type(arg)
             case "setTextAlignment:": labels[id,default:GuestLabel()].alignment = arg

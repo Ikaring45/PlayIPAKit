@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 import ZIPFoundation
 
 struct Item: Identifiable, Codable, Sendable {
@@ -61,7 +62,29 @@ struct Library: Sendable {
                         version: info["CFBundleShortVersionString"] as? String ?? "–", bundle: bundle, executable: file, date: Date())
         return item
     }
+    // Launch may reenter guest code from class initializers, block helpers,
+    // Foundation calls and cooperative waits. Keep these nested interpreter
+    // frames off the small stack of the caller's concurrency pool thread.
+    private final class Launch: @unchecked Sendable {
+        private let ready = DispatchSemaphore(value:0)
+        private var output:Result<Frame,Error>?
+        func run(_ work:@escaping @Sendable () throws -> Frame) throws -> Frame {
+            let worker = Thread {
+                self.output = Result { try work() }
+                self.ready.signal()
+            }
+            worker.name = "PlayIPAKit.Launch"
+            worker.stackSize = 8 << 20
+            worker.start()
+            ready.wait()
+            guard let output else { throw Stop("起動結果を取得できません") }
+            return try output.get()
+        }
+    }
     func run(_ item: Item, input: UInt32) throws -> Frame {
+        try Launch().run { try self.start(item,input:input) }
+    }
+    private func start(_ item: Item, input: UInt32) throws -> Frame {
         let archive = try Archive(url: folder(item.id).appendingPathComponent("app.ipa"), accessMode: .read)
         guard let slash = item.executable.lastIndex(of:"/") else { throw Stop("実行ファイル名が不正です") }
         let folder = String(item.executable[...slash])

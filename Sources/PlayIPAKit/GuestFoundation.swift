@@ -152,7 +152,7 @@ extension UIKitGuest {
         func key(_ id:Int) throws -> String {
             // Copying a global block preserves its identity. Its descriptor
             // and invoke fields are not an NSString buffer and length.
-            if classReference(id) || isStableBlock(id) {
+            if classReference(id) || isStableBlock(id) || objects[id] == "NSObject" {
                 return "p" + String(id)
             }
             if let symbol = image.imports[id], let name = Self.changeKeys[symbol] { return "s"+name }

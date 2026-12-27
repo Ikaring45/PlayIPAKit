@@ -67,7 +67,9 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - `_findStringSwitchCase` は静的な UTF-8 文字列の配列から最初の一致を探します。文字列は1件あたり最大65,536バイト、配列は最大4,096件です。キャッシュ付きの別の関数には未対応です。
 - NSDictionary のキーに使われるグローバルブロックは、コピー後も同一の参照として扱います。Swift から Objective-C の型へ変換するときは、コピー済みのブロックやグローバルブロックを NSObject として扱えます。
 - `_swift_initStackObject` はゲストが確保したスタック領域内にヘッダーを作ります。直接の retain と release を記録し、`_swift_verifyEndOfLifetime` が呼ばれた場合に参照が残っていないか確認します。Swift 全体の参照カウントやデストラクターの実行は再現していません。
-- `AnyHashable` のうち、NSObject の参照で区別できるブロックをキー、Objective-C のオブジェクトを1つ受け取って Bool を返すブロックを値とする辞書を扱います。キーの比較とハッシュ計算は同じゲスト内の参照に基づきます。任意の Swift の値型やカスタムの等価判定には未対応です。
+- `AnyHashable` のうち、ブロックと通常の NSObject の参照をキー、Objective-C のオブジェクトを1つ受け取って Bool を返すブロックを値とする辞書を扱います。キーの比較とハッシュ計算は同じゲスト内の参照に基づきます。任意の Swift の値型やカスタムの等価判定には未対応です。
+- ARM64 の `LD1R` で指定された大きさの要素を1つ読み込み、各レーンに複製します。`FMINNM`、`FMAXNM`、`FCVTZS`、`FCVTZU` は単精度と倍精度のベクトルに対応します。
+- `NSTimeZone` の `timeZoneWithAbbreviation:` で認識できる略称を時刻の書式設定に使えます。
 - [Static の試験](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/static.yml) は Swift の最適化を有効にして自作 IPA をビルドし、初期化関数のインポート、ゲストでの実際の呼び出し、ラベルの文字と位置を検査します。
 
 ## 0.16 の Swift 辞書と周辺機能

@@ -159,15 +159,16 @@ final class GuestHashableDictionaryTests: XCTestCase {
         XCTAssertEqual(info.buckets,4)
         XCTAssertEqual(info.values,info.keys+40*4)
         let source = try g.cpu.reserve(8)
-        let entries = [(0,0x8020,0x8030),(3,0x8040,0x8050)]
+        let object = try g.make("NSObject")
+        let entries = [(0,0x8020,0x8030),(1,object,0x8060),(3,0x8040,0x8050)]
         for (bucket,key,value) in entries {
-            g.image.imports[key] = "__NSConcreteGlobalBlock"
+            if key != object { g.image.imports[key] = "__NSConcreteGlobalBlock" }
             g.image.imports[value] = "__NSConcreteGlobalBlock"
             try g.cpu.write(source,key,8)
             try g.boxHashableObject(at:source,metadata:cls,conformance:witness,into:info.keys+40*bucket)
             try g.cpu.write(info.values+8*bucket,value,8)
         }
-        try g.cpu.write(p+64,g.cpu.read(p+64,8) | 9,8)
+        try g.cpu.write(p+64,g.cpu.read(p+64,8) | 11,8)
         try g.cpu.write(p+16,entries.count,8)
         let dictionary = try g.bridgeDictionary(p)
         XCTAssertEqual(g.type(dictionary),"NSDictionary")
@@ -177,7 +178,9 @@ final class GuestHashableDictionaryTests: XCTestCase {
             XCTAssertTrue(try g.foundation("objectForKey:",dictionary,"NSDictionary",key))
             XCTAssertEqual(g.cpu.x[0],value)
         }
-        // A value block is also a global block, but it isn't either key.
+        XCTAssertTrue(try g.foundation("objectForKey:",dictionary,"NSDictionary",g.make("NSObject")))
+        XCTAssertEqual(g.cpu.x[0],0)
+        // A value block is also a global block, but it isn't one of the keys.
         XCTAssertTrue(try g.foundation("objectForKey:",dictionary,"NSDictionary",0x8030))
         XCTAssertEqual(g.cpu.x[0],0)
     }

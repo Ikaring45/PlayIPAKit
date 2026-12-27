@@ -133,6 +133,56 @@ final class GuestCPU {
         let yes = [zero,carry,negative,overflow,carry && !zero,negative == overflow,!zero && negative == overflow,true][code>>1]
         return code & 1 == 0 || code == 15 ? yes : !yes
     }
+    // FMINNM and FMAXNM use the numeric operand when one input is a quiet NaN.
+    // Quiet signalling NaNs first, and order signed zeros independently of the host.
+    private func extremum<T:BinaryFloatingPoint>(_ a:T,_ b:T,minimum:Bool) -> T {
+        if a.isSignalingNaN { return a + a }
+        if b.isSignalingNaN { return b + b }
+        if a.isNaN { return b.isNaN ? a : b }
+        if b.isNaN { return a }
+        if a == 0 && b == 0 && a.sign != b.sign { return minimum ? -T.zero : T.zero }
+        return (minimum ? a < b : a > b) ? a : b
+    }
+    private func packedExtremum(_ lhs:Int,_ rhs:Int,doubles:Bool,minimum:Bool) -> Int {
+        if doubles {
+            let a = Double(bitPattern:UInt64(truncatingIfNeeded:lhs))
+            let b = Double(bitPattern:UInt64(truncatingIfNeeded:rhs))
+            return Int(truncatingIfNeeded:extremum(a,b,minimum:minimum).bitPattern)
+        }
+        var result = 0
+        for shift in [0,32] {
+            let a = Float(bitPattern:UInt32(truncatingIfNeeded:lhs >> shift))
+            let b = Float(bitPattern:UInt32(truncatingIfNeeded:rhs >> shift))
+            result |= Int(extremum(a,b,minimum:minimum).bitPattern) << shift
+        }
+        return result
+    }
+    private func saturatedInteger(_ value:Double,wide:Bool,unsigned:Bool) -> Int {
+        if value.isNaN { return 0 }
+        if unsigned {
+            if value <= 0 { return 0 }
+            if value >= (wide ? Double(UInt64.max) : Double(UInt32.max)) { return wide ? -1 : 0xffffffff }
+            return Int(truncatingIfNeeded:UInt64(value))
+        }
+        let lower = wide ? Int.min : Int(Int32.min)
+        let upper = wide ? Int.max : Int(Int32.max)
+        if value <= Double(lower) { return lower }
+        if value >= Double(upper) { return upper }
+        return Int(value)
+    }
+    private func packedInteger(_ word:Int,doubles:Bool,unsigned:Bool) -> Int {
+        if doubles {
+            let value = Double(bitPattern:UInt64(truncatingIfNeeded:word))
+            return saturatedInteger(value,wide:true,unsigned:unsigned)
+        }
+        var result = 0
+        for shift in [0,32] {
+            let value = Float(bitPattern:UInt32(truncatingIfNeeded:word >> shift))
+            let integer = saturatedInteger(Double(value),wide:false,unsigned:unsigned)
+            result |= (integer & 0xffffffff) << shift
+        }
+        return result
+    }
     func execute(_ entry: Int, call: (String) throws -> Void) throws {
         pc = entry
         x[30] = 0
@@ -605,6 +655,15 @@ final class GuestCPU {
                 }
                 fp[d] = equalBytes(fp[n],fp[m])
                 fpHigh[d] = op & 0x40000000 != 0 ? equalBytes(fpHigh[n],fpHigh[m]) : 0
+            // LD1R: load exactly one element, then replicate its bits across the vector.
+            case _ where op & 0xbffff000 == 0x0d40c000 || op & 0xbfe0f000 == 0x0dc0c000:
+                let size = 1 << ((op >> 10) & 3)
+                let value = try read(x[n],size)
+                var lane = 0
+                for shift in stride(from:0,to:64,by:size*8) { lane |= value << shift }
+                fp[d] = lane
+                fpHigh[d] = op & 0x40000000 != 0 ? lane : 0
+                if op & 0x00800000 != 0 { x[n] &+= m == 31 ? size : x[m] }
             case _ where op & 0xbfffeC00 == 0x0d408000:
                 let shift = (op>>12 & 1)*32
                 let high = op & 0x40000000 != 0
@@ -774,18 +833,7 @@ final class GuestCPU {
                 case 4: f = source.rounded(.down)
                 default: f = source.rounded(.towardZero)
                 }
-                if f.isNaN { set(0) }
-                else if op & 0x10000 != 0 {
-                    if f <= 0 { set(0) }
-                    else if f >= (wide ? Double(UInt64.max) : Double(UInt32.max)) { set(mask) }
-                    else { set(Int(truncatingIfNeeded:UInt64(f))) }
-                } else {
-                    let minValue = wide ? Int.min : Int(Int32.min)
-                    let maxValue = wide ? Int.max : Int(Int32.max)
-                    if f <= Double(minValue) { set(minValue) }
-                    else if f >= Double(maxValue) { set(maxValue) }
-                    else { set(Int(f)) }
-                }
+                set(saturatedInteger(f,wide:wide,unsigned:op & 0x10000 != 0))
             case _ where op & 0xfffffc00 == 0x9e670000: fp[d] = a; fpHigh[d] = 0
             case _ where op & 0xfffffc00 == 0x1e260000: set(fp[n] & 0xffffffff)
             case _ where op & 0xfffffc00 == 0x1e270000: fp[d] = a & 0xffffffff; fpHigh[d] = 0
@@ -806,6 +854,19 @@ final class GuestCPU {
                 else { value = Double(UInt(bitPattern:a & mask)) }
                 fp[d] = Int(truncatingIfNeeded:value.bitPattern)
                 fpHigh[d] = 0
+            // FCVTZS / FCVTZU without a fixed-point scale.
+            case _ where op & 0x9fbffc00 == 0x0ea1b800:
+                let unsigned = op & 0x20000000 != 0, doubles = op & 0x400000 != 0
+                let wide = op & 0x40000000 != 0
+                guard wide || !doubles else { throw Stop("不正な SIMD 整数変換幅") }
+                fp[d] = packedInteger(fp[n],doubles:doubles,unsigned:unsigned)
+                fpHigh[d] = wide ? packedInteger(fpHigh[n],doubles:doubles,unsigned:unsigned) : 0
+            case _ where op & 0xbf20fc00 == 0x0e20c400:
+                let minimum = op & 0x800000 != 0, doubles = op & 0x400000 != 0
+                let wide = op & 0x40000000 != 0
+                guard wide || !doubles else { throw Stop("不正な SIMD 浮動小数点幅") }
+                fp[d] = packedExtremum(fp[n],fp[m],doubles:doubles,minimum:minimum)
+                fpHigh[d] = wide ? packedExtremum(fpHigh[n],fpHigh[m],doubles:doubles,minimum:minimum) : 0
             case _ where op & 0xffa0ec00 == 0x1e206800:
                 let minimum = op & 0x1000 != 0
                 if op & 0x400000 == 0 {

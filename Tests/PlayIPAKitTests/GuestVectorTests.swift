@@ -13,6 +13,95 @@ final class GuestVectorTests:XCTestCase {
         return g
     }
 
+    func testLoadReplicateWidthsAndWriteback() throws {
+        for (word,target,base,bytes,expected,wide,increment) in [
+            (0x4d40cd02,2,8,8,-2,true,0), // ld1r {v2.2d}, [x8]
+            (0x0d40c020,0,1,1,0x3131313131313131,false,0),
+            (0x0d40c7e3,3,31,2,0x2345234523452345,false,0),
+            (0x4d40c81f,31,0,4,0x0123456701234567,true,0),
+            (0x0ddfcc29,9,1,8,-2,false,8),
+            (0x4dc2c029,9,1,1,0x3131313131313131,true,17)
+        ] {
+            let g = try example([UInt32(word)]), cpu = g.cpu
+            // End of the allocation, so a vector-sized load would fail.
+            let p = base == 31 ? cpu.x[31] : try cpu.reserve(16)+16-bytes
+            try cpu.write(p,expected,bytes)
+            cpu.x[base] = p
+            cpu.x[2] = 17
+            cpu.fpHigh[target] = 42
+            try cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(cpu.fp[target],expected)
+            XCTAssertEqual(cpu.fpHigh[target],wide ? expected : 0)
+            XCTAssertEqual(cpu.x[base],p+increment)
+        }
+    }
+
+    func testLoadReplicateFaultPreservesRegisterAndAddress() throws {
+        let g = try example([0x0ddfcc29]), cpu = g.cpu
+        let p = try cpu.reserve(16)+12
+        cpu.x[1] = p
+        cpu.fp[9] = 67
+        cpu.fpHigh[9] = 29
+        XCTAssertThrowsError(try cpu.execute(4096,call:g.dispatch))
+        XCTAssertEqual(cpu.x[1],p)
+        XCTAssertEqual(cpu.fp[9],67)
+        XCTAssertEqual(cpu.fpHigh[9],29)
+    }
+
+    func testPackedNumberExtremaWithNaNsZerosAndAliasedInput() throws {
+        func bits(_ x:Double) -> Int { Int(truncatingIfNeeded:x.bitPattern) }
+        for (op,minimum) in [(0x4ee2c400,true),(0x4e62c400,false)] {
+            let g = try example([UInt32(op)]), cpu = g.cpu
+            cpu.fp[0] = bits(-0.0)
+            cpu.fp[2] = bits(0.0)
+            cpu.fpHigh[0] = bits(30)
+            cpu.fpHigh[2] = bits(2)
+            try cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(cpu.fp[0],bits(minimum ? -0.0 : 0.0))
+            XCTAssertEqual(cpu.fpHigh[0],bits(minimum ? 2 : 30))
+        }
+        func pair(_ a:Float,_ b:Float) -> Int { Int(a.bitPattern) | Int(b.bitPattern) << 32 }
+        for op:UInt32 in [0x4ea2c400,0x0ea2c400] {
+            let g = try example([op]), cpu = g.cpu
+            cpu.fp[0] = pair(.nan,8)
+            cpu.fp[2] = pair(-2,.nan)
+            cpu.fpHigh[0] = pair(8,-1)
+            cpu.fpHigh[2] = pair(7,0)
+            try cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(cpu.fp[0],pair(-2,8))
+            XCTAssertEqual(cpu.fpHigh[0],op == 0x4ea2c400 ? pair(7,-1) : 0)
+        }
+        let g = try example([0x0ee2c400])
+        XCTAssertThrowsError(try g.cpu.execute(4096,call:g.dispatch))
+    }
+
+    func testPackedConversionTruncatesAndSaturates() throws {
+        func bits(_ x:Double) -> Int { Int(truncatingIfNeeded:x.bitPattern) }
+        for (op,target,low,high,expectedLow,expectedHigh) in [
+            (0x4ee1b800,0,12.99,-1.9,12,-1),
+            (0x4ee1b800,0,Double.infinity,-Double.infinity,Int.max,Int.min),
+            (0x6ee1b802,2,Double.nan,Double.infinity,0,-1),
+            (0x6ee1b802,2,-1.2,1.9,0,1)
+        ] {
+            let g = try example([UInt32(op)]), cpu = g.cpu
+            cpu.fp[0] = bits(low)
+            cpu.fpHigh[0] = bits(high)
+            try cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(cpu.fp[target],expectedLow)
+            XCTAssertEqual(cpu.fpHigh[target],expectedHigh)
+        }
+        func pair(_ a:Float,_ b:Float) -> Int { Int(a.bitPattern) | Int(b.bitPattern) << 32 }
+        for op:UInt32 in [0x4ea1b802,0x2ea1b802] {
+            let g = try example([op]), cpu = g.cpu
+            cpu.fp[0] = pair(-3.5,4.75)
+            cpu.fpHigh[0] = pair(-.infinity,.infinity)
+            cpu.fpHigh[2] = 23
+            try cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(cpu.fp[2],op == 0x4ea1b802 ? 0x4fffffffd : 0x400000000)
+            XCTAssertEqual(cpu.fpHigh[2],op == 0x4ea1b802 ? 0x7fffffff80000000 : 0)
+        }
+    }
+
     func testCompareAllFourDoubleLanes() throws {
         // Compare two pairs of doubles, then reduce their four equality flags.
         for different in -1...4 {

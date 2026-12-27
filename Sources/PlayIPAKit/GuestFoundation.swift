@@ -14,6 +14,7 @@ extension UIKitGuest {
         var floating = [Int:Double]()
         var numbers = [Int:Int]()
         var arrays = [Int:[Int]]()
+        var arrayMessageEntry = 0
         var dictionaries = [Int:[String:Int]]()
         var center = 0
         var observers = [(target:Int,action:Int,name:String?,sender:Int)]()
@@ -2285,6 +2286,25 @@ extension UIKitGuest {
              ("NSMutableOrderedSet","removeAllObjects"), ("NSMutableArray","removeAllObjects"):
             collection.arrays[object] = []
             try cpu.write(object &+ 128,0,8)
+        case ("NSArray","makeObjectsPerformSelector:"), ("NSMutableArray","makeObjectsPerformSelector:"),
+             ("NSArray","makeObjectsPerformSelector:withObject:"), ("NSMutableArray","makeObjectsPerformSelector:withObject:"):
+            guard arg != 0 else { throw Stop("配列のセレクターがありません") }
+            let name = try selectorName(arg), hasArgument = selector.hasSuffix("withObject:")
+            guard !name.isEmpty, name.filter({ $0 == ":" }).count == (hasArgument ? 1 : 0),
+                  !hasArgument || name.hasSuffix(":") else { throw Stop("配列のセレクター引数が不正です") }
+            let receivers = try elements(object)
+            guard receivers.count <= 4096, !receivers.contains(0) else { throw Stop("呼び出し対象の配列が不正です") }
+            // Send through the guest dispatcher so inherited methods, categories and
+            // guest IMPs run with the normal calling convention and instruction budget.
+            if !receivers.isEmpty && collection.arrayMessageEntry == 0 {
+                let entry = try cpu.reserve(8)
+                image.imports[entry] = "_objc_msgSend"
+                collection.arrayMessageEntry = entry
+            }
+            let entry = collection.arrayMessageEntry
+            for receiver in receivers {
+                try runBlockHelper(entry,receiver,arg,hasArgument ? second : 0)
+            }
         case ("NSArray","arrayByAddingObject:"), ("NSMutableArray","arrayByAddingObject:"),
              ("NSArray","arrayByAddingObjectsFromArray:"), ("NSMutableArray","arrayByAddingObjectsFromArray:"):
             guard arg != 0 else { throw Stop("配列に nil は追加できません") }

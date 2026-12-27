@@ -819,6 +819,32 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(cpu.x[0],0)
     }
 
+    func testArrayMessagesRunOnEachGuestReceiverAndRestoreRegisters() throws {
+        let g = try guest(), cpu = g.cpu
+        let list = try g.make("NSArray")
+        let a = try g.make("NSMutableArray"), b = try g.make("NSMutableArray")
+        let value = try g.make("NSObject")
+        g.collection.arrays[list] = [a,b,a]
+        let append = try g.registerSelector("addObject:")
+        let clear = try g.registerSelector("removeAllObjects")
+        let unknown = try g.registerSelector("noSuchGuestMethod")
+        cpu.x[0] = list
+        cpu.x[3] = value
+        cpu.x[30] = 777
+        let saved = cpu.x
+        XCTAssertTrue(try g.foundation("makeObjectsPerformSelector:withObject:",list,"NSArray",append))
+        XCTAssertEqual(g.collection.arrays[a],[value,value])
+        XCTAssertEqual(g.collection.arrays[b],[value])
+        XCTAssertEqual(cpu.x,saved)
+        XCTAssertThrowsError(try g.foundation("makeObjectsPerformSelector:",list,"NSArray",append))
+        XCTAssertThrowsError(try g.foundation("makeObjectsPerformSelector:",list,"NSArray",unknown))
+        XCTAssertEqual(cpu.x,saved)
+        XCTAssertTrue(try g.foundation("makeObjectsPerformSelector:",list,"NSArray",clear))
+        XCTAssertEqual(g.collection.arrays[a],[])
+        XCTAssertEqual(g.collection.arrays[b],[])
+        XCTAssertEqual(cpu.x,saved)
+    }
+
     func testArrayByAddingMakesAnImmutableSnapshot() throws {
         let g = try guest()
         let base = try g.make("NSMutableArray")

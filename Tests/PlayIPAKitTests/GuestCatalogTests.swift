@@ -3,7 +3,7 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestCatalogTests: XCTestCase {
-    private let name = "Toolbar/Mark"
+    private let assetName = "Toolbar/Mark"
     private let format = 192, facets = 212, leaf = 232, renditions = 276
     private let crop = 332, atlas = 564
 
@@ -21,7 +21,7 @@ final class GuestCatalogTests: XCTestCase {
         }
 
         // BOMStore index, variables and tree links use big-endian words.
-        let blocks = [(format,20),(facets,20),(leaf,20),(252,name.utf8.count),(264,10),
+        let blocks = [(format,20),(facets,20),(leaf,20),(252,assetName.utf8.count),(264,10),
                       (renditions,20),(296,28),(324,4),(crop,230),(328,4),(atlas,252)]
         ascii(0,"BOMStore")
         be(8,1)
@@ -64,7 +64,7 @@ final class GuestCatalogTests: XCTestCase {
         le(format+8,2)
         le(format+12,17)
         le(format+16,12)
-        ascii(252,name)
+        ascii(252,assetName)
         for (i,n) in [1,17,7].enumerated() { le(268+2*i,n,2) }
         for (i,n) in [7,2,8,2].enumerated() { le(324+2*i,n,2) }
         for (offset,side,kind) in [(crop,1,1003),(atlas,2,1004)] {
@@ -112,12 +112,12 @@ final class GuestCatalogTests: XCTestCase {
         let catalog = try XCTUnwrap(GuestCatalog(prefixed.dropFirst(3)))
         XCTAssertNil(catalog.image("Mark"))
         #if canImport(Compression) || canImport(CLZFSE)
-        let image = try XCTUnwrap(catalog.image(name))
+        let image = try XCTUnwrap(catalog.image(assetName))
         XCTAssertEqual(image.scale,2)
         XCTAssertEqual(image.raster.width,1)
         XCTAssertEqual(image.raster.height,1)
         XCTAssertEqual(image.raster.pixels,[191,191,191,128])
-        let lower = try XCTUnwrap(GuestCatalog(fixture(x:0,bottom:0))?.image(name))
+        let lower = try XCTUnwrap(GuestCatalog(fixture(x:0,bottom:0))?.image(assetName))
         XCTAssertEqual(lower.raster.pixels,[51,51,51,200])
         #endif
     }
@@ -127,7 +127,7 @@ final class GuestCatalogTests: XCTestCase {
         let bundle = try g.make("NSBundle"), key = try g.make("NSString")
         g.collection.filePaths[bundle] = "/App/Art.bundle"
         g.collection.bundles["Art.bundle/Assets.car"] = fixture()
-        g.stringValues[key] = name+".png"
+        g.stringValues[key] = assetName+".png"
         func lookup(_ ref:Int) throws -> Int {
             g.cpu.x[3] = ref
             g.cpu.x[4] = 0
@@ -142,7 +142,7 @@ final class GuestCatalogTests: XCTestCase {
         XCTAssertEqual(picture.scale,2)
         let bitmap = try XCTUnwrap(GuestRaster(png:picture.bytes))
         XCTAssertEqual(bitmap.pixels,[191,191,191,128])
-        g.stringValues[key] = name
+        g.stringValues[key] = assetName
         XCTAssertEqual(try lookup(bundle),id)
         #endif
     }
@@ -168,19 +168,19 @@ final class GuestCatalogTests: XCTestCase {
     func testCatalogRejectsMalformedCropAndAtlas() throws {
         for file in [fixture(x:2),fixture(bottom:2)] {
             let catalog = try XCTUnwrap(GuestCatalog(file))
-            XCTAssertNil(catalog.image(name))
+            XCTAssertNil(catalog.image(assetName))
         }
         for offset in [crop+168,crop+192+26,atlas+13,atlas+180,atlas+184+44] {
             var bad = fixture()
             bad[offset] = 0xff
             let catalog = try XCTUnwrap(GuestCatalog(bad))
-            XCTAssertNil(catalog.image(name))
+            XCTAssertNil(catalog.image(assetName))
         }
         #if canImport(Compression) || canImport(CLZFSE)
         var badPixel = fixture()
         badPixel[atlas+184+56+2] = 129 // Premultiplied gray exceeds alpha 128.
         let catalog = try XCTUnwrap(GuestCatalog(badPixel))
-        XCTAssertNil(catalog.image(name))
+        XCTAssertNil(catalog.image(assetName))
         #endif
     }
 }

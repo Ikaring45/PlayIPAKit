@@ -431,6 +431,152 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],0)
     }
 
+    func testDarwinErrorStringBounds() throws {
+        let g = try guest(), cpu = g.cpu
+        let ptr = try cpu.reserve(64)
+        func describe(_ number:Int,_ size:Int) throws -> Int {
+            cpu.x[0] = number
+            cpu.x[1] = ptr
+            cpu.x[2] = size
+            try g.dispatch("_strerror_r")
+            return cpu.x[0]
+        }
+        XCTAssertEqual(try describe(2,64),0)
+        let message = "No such file or directory"
+        for (i,c) in message.utf8CString.enumerated() {
+            XCTAssertEqual(try cpu.read(ptr+i,1),Int(c))
+        }
+        XCTAssertEqual(try describe(2,0),34)
+        XCTAssertEqual(try cpu.read(ptr,1),78)
+        try cpu.write(ptr+3,255,1)
+        XCTAssertEqual(try describe(2,3),34)
+        XCTAssertEqual(try cpu.read(ptr+2,1),0)
+        XCTAssertEqual(try cpu.read(ptr+3,1),255)
+        XCTAssertEqual(try describe(999,64),22)
+    }
+
+    func testGuestSystemVersionFile() throws {
+        let g = try guest(), cpu = g.cpu
+        let name = "/System/Library/CoreServices/SystemVersion.plist"
+        let path = try cpu.reserve(name.utf8.count+1)
+        for (i,b) in name.utf8CString.enumerated() { try cpu.write(path+i,Int(b),1) }
+        cpu.x[0] = path
+        cpu.x[1] = 0x1000000
+        try g.dispatch("_open")
+        let fd = cpu.x[0]
+        XCTAssertEqual(fd,3)
+        let stat = try cpu.reserve(160)+8
+        try cpu.write(stat-8,27,8)
+        try cpu.write(stat+144,64,8)
+        cpu.x[0] = fd
+        cpu.x[1] = stat
+        try g.dispatch("_fstat")
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertEqual(try cpu.read(stat-8,8),27)
+        XCTAssertEqual(try cpu.read(stat+144,8),64)
+        XCTAssertEqual(try cpu.read(stat+4,2),0o100444)
+        let size = try cpu.read(stat+96,8)
+        let buffer = try cpu.reserve(size)
+        cpu.x[0] = fd
+        cpu.x[1] = buffer
+        cpu.x[2] = size
+        try g.dispatch("_read")
+        XCTAssertEqual(cpu.x[0],size)
+        let bytes = try Data((0..<size).map { UInt8(try cpu.read(buffer+$0,1)) })
+        let fields = try PropertyListSerialization.propertyList(from:bytes,format:nil) as? [String:String]
+        XCTAssertEqual(fields?["ProductVersion"],g.guestSystemVersion)
+        XCTAssertEqual(fields?["ProductName"],"iPhone OS")
+        cpu.x[0] = fd
+        try g.dispatch("_close$NOCANCEL")
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertEqual(g.descriptors.count,0)
+        XCTAssertThrowsError(try g.dispatch("_abort"))
+    }
+
+    func testReadOnlyGuestDescriptors() throws {
+        let g = try guest(), cpu = g.cpu
+        let buffer = try cpu.reserve(32)
+        let file = "/App/tmp/data"
+        g.collection.files[file] = Data([1,2,3])
+        func openFile(_ path:String,_ flags:Int = 0) throws -> Int {
+            let slot = try cpu.reserve(path.utf8.count+1)
+            for (i,b) in path.utf8CString.enumerated() { try cpu.write(slot+i,Int(b),1) }
+            cpu.x[0] = slot
+            cpu.x[1] = flags
+            try g.dispatch("_open")
+            return cpu.x[0]
+        }
+        func readFile(_ fd:Int,_ n:Int) throws -> Int {
+            cpu.x[0] = fd
+            cpu.x[1] = buffer
+            cpu.x[2] = n
+            try g.dispatch("_read")
+            return cpu.x[0]
+        }
+        XCTAssertEqual(try openFile("/etc/hosts"),0xffffffff)
+        XCTAssertEqual(try openFile("/App/../file"),0xffffffff)
+        XCTAssertEqual(try openFile(file,1),0xffffffff)
+        XCTAssertEqual(try openFile(file,0x100000),0xffffffff)
+        let fd = try openFile(file,0x1000000)
+        XCTAssertEqual(fd,3)
+        for channel in [1,2,fd] {
+            cpu.x[0] = channel
+            cpu.x[1] = buffer
+            cpu.x[2] = 8
+            try g.dispatch("_write")
+            XCTAssertEqual(cpu.x[0],channel == fd ? -1 : 8)
+        }
+        XCTAssertEqual(g.collection.files[file],Data([1,2,3]))
+        XCTAssertEqual(try readFile(fd,2),2)
+        XCTAssertEqual(try cpu.read(buffer,2),513)
+        XCTAssertEqual(try readFile(fd,2),1)
+        XCTAssertEqual(try cpu.read(buffer,1),3)
+        XCTAssertEqual(try readFile(fd,2),0)
+        cpu.x[0] = fd
+        try g.dispatch("_close")
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertEqual(try readFile(fd,1),-1)
+        XCTAssertEqual(try cpu.read(g.guestErrno,4),9)
+        let device = try openFile("/dev/urandom")
+        try cpu.write(buffer+9,37,1)
+        XCTAssertEqual(try readFile(device,9),9)
+        XCTAssertEqual(try cpu.read(buffer+9,1),37)
+        XCTAssertEqual(try readFile(device,1048577),-1)
+        XCTAssertEqual(try readFile(openFile("/App/tmp"),4),-1)
+        XCTAssertEqual(try cpu.read(g.guestErrno,4),21)
+        XCTAssertEqual(try readFile(openFile("/dev/null"),8),0)
+    }
+
+    func testGuestMutexAttributes() throws {
+        let g = try guest(), cpu = g.cpu
+        let attr = try cpu.reserve(16), lock = try cpu.reserve(64), out = try cpu.reserve(8)
+        func call(_ op:String,_ id:Int,_ arg:Int = 0) throws -> Int {
+            cpu.x[0] = id
+            cpu.x[1] = arg
+            try g.dispatch("_pthread_mutex"+op)
+            return cpu.x[0]
+        }
+        XCTAssertEqual(try call("attr_init",attr),0)
+        XCTAssertEqual(try call("attr_settype",attr,3),22)
+        XCTAssertEqual(try call("attr_gettype",attr,out),0)
+        XCTAssertEqual(try cpu.read(out,4),0)
+        for mode in [1,2] {
+            XCTAssertEqual(try call("attr_settype",attr,mode),0)
+            XCTAssertEqual(try call("attr_gettype",attr,out),0)
+            XCTAssertEqual(try cpu.read(out,4),mode)
+            XCTAssertEqual(try call("_init",lock,attr),0)
+            XCTAssertEqual(try call("attr_settype",attr,0),0)
+            XCTAssertEqual(try call("_lock",lock),0)
+            XCTAssertEqual(try call("_lock",lock),mode == 1 ? 11 : 0)
+            if mode == 2 { XCTAssertEqual(try call("_unlock",lock),0) }
+            XCTAssertEqual(try call("_unlock",lock),0)
+            XCTAssertEqual(try call("_unlock",lock),1)
+            XCTAssertEqual(try call("_destroy",lock),0)
+        }
+        XCTAssertEqual(try call("attr_destroy",attr),0)
+        XCTAssertEqual(try call("_init",lock,attr),22)
+    }
+
     func testGuestAccessChecks() throws {
         let g = try guest()
         func access(_ path:String,_ mode:Int) throws -> Int {

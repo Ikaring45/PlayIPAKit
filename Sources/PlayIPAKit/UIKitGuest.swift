@@ -323,6 +323,7 @@ final class UIKitGuest {
     var anonymousRegions = [Int:Int]()
     var conditionVariables = Set<Int>()
     var mutexDepth = [Int:Int]()
+    private var mutexAttributes = [Int:Int]()
     private var recursiveMutexes = Set<Int>()
     private var checkedMutexes = Set<Int>()
     var recursiveLocks = [Int:Int]()
@@ -358,6 +359,7 @@ final class UIKitGuest {
     private var imagePathPointers = [Int:Int]()
     private var randSeed = 1
     var argv = 0, guestErrno = 0
+    var descriptors = [Int:GuestDescriptor]()
     var pendingOutlets = [(Int,String,Int)]()
 
     var localized:[String:Any]?
@@ -1381,11 +1383,29 @@ final class UIKitGuest {
             guard conditionVariables.contains(id) else { throw Stop("未登録の pthread_cond") }
             if symbol == "_pthread_cond_destroy" { conditionVariables.remove(id) }
             cpu.x[0] = 0
+        case "_pthread_mutexattr_init":
+            guard id != 0 else { cpu.x[0] = 22; return }
+            guard mutexAttributes.count < 4096 else { cpu.x[0] = 12; return }
+            mutexAttributes[id] = 0
+            cpu.x[0] = 0
+        case "_pthread_mutexattr_destroy","_pthread_mutexattr_gettype","_pthread_mutexattr_settype":
+            guard let value = mutexAttributes[id] else { cpu.x[0] = 22; return }
+            if symbol == "_pthread_mutexattr_destroy" { mutexAttributes[id] = nil }
+            else if symbol == "_pthread_mutexattr_gettype" {
+                guard cpu.x[1] != 0 else { cpu.x[0] = 22; return }
+                try cpu.write(cpu.x[1],value,4)
+            } else {
+                let requested = cpu.x[1] & 0xffffffff
+                guard requested <= 2 else { cpu.x[0] = 22; return }
+                mutexAttributes[id] = requested
+            }
+            cpu.x[0] = 0
         case "_pthread_mutex_init":
-            guard id != 0, cpu.x[1] == 0, mutexDepth.count < 65536 else { throw Stop("未対応の pthread_mutex 属性") }
+            guard id != 0, let mode = cpu.x[1] == 0 ? 0 : mutexAttributes[cpu.x[1]] else { cpu.x[0] = 22; return }
+            guard mutexDepth.count < 65536 else { throw Stop("pthread_mutex 上限") }
             mutexDepth[id] = 0
-            recursiveMutexes.remove(id)
-            checkedMutexes.remove(id)
+            if mode == 2 { recursiveMutexes.insert(id) } else { recursiveMutexes.remove(id) }
+            if mode == 1 { checkedMutexes.insert(id) } else { checkedMutexes.remove(id) }
             cpu.x[0] = 0
         case "_pthread_mutex_lock","_pthread_mutex_trylock","_pthread_mutex_unlock","_pthread_mutex_destroy":
             if mutexDepth[id] == nil, id != 0, mutexDepth.count < 65536 {
@@ -1915,6 +1935,14 @@ final class UIKitGuest {
             try cpu.write(out &+ 16,0,8)
             try cpu.write(out &+ 24,0,8)
             cpu.x[0] = 1
+        case "_abort": throw Stop("ゲストが abort() を呼び出しました")
+        case "_strerror_r":
+            try guestErrorString(Int(Int32(truncatingIfNeeded:id)),cpu.x[1],arg)
+        case "_open$NOCANCEL","_read$NOCANCEL","_write$NOCANCEL","_close$NOCANCEL":
+            // All syscalls run synchronously in the interpreter.
+            try descriptorCall(String(symbol.dropLast(9)),path:symbol == "_open$NOCANCEL" ? runtimeName(id) : nil)
+        case "_open","_read","_write","_close","_fstat","_fstat$INODE64":
+            try descriptorCall(symbol,path:symbol == "_open" ? runtimeName(id) : nil)
         case "_access":
             // Resolve only the in-memory filesystem shared with guest NSFileManager.
             let mode = cpu.x[1] & 0xffffffff

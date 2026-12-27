@@ -1260,9 +1260,7 @@ extension UIKitGuest {
             cpu.x[0] = try property("iPad")
         case ("UIDevice","systemName"): cpu.x[0] = try property("iPadOS")
         case ("UIDevice","systemVersion"):
-            let os = guestOSVersion
-            cpu.x[0] = try property(os.patchVersion == 0 ? "\(os.majorVersion).\(os.minorVersion)" :
-                "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
+            cpu.x[0] = try property(guestSystemVersion)
         case ("UIDevice","userInterfaceIdiom"): cpu.x[0] = 1
         case ("UIDevice","identifierForVendor"), ("UIDevice","orientation"),
              ("UIDevice","batteryState"), ("UIDevice","proximityState"): cpu.x[0] = 0

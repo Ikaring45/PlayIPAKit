@@ -7,6 +7,48 @@ final class GuestRuntimeTests: XCTestCase {
         try UIKitGuest(MachImage(Data(count:32)))
     }
 
+    func testMissingKeyedArchive() throws {
+        let g = try guest()
+        let reader = try g.make("NSKeyedUnarchiver"), data = try g.make("NSData")
+        g.collection.data[data] = Data()
+        for ref in [0,data] {
+            g.cpu.x[0] = reader
+            XCTAssertTrue(try g.foundation("initForReadingWithData:",reader,"NSKeyedUnarchiver",ref))
+            XCTAssertEqual(g.cpu.x[0],0)
+        }
+        g.collection.data[data] = Data([1])
+        XCTAssertThrowsError(try g.foundation("initForReadingWithData:",reader,"NSKeyedUnarchiver",data))
+    }
+
+    func testFloatingConditionalCompare() throws {
+        func run(_ op:UInt32,_ n:Double,_ m:Double,negative:Bool = false) throws -> Int {
+            var data = Data(count:32)
+            for var word:UInt32 in [op,0xd65f03c0] { withUnsafeBytes(of:&word) { data.append(contentsOf:$0) } }
+            let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+            g.image.segments.append((4096,32,8))
+            func bits(_ x:Double) -> Int {
+                op & 0x400000 == 0 ? Int(Float(x).bitPattern) : Int(truncatingIfNeeded:x.bitPattern)
+            }
+            let reg = Int(op >> 5 & 31)
+            cpu.fp[reg] = bits(n)
+            cpu.fp[1] = bits(m)
+            cpu.negative = negative
+            cpu.zero = false
+            try cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(cpu.fp[reg],bits(n))
+            return (cpu.negative ? 8 : 0) | (cpu.zero ? 4 : 0) | (cpu.carry ? 2 : 0) | (cpu.overflow ? 1 : 0)
+        }
+        XCTAssertEqual(try run(0x1e614504,1,2),4) // FCCMP D8,D1,#4,MI
+        XCTAssertEqual(try run(0x1e614504,1,2,negative:true),8)
+        XCTAssertEqual(try run(0x1e614504,-0.0,0.0,negative:true),6)
+        XCTAssertEqual(try run(0x1e21e41a,2,1),2) // FCCMPE S0,S1,#10,AL
+        XCTAssertEqual(try run(0x1e21e41a,1,2),8)
+        XCTAssertEqual(try run(0x1e21e41a,Double.nan,1),3)
+        for flags in 0...15 {
+            XCTAssertEqual(try run(0x1e210400 | UInt32(flags),0,0),flags)
+        }
+    }
+
     func testFloatingAbsoluteDifference() throws {
         func bits(_ v:Double) -> Int { Int(truncatingIfNeeded:v.bitPattern) }
         func pair(_ low:Float,_ high:Float) -> Int { Int(low.bitPattern) | (Int(high.bitPattern)<<32) }

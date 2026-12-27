@@ -2033,6 +2033,18 @@ final class UIKitGuest {
              "_UIAccessibilityIsVoiceOverRunning", "_UIAccessibilityIsSwitchControlRunning":
             // The virtual screen has no assistive services or color filters.
             cpu.x[0] = 0
+        case "_inet_addr", "_inet_aton":
+            let address = try guestIPv4(id)
+            if symbol == "_inet_addr" {
+                cpu.x[0] = Int(address ?? UInt32.max)
+            } else if let address {
+                if cpu.x[1] != 0 { try cpu.write(cpu.x[1],Int(address),4) }
+                cpu.x[0] = 1
+            } else {
+                cpu.x[0] = 0
+            }
+        case "_htonl", "_ntohl": cpu.x[0] = Int(UInt32(truncatingIfNeeded:id).byteSwapped)
+        case "_htons", "_ntohs": cpu.x[0] = Int(UInt16(truncatingIfNeeded:id).byteSwapped)
         case _ where symbol.hasPrefix("_nw_path_") || symbol.hasPrefix("_SCNetworkReachability"):
             try pathCall(symbol,id,cpu.x[1])
         case "_CC_SHA256":

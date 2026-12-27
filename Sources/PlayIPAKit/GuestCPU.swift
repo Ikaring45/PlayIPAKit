@@ -664,12 +664,22 @@ final class GuestCPU {
                 for bit in 0..<8 where immediate & (1<<bit) != 0 { value |= 255 << (bit*8) }
                 fp[d] = value
                 fpHigh[d] = op & 0x40000000 != 0 ? value : 0
-            case _ where op & 0xffa0fc07 == 0x1e202000:
+            case _ where op & 0xffa0fc07 == 0x1e202000 || op & 0xffa00c00 == 0x1e200400:
+                // FCMP(E) and FCCMP(E), scalar S/D. The low nibble in FCCMP
+                // is the replacement NZCV value when the condition is false.
+                let conditional = op & 0x400 != 0
+                if conditional && !condition(op >> 12 & 15) {
+                    negative = op & 8 != 0
+                    zero = op & 4 != 0
+                    carry = op & 2 != 0
+                    overflow = op & 1 != 0
+                    break
+                }
                 func floating(_ bits:Int) -> Double {
                     if op & 0x400000 == 0 { return Double(Float(bitPattern:UInt32(truncatingIfNeeded:bits))) }
                     return Double(bitPattern:UInt64(truncatingIfNeeded:bits))
                 }
-                let left = floating(fp[n]), right = op & 8 == 0 ? floating(fp[m]) : 0
+                let left = floating(fp[n]), right = conditional || op & 8 == 0 ? floating(fp[m]) : 0
                 negative = left < right
                 zero = left == right
                 carry = !negative

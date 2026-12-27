@@ -934,6 +934,13 @@ extension UIKitGuest {
         case ("NSString","length"): cpu.x[0] = try text(object).utf16.count
         case ("NSString","isEqualToString:"), ("NSString","isEqual:"):
             cpu.x[0] = try arg != 0 && text(object) == text(arg) ? 1 : 0
+        case ("NSKeyedUnarchiver","initForReadingWithData:"):
+            // Missing or empty data cannot supply a keyed archive. Never
+            // instantiate guest classes through the host NSKeyedUnarchiver.
+            guard arg == 0 || collection.data[arg]?.isEmpty == true else {
+                throw Stop("ゲストのキー付きアーカイブの読み込みは未対応です")
+            }
+            cpu.x[0] = 0
         case ("NSUserDefaults","initWithSuiteName:"):
             // Never use the host defaults or an actual app-group container.
             if arg == 0 {

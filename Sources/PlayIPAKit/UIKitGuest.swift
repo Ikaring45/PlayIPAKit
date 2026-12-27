@@ -52,6 +52,8 @@ final class UIKitGuest {
     var collection = Collections()
     var pictures = [Int:GuestPicture]()
     var namedImages = [String:Int]()
+    var catalogs = [String:GuestCatalog]()
+    var attemptedCatalogs = Set<String>()
     var artwork = GuestArtwork()
     var layerChildren = [Int:[Int]]()
     var layingOut = Set<Int>()
@@ -929,7 +931,15 @@ final class UIKitGuest {
             if let cls = classIDs[kind] { try initializeClass(cls) }
         }
         switch symbol {
-        case "_UIGraphicsGetCurrentContext", "_CGContextSetAlpha", "_CGContextSaveGState",
+        case "_UIGraphicsBeginImageContextWithOptions", "_UIGraphicsBeginImageContext",
+             "_CGContextSetShouldAntialias", "_CGContextSetAllowsAntialiasing",
+             "_CGContextSetInterpolationQuality", "_CGContextGetInterpolationQuality",
+             "_CGContextTranslateCTM", "_CGContextScaleCTM", "_CGContextClipToMask",
+             "_CGContextDrawImage", "_CGImageGetWidth", "_CGImageGetHeight",
+             "_CGContextSetRGBFillColor", "_CGContextSetGrayFillColor",
+             "_UIGraphicsGetImageFromCurrentImageContext", "_UIGraphicsEndImageContext",
+             "_UIRectFillUsingBlendMode", "_CGContextSetBlendMode",
+             "_UIGraphicsGetCurrentContext", "_CGContextSetAlpha", "_CGContextSaveGState",
              "_CGContextRestoreGState", "_CGContextSetFillColorWithColor",
              "_CGContextFillRect", "_UIRectFill", "_UIImagePNGRepresentation":
             try graphicsFunction(symbol,id)

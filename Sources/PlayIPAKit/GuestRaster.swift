@@ -21,32 +21,67 @@ struct GuestRaster {
         pixels = [UInt8](repeating:0,count:width*height*4)
     }
 
-    mutating func draw(_ source:GuestRaster,rect:[Double],alpha:Double) {
+    mutating func draw(_ source:GuestRaster,rect:[Double],alpha:Double,blend:Int = 0,
+                       flipX:Bool = false,flipY:Bool = false,mask:[UInt8]? = nil,antialias:Bool = false) {
         guard rect.count == 4, rect.allSatisfy({ $0.isFinite }), rect[2] > 0, rect[3] > 0,
-              alpha.isFinite, alpha > 0, pixels.count == width*height*4,
-              source.pixels.count == source.width*source.height*4 else { return }
+              alpha.isFinite, alpha >= 0, pixels.count == width*height*4,
+              source.pixels.count == source.width*source.height*4,
+              mask == nil || mask?.count == width*height else { return }
         // Sample at destination pixel centers. Clip before conversion to Int,
         // but keep the original rectangle for the source coordinate transform.
-        func edge(_ value:Double,_ limit:Int) -> Int {
-            Int(min(Double(limit),max(0,ceil(value-0.5))))
+        func edge(_ value:Double,_ limit:Int,end:Bool = false) -> Int {
+            let pixel = antialias ? (end ? ceil(value) : floor(value)) : ceil(value-0.5)
+            return Int(min(Double(limit),max(0,pixel)))
         }
-        let left = edge(rect[0],width), right = edge(rect[0]+rect[2],width)
-        let top = edge(rect[1],height), bottom = edge(rect[1]+rect[3],height)
+        let left = edge(rect[0],width), right = edge(rect[0]+rect[2],width,end:true)
+        let top = edge(rect[1],height), bottom = edge(rect[1]+rect[3],height,end:true)
         guard left < right, top < bottom else { return }
         let opacity = min(1,alpha)
         func sample(_ p:Int,_ axis:Int,_ length:Int) -> Int {
             let t = (Double(p)+0.5-rect[axis])/rect[axis+2]
-            return Int(min(Double(length-1),max(0,t*Double(length))))
+            let v = Int(min(Double(length-1),max(0,t*Double(length))))
+            return (axis == 0 ? flipX : flipY) ? length-1-v : v
+        }
+        func overlap(_ p:Int,_ axis:Int) -> Double {
+            let begin = max(rect[axis],Double(p))
+            return max(0,min(rect[axis]+rect[axis+2],Double(p+1))-begin)
         }
         let columns = (left..<right).map { sample($0,0,source.width)*4 }
         for y in top..<bottom {
             let row = sample(y,1,source.height)*source.width*4
             for x in left..<right {
                 let s = row+columns[x-left], d = (y*width+x)*4
+                var coverage = mask.map { Double($0[d/4])/255 } ?? 1
+                if antialias { coverage *= overlap(x,0)*overlap(y,1) }
+                if coverage == 0 { continue }
                 let a = opacity*Double(source.pixels[s+3])
+                if blend != 0 {
+                    // Porter-Duff in straight RGBA. Masks affect only the
+                    // clipped region, including transparent source pixels.
+                    let da = Double(pixels[d+3])
+                    let src,dst:Double
+                    switch blend {
+                    case 16: src = 0; dst = 0
+                    case 17: src = a; dst = 0
+                    case 18: src = a*da/255; dst = 0
+                    case 20: src = a*da/255; dst = da*(1-a/255)
+                    case 22: src = 0; dst = da*a/255
+                    case 23: src = 0; dst = da*(1-a/255)
+                    default: return
+                    }
+                    let fromSource = src*coverage, fromDest = dst*coverage + da*(1-coverage)
+                    let sum = fromSource+fromDest
+                    for c in 0..<3 {
+                        let v = Double(source.pixels[s+c])*fromSource + Double(pixels[d+c])*fromDest
+                        pixels[d+c] = sum == 0 ? 0 : UInt8(min(255,(v/sum).rounded()))
+                    }
+                    pixels[d+3] = UInt8(min(255,sum.rounded()))
+                    continue
+                }
                 if a == 0 { continue }
-                let combined = a + Double(pixels[d+3])*(1-a/255)
-                let mix = a/combined
+                let combined = a*coverage + Double(pixels[d+3])*(1-a*coverage/255)
+                guard combined > 0 else { continue }
+                let mix = a*coverage/combined
                 for c in 0..<3 {
                     let old = Double(pixels[d+c])
                     pixels[d+c] = UInt8((old + (Double(source.pixels[s+c])-old)*mix).rounded())

@@ -17,6 +17,11 @@ struct GuestArtwork {
         struct State {
             var alpha = 1.0
             var fill:[UInt8] = [0,0,0,255]
+            var blend = 0
+            var antialias = true, allowsAntialias = true
+            var interpolation = 0
+            var x = 0.0, y = 0.0, sx = 1.0, sy = 1.0
+            var mask:[UInt8]?
         }
         let context:Int, renderer:Renderer
         var image:GuestRaster
@@ -89,11 +94,30 @@ extension UIKitGuest {
     }
 
     private func drawRaster(_ source:GuestRaster,in canvas:GuestArtwork.Canvas,
-                            rect:[Double],alpha:Double) throws {
-        let pixels = rect.map { $0*canvas.renderer.format.scale }
+                            rect:[Double],alpha:Double,mode:Int? = nil,quartz:Bool = false,clip:Bool = false) throws {
+        let state = canvas.state
+        var pixels = [state.x+rect[0]*state.sx,state.y+rect[1]*state.sy,
+                      rect[2]*state.sx,rect[3]*state.sy].map { $0*canvas.renderer.format.scale }
+        if state.sx < 0 { pixels[0] += pixels[2]; pixels[2] = -pixels[2] }
+        if state.sy < 0 { pixels[1] += pixels[3]; pixels[3] = -pixels[3] }
         guard pixels.allSatisfy({ $0.isFinite }), alpha.isFinite else { throw Stop("描画座標または不透明度が不正です") }
         try consumePixels(canvas.image.width*canvas.image.height)
-        canvas.image.draw(source,rect:pixels,alpha:canvas.state.alpha*max(0,min(alpha,1)))
+        let blend = mode ?? canvas.state.blend
+        guard [0,16,17,18,20,22,23].contains(blend) else {
+            throw Stop("未対応の画像ブレンドモード " + String(blend))
+        }
+        let flipY = quartz != (state.sy < 0)
+        if clip {
+            guard var coverage = GuestRaster(width:canvas.image.width,height:canvas.image.height) else {
+                throw Stop("描画マスクのサイズが不正です")
+            }
+            coverage.draw(source,rect:pixels,alpha:1,flipX:state.sx < 0,flipY:flipY,mask:state.mask)
+            canvas.state.mask = stride(from:3,to:coverage.pixels.count,by:4).map { coverage.pixels[$0] }
+            return
+        }
+        canvas.image.draw(source,rect:pixels,alpha:state.alpha*max(0,min(alpha,1)),blend:blend,
+                          flipX:state.sx < 0,flipY:flipY,mask:state.mask,
+                          antialias:state.antialias && state.allowsAntialias)
     }
 
     private func fillRect(_ canvas:GuestArtwork.Canvas) throws {
@@ -102,24 +126,63 @@ extension UIKitGuest {
         try drawRaster(fill,in:canvas,rect:(0..<4).map(graphicsValue),alpha:1)
     }
 
-    private func imageAction(_ renderer:GuestArtwork.Renderer,block:Int) throws -> Int {
-        guard block != 0, artwork.active.count < 4 else { throw Stop("画像描画ブロックまたは入れ子の上限") }
-        let entry = try cpu.read(block &+ 16,8)
+    private func beginCanvas(_ renderer:GuestArtwork.Renderer,legacy:Bool) throws -> GuestArtwork.Canvas {
+        guard artwork.active.count < 4 else { throw Stop("画像描画の入れ子の上限") }
         try consumePixels(renderer.width * renderer.height)
-        guard entry != 0, let bitmap = GuestRaster(width:renderer.width,height:renderer.height) else {
+        guard let bitmap = GuestRaster(width:renderer.width,height:renderer.height) else {
             throw Stop("描画領域が不正です")
         }
-        let context = try make("UIGraphicsImageRendererContext")
+        let context = try make(legacy ? "CGContext" : "UIGraphicsImageRendererContext")
         let canvas = GuestArtwork.Canvas(context,renderer,bitmap)
         artwork.active.append(canvas)
-        defer { artwork.active.removeLast() }
+        return canvas
+    }
+
+    private func drawingSettings(_ format:GuestArtwork.Format) throws -> GuestArtwork.Renderer {
+        let size = [graphicsValue(0),graphicsValue(1)]
+        let extent = size.map { ceil($0*format.scale) }
+        guard format.scale.isFinite, (0.01...128).contains(format.scale),
+              size.allSatisfy({ $0.isFinite && $0 > 0 }),
+              extent.allSatisfy({(1...4000).contains($0)}), extent[0]*extent[1] <= 4_194_304 else {
+            throw Stop("画像描画サイズが不正または上限を超えています")
+        }
+        return .init(size:size,width:Int(extent[0]),height:Int(extent[1]),format:format)
+    }
+
+    private func imageAction(_ renderer:GuestArtwork.Renderer,block:Int) throws -> Int {
+        guard block != 0 else { throw Stop("描画ブロックがありません") }
+        let entry = try cpu.read(block &+ 16,8)
+        let depth = artwork.active.count
+        let canvas = try beginCanvas(renderer,legacy:false)
+        defer { artwork.active.removeLast(artwork.active.count-depth) }
         // UIKit invokes the nonescaping block synchronously. Preserve its
         // captured fields and restore the caller's CPU state on either path.
-        try runBlockHelper(entry,block,context)
+        try runBlockHelper(entry,block,canvas.context)
+        guard artwork.active.last === canvas else { throw Stop("描画コンテキストが閉じられていません") }
         return try registerPicture(canvas.image,scale:renderer.format.scale)
     }
 
     func graphicsFunction(_ symbol:String,_ id:Int) throws {
+        if symbol == "_CGImageGetWidth" || symbol == "_CGImageGetHeight" {
+            guard let image = pictures[id] else { throw Stop("CGImage がありません") }
+            cpu.x[0] = symbol == "_CGImageGetWidth" ? image.width : image.height
+            return
+        }
+        if symbol == "_UIGraphicsBeginImageContextWithOptions" || symbol == "_UIGraphicsBeginImageContext" {
+            let options = symbol.hasSuffix("WithOptions")
+            let scale = options ? graphicsValue(2) : 1
+            let format = GuestArtwork.Format(scale:scale == 0 ? 3 : scale,opaque:options && id & 255 != 0)
+            _ = try beginCanvas(drawingSettings(format),legacy:true)
+            return
+        }
+        if symbol == "_UIGraphicsGetImageFromCurrentImageContext" || symbol == "_UIGraphicsEndImageContext" {
+            guard let canvas = artwork.active.last, type(canvas.context) == "CGContext" else {
+                throw Stop("ビットマップコンテキストがありません")
+            }
+            if symbol == "_UIGraphicsEndImageContext" { artwork.active.removeLast() }
+            else { cpu.x[0] = try registerPicture(canvas.image,scale:canvas.renderer.format.scale) }
+            return
+        }
         if symbol == "_UIImagePNGRepresentation" {
             guard let picture = pictures[id] else { cpu.x[0] = 0; return }
             let result = try make("NSData")
@@ -131,10 +194,36 @@ extension UIKitGuest {
             cpu.x[0] = artwork.active.last?.context ?? 0
             return
         }
-        guard let canvas = artwork.active.last, id == canvas.context || symbol == "_UIRectFill" else {
+        guard let canvas = artwork.active.last, id == canvas.context || symbol.hasPrefix("_UIRectFill") else {
             throw Stop("アクティブな描画コンテキストがありません")
         }
         switch symbol {
+        case "_CGContextSetShouldAntialias": canvas.state.antialias = cpu.x[1] & 255 != 0
+        case "_CGContextSetInterpolationQuality":
+            let quality = cpu.x[1] & 0xffffffff
+            guard (0...4).contains(quality) else { throw Stop("補間品質が不正です") }
+            canvas.state.interpolation = quality
+        case "_CGContextGetInterpolationQuality": cpu.x[0] = canvas.state.interpolation
+        case "_CGContextSetAllowsAntialiasing": canvas.state.allowsAntialias = cpu.x[1] & 255 != 0
+        case "_CGContextTranslateCTM","_CGContextScaleCTM":
+            let x = graphicsValue(0), y = graphicsValue(1)
+            guard x.isFinite, y.isFinite else { throw Stop("描画変換が不正です") }
+            if symbol == "_CGContextScaleCTM" {
+                canvas.state.sx *= x; canvas.state.sy *= y
+            } else {
+                canvas.state.x += x*canvas.state.sx; canvas.state.y += y*canvas.state.sy
+            }
+        case "_CGContextClipToMask","_CGContextDrawImage":
+            guard let picture = pictures[cpu.x[1]] else { throw Stop("描画対象 CGImage がありません") }
+            try consumePixels(picture.width*picture.height)
+            guard let source = GuestRaster(png:picture.bytes) else { throw Stop("未対応の描画マスクです") }
+            try drawRaster(source,in:canvas,rect:(0..<4).map(graphicsValue),alpha:1,quartz:true,
+                           clip:symbol == "_CGContextClipToMask")
+        case "_CGContextSetRGBFillColor","_CGContextSetGrayFillColor":
+            let indices = symbol == "_CGContextSetRGBFillColor" ? [0,1,2,3] : [0,0,0,1]
+            let values = indices.map(graphicsValue)
+            guard values.allSatisfy({$0.isFinite}) else { throw Stop("塗りつぶし色が不正です") }
+            canvas.state.fill = values.map { UInt8((min(1,max(0,$0))*255).rounded()) }
         case "_CGContextSaveGState":
             guard canvas.stack.count < 64 else { throw Stop("描画状態の保存上限") }
             canvas.stack.append(canvas.state)
@@ -146,6 +235,12 @@ extension UIKitGuest {
             guard value.isFinite else { throw Stop("描画の不透明度が不正です") }
             canvas.state.alpha = min(1,max(0,value))
         case "_CGContextSetFillColorWithColor": canvas.state.fill = try rgbaBytes(cpu.x[1])
+        case "_CGContextSetBlendMode": canvas.state.blend = cpu.x[1] & 0xffffffff
+        case "_UIRectFillUsingBlendMode":
+            let previous = canvas.state.blend
+            defer { canvas.state.blend = previous }
+            canvas.state.blend = id & 0xffffffff
+            try fillRect(canvas)
         case "_CGContextFillRect", "_UIRectFill": try fillRect(canvas)
         default: throw Stop("未対応の描画関数 " + symbol)
         }
@@ -176,18 +271,12 @@ extension UIKitGuest {
             switch selector {
             case "preferredFormat", "defaultFormat": cpu.x[0] = try formatObject(.init())
             case "initWithSize:", "initWithSize:format:":
-                let size = [graphicsValue(0),graphicsValue(1)]
                 var format = GuestArtwork.Format()
                 if selector.hasSuffix("format:"), arg != 0 {
                     guard type(arg) == "UIGraphicsImageRendererFormat" else { throw Stop("画像フォーマットが不正です") }
                     format = artwork.formats[arg] ?? format
                 }
-                let extent = size.map { ceil($0*format.scale) }
-                guard size.allSatisfy({ $0.isFinite && $0 > 0 }),
-                      extent.allSatisfy({(1...4000).contains($0)}), extent[0]*extent[1] <= 4_194_304 else {
-                    throw Stop("画像描画サイズが不正または上限を超えています")
-                }
-                artwork.renderers[id] = .init(size:size,width:Int(extent[0]),height:Int(extent[1]),format:format)
+                artwork.renderers[id] = try drawingSettings(format)
                 cpu.x[0] = id
             case "format","imageWithActions:","PNGDataWithActions:":
                 guard let renderer = artwork.renderers[id] else { throw Stop("未初期化の画像レンダラー") }
@@ -221,13 +310,14 @@ extension UIKitGuest {
         case "drawInRect:", "drawInRect:blendMode:alpha:", "drawAtPoint:", "drawAtPoint:blendMode:alpha:":
             guard let canvas = artwork.active.last else { throw Stop("画像描画のコンテキストがありません") }
             let blending = selector.hasSuffix("blendMode:alpha:")
-            guard !blending || arg == 0 else { throw Stop("未対応の画像ブレンドモード") }
             let point = selector.hasPrefix("drawAtPoint:")
             let width = Double(picture.width)/picture.scale, height = Double(picture.height)/picture.scale
             let rect = point ? [graphicsValue(0),graphicsValue(1),width,height] : (0..<4).map(graphicsValue)
             try consumePixels(picture.width*picture.height)
             guard let source = GuestRaster(png:picture.bytes) else { throw Stop("描画元 PNG が未対応です") }
-            try drawRaster(source,in:canvas,rect:rect,alpha:blending ? graphicsValue(point ? 2 : 4) : 1)
+            try drawRaster(source,in:canvas,rect:rect,alpha:blending ? graphicsValue(point ? 2 : 4) : 1,
+                           mode:blending ? arg & 0xffffffff : nil)
+        case "CGImage": cpu.x[0] = id
         case "imageWithTintColor:", "imageWithTintColor:renderingMode:":
             let color = try rgbaBytes(arg)
             try consumePixels(picture.width*picture.height)

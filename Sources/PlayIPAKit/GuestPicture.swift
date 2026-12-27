@@ -21,8 +21,10 @@ struct GuestPicture {
 extension UIKitGuest {
     private func namedPicture(_ key:Int,_ bundle:Int) throws -> Int {
         let name = try text(key)
-        guard !name.isEmpty, name.utf8.count <= 255, !name.contains("/"),
-              !name.contains("\\"), !name.contains("\0"), name != ".", name != ".." else { return 0 }
+        guard !name.isEmpty, name.utf8.count <= 255, !name.contains("\\"), !name.contains("\0"),
+              name.split(separator:"/",omittingEmptySubsequences:false).allSatisfy({
+                  !$0.isEmpty && $0 != "." && $0 != ".."
+              }) else { return 0 }
         var prefix = ""
         if bundle != 0 && bundle != mainBundle {
             guard let last = collection.filePaths[bundle]?.split(separator:"/").last,
@@ -30,6 +32,22 @@ extension UIKitGuest {
             prefix = String(last)
         }
         let stem = name.lowercased().hasSuffix(".png") ? String(name.dropLast(4)) : name
+        // An asset name can contain namespace components. It is never a path
+        // to open or a way to cross the current bundle's resource boundary.
+        let catalogKey = prefix+"/Assets.car"
+        if let data = collection.bundles[catalogKey] {
+            let lookup = catalogKey+"\0"+stem
+            if let result = namedImages[lookup] { return result }
+            if attemptedCatalogs.insert(catalogKey).inserted {
+                catalogs[catalogKey] = GuestCatalog(data)
+            }
+            if let entry = catalogs[catalogKey]?.image(stem) {
+                let ref = try registerPicture(entry.raster,scale:entry.scale)
+                namedImages[lookup] = ref
+                return ref
+            }
+        }
+        guard !stem.contains("/") else { return 0 }
         let explicit = stem.hasSuffix("@3x") || stem.hasSuffix("@2x") || stem.hasSuffix("@1x")
         for suffix in explicit ? [""] : ["@3x","@2x","","@1x"] {
             let base = stem + suffix
@@ -43,7 +61,6 @@ extension UIKitGuest {
                 return ref
             }
         }
-        // Compiled asset catalogs and system images are not accessible.
         return 0
     }
 

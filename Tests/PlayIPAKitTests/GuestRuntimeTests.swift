@@ -7,6 +7,44 @@ final class GuestRuntimeTests: XCTestCase {
         try UIKitGuest(MachImage(Data(count:32)))
     }
 
+    func testFloatingAbsoluteDifference() throws {
+        func bits(_ v:Double) -> Int { Int(truncatingIfNeeded:v.bitPattern) }
+        func pair(_ low:Float,_ high:Float) -> Int { Int(low.bitPattern) | (Int(high.bitPattern)<<32) }
+        func machine(_ op:UInt32) throws -> UIKitGuest {
+            var data = Data(count:32)
+            for var word:UInt32 in [op,0xd65f03c0] { withUnsafeBytes(of:&word) { data.append(contentsOf:$0) } }
+            let g = try UIKitGuest(MachImage(data))
+            g.image.segments.append((4096,32,8))
+            return g
+        }
+        // fabd d0,d0,d1
+        let d = try machine(0x7ee1d400)
+        d.cpu.fp[0] = bits(-4.5)
+        d.cpu.fp[1] = bits(2)
+        d.cpu.fpHigh[0] = -1
+        try d.cpu.execute(4096,call:d.dispatch)
+        XCTAssertEqual(d.cpu.fp[0],bits(6.5))
+        XCTAssertEqual(d.cpu.fpHigh[0],0)
+        // fabd s3,s2,s4
+        let s = try machine(0x7ea4d443)
+        s.cpu.fp[2] = pair(-0.0,1)
+        s.cpu.fp[4] = pair(0.0,4)
+        s.cpu.fpHigh[3] = -1
+        try s.cpu.execute(4096,call:s.dispatch)
+        XCTAssertEqual(s.cpu.fp[3],0)
+        XCTAssertEqual(s.cpu.fpHigh[3],0)
+        for op:UInt32 in [0x6ea2d420,0x2ea2d420,0x6ee2d420] {
+            let v = try machine(op), doubles = op == 0x6ee2d420
+            v.cpu.fp[1] = doubles ? bits(2.5) : pair(-2,5)
+            v.cpu.fp[2] = doubles ? bits(3) : pair(3,2)
+            v.cpu.fpHigh[1] = doubles ? bits(-2) : pair(2,-1)
+            v.cpu.fpHigh[2] = doubles ? bits(-4) : pair(-2,-7)
+            try v.cpu.execute(4096,call:v.dispatch)
+            XCTAssertEqual(v.cpu.fp[0],doubles ? bits(0.5) : pair(5,3))
+            XCTAssertEqual(v.cpu.fpHigh[0],doubles ? bits(2) : (op == 0x6ea2d420 ? pair(4,6) : 0))
+        }
+    }
+
     func testGuestArchInfo() throws {
         let g = try guest()
         let cpu = g.cpu
@@ -823,6 +861,56 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],0)
     }
 
+    func testGuestCollectionBlockEnumeration() throws {
+        var data = Data(count:32)
+        // Save the first key/value pair then set the inout stop byte.
+        for var op:UInt32 in [0xf9001001,0xf9001402,0x52800028,0x39000068,0xd65f03c0] {
+            withUnsafeBytes(of:&op) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        g.image.segments.append((4096,32,20))
+        let block = try cpu.reserve(48)
+        try cpu.write(block+16,4096,8)
+        let d = try g.make("NSDictionary")
+        g.collection.dictionaries[d] = ["sB":9,"sA":8]
+        XCTAssertTrue(try g.foundation("enumerateKeysAndObjectsUsingBlock:",d,"NSDictionary",block))
+        XCTAssertEqual(try g.text(cpu.read(block+32,8)),"A")
+        XCTAssertEqual(try cpu.read(block+40,8),8)
+        let list = try g.make("NSArray")
+        g.collection.arrays[list] = [80,81,82]
+        cpu.x[3] = block
+        XCTAssertTrue(try g.foundation("enumerateObjectsWithOptions:usingBlock:",list,"NSArray",2))
+        XCTAssertEqual(try cpu.read(block+32,8),82)
+        XCTAssertEqual(try cpu.read(block+40,8),2)
+    }
+
+    func testGuestDefaultsURLAndDictionaryFiles() throws {
+        let g = try guest(), defaults = try g.make("NSUserDefaults")
+        let key = try g.make("NSString"), file = try g.make("NSURL")
+        g.stringValues[key] = "value"
+        let path = "/App/Library/example.plist"
+        g.collection.filePaths[file] = path
+        g.cpu.x[3] = key
+        XCTAssertTrue(try g.foundation("setURL:forKey:",defaults,"NSUserDefaults",file))
+        XCTAssertTrue(try g.foundation("URLForKey:",defaults,"NSUserDefaults",key))
+        XCTAssertEqual(g.cpu.x[0],file)
+        let kind = "NSMutableDictionary", load = "dictionaryWithContentsOfURL:"
+        XCTAssertTrue(try g.foundation(load,0,kind,file))
+        XCTAssertEqual(g.cpu.x[0],0)
+        g.collection.files[path] = try PropertyListSerialization.data(fromPropertyList:["value":"stored"],format:.binary,options:0)
+        XCTAssertTrue(try g.foundation(load,0,kind,file))
+        let dict = g.cpu.x[0]
+        XCTAssertEqual(g.type(dict),kind)
+        XCTAssertTrue(try g.foundation("objectForKey:",dict,kind,key))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"stored")
+        XCTAssertTrue(try g.foundation("removeObjectForKey:",dict,kind,key))
+        XCTAssertTrue(try g.foundation("objectForKey:",dict,kind,key))
+        XCTAssertEqual(g.cpu.x[0],0)
+        g.collection.files[path] = Data([1,2,3])
+        XCTAssertTrue(try g.foundation(load,0,kind,file))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
     func testGuestDateFormatRoundTrip() throws {
         let g = try guest(), kind = "NSDateFormatter"
         let formatter = try g.make(kind), pattern = try g.make("NSString"), locale = try g.make("NSString")
@@ -1335,6 +1423,25 @@ final class GuestRuntimeTests: XCTestCase {
         try send("RemoveObserver",slot,name,42)
         try send("PostNotification",name,42,83,0)
         XCTAssertEqual(try cpu.read(slot,8),82)
+        try send("AddObserver",slot,4096,name,0,0)
+        try g.dispatch("_CFNotificationCenterGetDarwinNotifyCenter")
+        let darwin = cpu.x[0]
+        XCTAssertTrue(darwin != center && darwin != 0)
+        func notify(_ operation:String,_ args:Int...) throws {
+            cpu.x[0] = darwin
+            for (i,arg) in args.enumerated() { cpu.x[i+1] = arg }
+            try g.dispatch("_CFNotificationCenter" + operation)
+        }
+        try notify("AddObserver",slot,4096,name,9,0)
+        try notify("PostNotification",name,88,99,0)
+        XCTAssertEqual(try cpu.read(slot,8),0)
+        try send("PostNotification",name,88,99,0)
+        XCTAssertEqual(try cpu.read(slot,8),99)
+        try notify("RemoveEveryObserver",slot)
+        try notify("PostNotification",name,88,5,0)
+        XCTAssertEqual(try cpu.read(slot,8),99)
+        try send("PostNotification",name,88,23,0)
+        XCTAssertEqual(try cpu.read(slot,8),23)
     }
 
     func testGuestHexDigits() throws {

@@ -85,6 +85,11 @@ final class UIKitGuest {
     var dispatchMetadata = [String:Int]()
     var pressureSources = Set<Int>()
     var mainOperationQueue = 0
+    func enqueueDataTask(_ task:Int,queue:Int) throws {
+        if pendingBlocks.contains(where:{ $0.entry == 0 && $0.context == task }) { return }
+        guard pendingBlocks.count < 256 else { throw Stop("データタスクの上限") }
+        pendingBlocks.append((0,task,queue == mainOperationQueue,queues[queue] ?? "guest.url",nil,nil,queue))
+    }
     func enqueueOperation(_ handler:Int,queue:Int) throws {
         guard pendingBlocks.count < 256 else { throw Stop("操作キューの上限") }
         let (entry,copy) = try copyGuestBlock(handler)
@@ -108,7 +113,8 @@ final class UIKitGuest {
         try cpu.release(block)
     }
     private var localCFNotificationCenter = 0
-    private var cfObservers = [(observer:Int,entry:Int,name:String?,sender:Int)]()
+    private var darwinCFNotificationCenter = 0
+    private var cfObservers = [(center:Int,observer:Int,entry:Int,name:String?,sender:Int)]()
     private var copyDepth = 0
 
     @discardableResult
@@ -301,7 +307,9 @@ final class UIKitGuest {
                 cpu.x[2] = attributes[block.context]?["reachInfo"] ?? 0
             }
             do {
-                try cpu.execute(block.entry,call:dispatch)
+                if block.entry == 0 && type(block.context) == "NSURLSessionDataTask" {
+                    try completeDataTask(block.context)
+                } else { try cpu.execute(block.entry,call:dispatch) }
                 if let group = block.group { try leaveGroup(group) }
             }
             catch let error as Stop {
@@ -362,7 +370,9 @@ final class UIKitGuest {
                 cpu.x[2] = attributes[item.context]?["reachInfo"] ?? 0
             }
             do {
-                try cpu.execute(item.entry,call:dispatch)
+                if item.entry == 0 && type(item.context) == "NSURLSessionDataTask" {
+                    try completeDataTask(item.context)
+                } else { try cpu.execute(item.entry,call:dispatch) }
                 if let group = item.group { try leaveGroup(group) }
             } catch let error as Stop {
                 throw Stop("条件待機中の非同期処理・" + (error.errorDescription ?? "未対応"))
@@ -624,6 +634,7 @@ final class UIKitGuest {
     }
 
     private static let foundationParents = [
+        "NSURLSessionDataTask":"NSURLSessionTask",
         "NSMutableOrderedSet":"NSOrderedSet",
         "NSMutableDictionary":"NSDictionary","NSMutableArray":"NSArray","NSMutableData":"NSData",
         "NSMutableString":"NSString","NSMutableSet":"NSSet","NSMutableURLRequest":"NSURLRequest"
@@ -854,7 +865,7 @@ final class UIKitGuest {
     func selectorName(_ address:Int) throws -> String {
         try selectorNames[address] ?? image.cString(address)
     }
-    private func registerSelector(_ name:String) throws -> Int {
+    func registerSelector(_ name:String) throws -> Int {
         if let known = registeredSelectors[name] { return known }
         let bytes = name.utf8CString
         guard bytes.count <= 4097, !name.utf8.contains(0), registeredSelectors.count < 4096,
@@ -1217,13 +1228,19 @@ final class UIKitGuest {
             let result = try make("NSString")
             stringValues[result] = try swiftString(id,cpu.x[1])
             cpu.x[0] = result
+        case "_CFNotificationCenterGetDarwinNotifyCenter":
+            // Guest-only name-based events. Never subscribe to, forward to,
+            // or synthesize a change in the host notification service.
+            if darwinCFNotificationCenter == 0 { darwinCFNotificationCenter = try make("CFNotificationCenter") }
+            cpu.x[0] = darwinCFNotificationCenter
         case "_CFNotificationCenterGetLocalCenter":
             if localCFNotificationCenter == 0 { localCFNotificationCenter = try make("CFNotificationCenter") }
             cpu.x[0] = localCFNotificationCenter
         case "_CFNotificationCenterAddObserver","_CFNotificationCenterRemoveObserver",
              "_CFNotificationCenterRemoveEveryObserver","_CFNotificationCenterPostNotification",
              "_CFNotificationCenterPostNotificationWithOptions":
-            guard id != 0, id == localCFNotificationCenter else { throw Stop("ゲスト外の通知センター") }
+            let darwin = id == darwinCFNotificationCenter
+            guard id != 0, id == localCFNotificationCenter || darwin else { throw Stop("ゲスト外の通知センター") }
             let ref = cpu.x[1]
             func name(_ pointer:Int) throws -> String? {
                 try pointer == 0 ? nil : (image.imports[pointer] ?? text(pointer))
@@ -1231,18 +1248,20 @@ final class UIKitGuest {
             switch symbol {
             case "_CFNotificationCenterAddObserver":
                 guard arg != 0, cfObservers.count < 1024 else { throw Stop("CF 通知の登録上限または不正なコールバック") }
-                cfObservers.append((ref,arg,try name(cpu.x[3]),cpu.x[4]))
+                let key = try name(cpu.x[3])
+                guard !darwin || key != nil else { throw Stop("Darwin 通知名がありません") }
+                cfObservers.append((id,ref,arg,key,darwin ? 0 : cpu.x[4]))
             case "_CFNotificationCenterRemoveEveryObserver":
-                cfObservers.removeAll { $0.observer == ref }
+                cfObservers.removeAll { $0.center == id && $0.observer == ref }
             case "_CFNotificationCenterRemoveObserver":
-                let key = try name(arg), sender = cpu.x[3]
-                cfObservers.removeAll { $0.observer == ref && (key == nil || key == $0.name) && (sender == 0 || sender == $0.sender) }
+                let key = try name(arg), sender = darwin ? 0 : cpu.x[3]
+                cfObservers.removeAll { $0.center == id && $0.observer == ref && (key == nil || key == $0.name) && (sender == 0 || sender == $0.sender) }
             default:
                 guard let key = try name(ref) else { throw Stop("通知名がありません") }
-                let info = cpu.x[3]
-                for observer in cfObservers where (observer.name == nil || observer.name == key) &&
-                                                     (observer.sender == 0 || observer.sender == arg) {
-                    try runBlockHelper(observer.entry,id,observer.observer,ref,arg,info)
+                let info = darwin ? 0 : cpu.x[3], sender = darwin ? 0 : arg
+                for observer in cfObservers where observer.center == id && (observer.name == nil || observer.name == key) &&
+                                                     (observer.sender == 0 || observer.sender == sender) {
+                    try runBlockHelper(observer.entry,id,observer.observer,ref,sender,info)
                 }
             }
         case "_CFRunLoopObserverCreate":

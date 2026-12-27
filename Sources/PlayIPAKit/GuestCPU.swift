@@ -478,6 +478,27 @@ final class GuestCPU {
                     fpHigh[(d+i)&31] = try read(base &+ (16+i*8),8)
                 }
                 if op & 0x800000 != 0 { x[n] &+= 32 }
+            // FABD: compute the difference at lane precision before taking
+            // its magnitude. Scalar results clear all unused vector lanes.
+            case _ where op & 0xffa0fc00 == 0x7ea0d400 || op & 0xffa0fc00 == 0x6ea0d400 ||
+                         op & 0xffe0fc00 == 0x2ea0d400:
+                let single = op & 0x400000 == 0
+                let scalar = op & 0x10000000 != 0
+                func difference(_ a:Int,_ b:Int) -> Int {
+                    if !single {
+                        let lhs = Double(bitPattern:UInt64(truncatingIfNeeded:a))
+                        let rhs = Double(bitPattern:UInt64(truncatingIfNeeded:b))
+                        return Int(truncatingIfNeeded:(lhs-rhs).magnitude.bitPattern)
+                    }
+                    func lane(_ offset:Int) -> Int {
+                        let lhs = Float(bitPattern:UInt32(truncatingIfNeeded:a >> offset))
+                        let rhs = Float(bitPattern:UInt32(truncatingIfNeeded:b >> offset))
+                        return Int((lhs-rhs).magnitude.bitPattern) << offset
+                    }
+                    return scalar ? lane(0) : lane(0) | lane(32)
+                }
+                fp[d] = difference(fp[n],fp[m])
+                fpHigh[d] = !scalar && op & 0x40000000 != 0 ? difference(fpHigh[n],fpHigh[m]) : 0
             case _ where op & 0xffe0dc00 == 0x6e60dc00 || op & 0xff60fc00 == 0x4e60d400 ||
                          op & 0xffe0f400 == 0x4fc09000:
                 let indexed = op & 0x1000000 != 0

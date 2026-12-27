@@ -40,6 +40,7 @@ extension UIKitGuest {
         var suites = [String:Int]()
         var registration = [String:Int]()
         var domains = [Int:Int]()
+        var sharedSession = 0
         var formatOperations = 0
         var entries = 0, defaults = 0
     }
@@ -77,6 +78,12 @@ extension UIKitGuest {
         if kind == "NSURLComponents" || kind == "NSURLQueryItem" {
             return try componentCall(selector,object,kind,arg)
         }
+        if kind == "NSURLSessionDataTask" || kind == "NSURLSessionTask" || (kind == "NSURLSession" && selector.hasPrefix("dataTask")) {
+            if try dataTaskCall(selector,object,kind,arg) { return true }
+        }
+        if kind == "NSURLSession" || kind == "NSURLResponse" {
+            if try urlSessionCall(selector,object,kind,arg) { return true }
+        }
         if kind == "NSURLSessionConfiguration" { return try configurationCall(selector,object,arg) }
         if kind.hasPrefix("BG"), try backgroundCall(selector,object,kind,arg) { return true }
         let second = cpu.x[3]
@@ -103,6 +110,16 @@ extension UIKitGuest {
                 let id = try make("NSNumber")
                 collection.numbers[id] = number.intValue
                 return id
+            }
+            if let bytes = value as? Data {
+                let ref = try make("NSData")
+                collection.data[ref] = bytes
+                return ref
+            }
+            if let date = value as? Date {
+                let ref = try make("NSDate")
+                collection.dates[ref] = date.timeIntervalSinceReferenceDate
+                return ref
             }
             if let array = value as? [Any] {
                 try charge(array.count)
@@ -186,6 +203,23 @@ extension UIKitGuest {
             }
             attributes[object]?["bytes"] = nil
             collection.data[object] = bytes
+        case ("NSDictionary","dictionaryWithContentsOfURL:"), ("NSMutableDictionary","dictionaryWithContentsOfURL:"),
+             ("NSDictionary","dictionaryWithContentsOfFile:"), ("NSMutableDictionary","dictionaryWithContentsOfFile:"),
+             ("NSDictionary","initWithContentsOfURL:"), ("NSMutableDictionary","initWithContentsOfURL:"),
+             ("NSDictionary","initWithContentsOfFile:"), ("NSMutableDictionary","initWithContentsOfFile:"):
+            let path = try selector.hasSuffix("URL:") ? collection.filePaths[arg] : text(arg)
+            guard let path, path.hasPrefix("/App/"), !path.split(separator:"/").contains(".."),
+                  let bytes = collection.files[path], bytes.count <= 4<<20,
+                  let dict = try? PropertyListSerialization.propertyList(from:bytes,format:nil) as? [String:Any] else {
+                cpu.x[0] = 0
+                return true
+            }
+            try charge(dict.count)
+            var values = [String:Int]()
+            for (name,value) in dict { values["s"+name] = try property(value,1) }
+            let ref = try selector.hasPrefix("init") ? object : make(kind)
+            collection.dictionaries[ref] = values
+            cpu.x[0] = ref
         case ("NSData","initWithContentsOfFile:"), ("NSData","dataWithContentsOfFile:"),
              ("NSData","initWithContentsOfURL:"), ("NSData","dataWithContentsOfURL:"):
             let path = try selector.hasSuffix("URL:") ? collection.filePaths[arg] : text(arg)
@@ -896,6 +930,19 @@ extension UIKitGuest {
             let values = collection.dictionaries[arg] ?? [:]
             try charge(values.count)
             collection.registration.merge(values) { _,new in new }
+        case ("NSMutableDictionary","setDictionary:"):
+            let values = collection.dictionaries[arg] ?? [:]
+            try charge(values.count)
+            collection.dictionaries[object] = values
+            originalKeys[object] = originalKeys[arg]
+        case ("NSMutableDictionary","removeObjectsForKeys:"):
+            let keys = try elements(arg)
+            guard keys.count <= 4096 else { throw Stop("削除キーの上限") }
+            for value in keys {
+                let name = try key(value)
+                collection.dictionaries[object]?.removeValue(forKey:name)
+                originalKeys[object]?.removeValue(forKey:name)
+            }
         case ("NSMutableDictionary","addEntriesFromDictionary:"):
             let values = collection.dictionaries[arg] ?? [:]
             try charge(values.count)
@@ -908,12 +955,26 @@ extension UIKitGuest {
         case ("NSUserDefaults","standardUserDefaults"):
             if collection.defaults == 0 { collection.defaults = try make(kind) }
             cpu.x[0] = collection.defaults
-        case ("NSUserDefaults","valueForKey:"), ("NSUserDefaults","objectForKey:"), ("NSUserDefaults","stringForKey:"),
+        case ("NSUserDefaults","setURL:forKey:"):
+            let k = try key(second)
+            guard arg == 0 || collection.urls[arg] != nil || collection.filePaths[arg] != nil else {
+                throw Stop("不正な URL 設定")
+            }
+            try charge(1)
+            collection.dictionaries[collection.domains[object] ?? object,default:[:]][k] = arg == 0 ? nil : arg
+        case ("NSUserDefaults","URLForKey:"), ("NSUserDefaults","dataForKey:"),
+             ("NSUserDefaults","valueForKey:"), ("NSUserDefaults","objectForKey:"), ("NSUserDefaults","stringForKey:"),
              ("NSUserDefaults","integerForKey:"), ("NSUserDefaults","boolForKey:"),
              ("NSUserDefaults","arrayForKey:"), ("NSUserDefaults","dictionaryForKey:"):
             let k = try key(arg)
             let stored = collection.dictionaries[collection.domains[object] ?? object]?[k] ?? collection.registration[k] ?? 0
             switch selector {
+            case "URLForKey:":
+                if type(stored) == "NSURL" { cpu.x[0] = stored }
+                else if type(stored) == "NSString", let path = try? text(stored), path.hasPrefix("/App/") {
+                    cpu.x[0] = try fileURL(path)
+                } else { cpu.x[0] = 0 }
+            case "dataForKey:": cpu.x[0] = collection.data[stored] == nil ? 0 : stored
             case "integerForKey:": cpu.x[0] = collection.numbers[stored] ?? 0
             case "boolForKey:": cpu.x[0] = (collection.numbers[stored] ?? 0) == 0 ? 0 : 1
             case "arrayForKey:": cpu.x[0] = type(stored).hasSuffix("Array") ? stored : 0
@@ -1855,7 +1916,12 @@ extension UIKitGuest {
         case ("NSArray","array"), ("NSMutableArray","array"), ("NSMutableArray","arrayWithCapacity:"),
              ("NSDictionary","dictionary"), ("NSMutableDictionary","dictionary"), ("NSMutableDictionary","dictionaryWithCapacity:"):
             cpu.x[0] = try make(kind)
-        case ("NSEnumerator","countByEnumeratingWithState:objects:count:"),
+        case ("NSDictionary","enumerateKeysAndObjectsUsingBlock:"), ("NSMutableDictionary","enumerateKeysAndObjectsUsingBlock:"),
+             ("NSDictionary","enumerateKeysAndObjectsWithOptions:usingBlock:"), ("NSMutableDictionary","enumerateKeysAndObjectsWithOptions:usingBlock:"),
+             ("NSArray","enumerateObjectsUsingBlock:"), ("NSMutableArray","enumerateObjectsUsingBlock:"),
+             ("NSArray","enumerateObjectsWithOptions:usingBlock:"), ("NSMutableArray","enumerateObjectsWithOptions:usingBlock:"),
+             ("NSOrderedSet","enumerateObjectsUsingBlock:"), ("NSMutableOrderedSet","enumerateObjectsUsingBlock:"),
+             ("NSEnumerator","countByEnumeratingWithState:objects:count:"),
              ("NSDictionary","allKeys"), ("NSMutableDictionary","allKeys"),
              ("NSDictionary","allValues"), ("NSMutableDictionary","allValues"),
              ("NSDictionary","countByEnumeratingWithState:objects:count:"),
@@ -1884,6 +1950,26 @@ extension UIKitGuest {
                     return true
                 }
             } else { items = collection.arrays[object] ?? [] }
+            if selector.hasPrefix("enumerate") {
+                let options = selector.contains("WithOptions:") ? arg : 0
+                let block = selector.contains("WithOptions:") ? second : arg
+                guard options & ~3 == 0, block != 0, items.count <= 16384 else { throw Stop("列挙条件または要素数の上限") }
+                let entry = try cpu.read(block &+ 16,8), stop = try cpu.reserve(1)
+                try cpu.write(stop,0,1)
+                let dict = collection.dictionaries[object]
+                for i in items.indices {
+                    let index = options & 2 != 0 ? items.count-1-i : i
+                    let item = items[index]
+                    var value = index
+                    if kind.hasSuffix("Dictionary") {
+                        guard let objectValue = try dict?[key(item)] else { throw Stop("辞書要素の不整合") }
+                        value = objectValue
+                    }
+                    try runBlockHelper(entry,block,item,value,stop)
+                    if try cpu.read(stop,1) != 0 { break }
+                }
+                return true
+            }
             let start = try kind == "NSEnumerator" ? attributes[object]?["index"] ?? 0 : cpu.read(arg,8)
             guard (0...items.count).contains(start), cpu.x[4] >= 0 else { throw Stop("不正な列挙状態") }
             let count = min(cpu.x[4],items.count-start)
@@ -2082,7 +2168,7 @@ extension UIKitGuest {
                 collection.dictionaries[id,default:[:]][k] = try cpu.read(arg &+ (i*8),8)
             }
             cpu.x[0] = id
-        case ("NSUserDefaults","setValue:forKey:"), ("NSUserDefaults","setObject:forKey:"), ("NSMutableDictionary","setObject:forKey:"), ("NSMutableDictionary","setObject:forKeyedSubscript:"):
+        case ("NSMutableDictionary","setValue:forKey:"), ("NSUserDefaults","setValue:forKey:"), ("NSUserDefaults","setObject:forKey:"), ("NSMutableDictionary","setObject:forKey:"), ("NSMutableDictionary","setObject:forKeyedSubscript:"):
             try charge(1)
             let k = try key(second)
             if kind == "NSMutableDictionary" { originalKeys[object,default:[:]][k] = arg == 0 ? nil : second }
@@ -2140,8 +2226,10 @@ extension UIKitGuest {
         case ("NSCache","removeObjectForKey:"), ("NSMutableDictionary","removeObjectForKey:"):
             let k = try key(arg)
             collection.dictionaries[object]?.removeValue(forKey:k)
+            originalKeys[object]?.removeValue(forKey:k)
         case ("NSCache","removeAllObjects"), ("NSMutableDictionary","removeAllObjects"):
             collection.dictionaries[object] = [:]
+            originalKeys[object] = nil
         case ("NSDictionary","mutableCopy"), ("NSMutableDictionary","mutableCopy"),
              ("NSMutableDictionary","copy"), ("NSMutableDictionary","copyWithZone:"):
             let copy = try make(selector == "mutableCopy" ? "NSMutableDictionary" : "NSDictionary")

@@ -1,0 +1,28 @@
+name: Title
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  title:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and ad hoc sign the Swift title attributes sample
+        run: |
+          set -euo pipefail
+          app=Payload/Title.app
+          mkdir -p "$app"
+          sed 's/Prism/Title/g;s/example.prism/example.title/g' Examples/Info.plist > "$app/Info.plist"
+          plutil -insert MinimumOSVersion -string 16.0 "$app/Info.plist"
+          plutil -insert CFBundleVersion -string 1 "$app/Info.plist"
+          xcrun --sdk iphoneos swiftc -parse-as-library -O -module-name Title \
+            -target arm64-apple-ios16.0 Examples/Title.swift -o "$app/Title"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          zip -qr Title.ipa "$app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Title
+          path: Title.ipa
+          if-no-files-found: error

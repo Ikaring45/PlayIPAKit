@@ -20,6 +20,14 @@ final class GuestCPU {
         self.image = image
         x[31] = low + stack.count - 256
     }
+    var globals = [Int:UInt8]()
+    var continuation: Int?
+    private func isGlobal(_ a: Int, _ size: Int) -> Bool {
+        for key in ["__data","__bss","__common"] {
+            if let s = image.sections[key], a >= s.address && a <= s.address+s.size-size { return true }
+        }
+        return false
+    }
     func read(_ a: Int, _ size: Int) throws -> Int {
         if a >= heapBase && a <= heapBase+heap.count-size {
             var v = 0
@@ -31,11 +39,26 @@ final class GuestCPU {
             for i in 0..<size { v |= Int(stack[a-low+i]) << (i*8) }
             return v
         }
+        if isGlobal(a,size) {
+            let s = image.sections["__data"]
+            let raw = try (s != nil && a >= s!.address && a <= s!.address+s!.size-size) ? image.load(a,size) : 0
+            var v = 0
+            for i in 0..<size {
+                let byte = globals[a+i] ?? UInt8(truncatingIfNeeded:raw >> (i*8))
+                v |= Int(byte) << (i*8)
+            }
+            return v
+        }
         return try image.load(a,size)
     }
     func write(_ a: Int, _ v: Int, _ size: Int) throws {
         if a >= heapBase && a <= heapBase+heap.count-size {
             for i in 0..<size { heap[a-heapBase+i] = UInt8(truncatingIfNeeded:v >> (8*i)) }
+            return
+        }
+        if isGlobal(a,size) {
+            guard globals.count < 262144 else { throw Stop("ゲスト変数の容量超過") }
+            for i in 0..<size { globals[a+i] = UInt8(truncatingIfNeeded:v >> (i*8)) }
             return
         }
         guard a >= low && a <= low+stack.count-size else { throw Stop("スタック外への書き込み") }
@@ -53,7 +76,8 @@ final class GuestCPU {
             guard steps <= 500000 else { throw Stop("50万命令の上限に達しました") }
             if let name = image.imports[pc] {
                 try call(name)
-                pc = x[30]
+                pc = continuation ?? x[30]
+                continuation = nil
                 continue
             }
             let op = try image.load(pc,4)
@@ -113,6 +137,37 @@ final class GuestCPU {
                     carry = false
                     overflow = false
                 }
+            case _ where op & 0xfffffc00 == 0xc89ffc00:
+                try write(x[n],d == 31 ? 0 : x[d],8)
+            case _ where op & 0xffe0fc00 == 0xcb808000:
+                set(a &- (b >> 32))
+            case _ where op & 0xffe0fc00 == 0x8b20c000:
+                set(x[n] &+ signed(b,32))
+            case _ where op & 0x7fe0fc00 == 0x0a200000: set(a & ~b)
+            case _ where op & 0x7fe00c00 == 0x1a800000:
+                set(condition(op>>12 & 15) ? a : b)
+            case _ where op & 0x7fe00c10 == 0x7a400800:
+                if condition(op>>12 & 15) {
+                    let u = a & mask, v = (u &- m) & mask
+                    zero = v == 0
+                    negative = v & (1 << (wide ? 63 : 31)) != 0
+                    carry = UInt(bitPattern:u) >= UInt(m)
+                    overflow = (u & ~v & (1 << (wide ? 63 : 31))) != 0
+                } else {
+                    negative = op & 8 != 0
+                    zero = op & 4 != 0
+                    carry = op & 2 != 0
+                    overflow = op & 1 != 0
+                }
+            case _ where op & 0x7f800000 == 0x33000000 || op & 0x7f800000 == 0x53000000:
+                let r = op>>16 & 63, s = op>>10 & 63, bits = wide ? 64 : 32
+                guard r < bits, s < bits else { throw Stop("ビット範囲不正") }
+                let base = op & 0x60000000 == 0x20000000 ? x[d] : 0
+                let width = s >= r ? s-r+1 : s+1
+                let k = s >= r ? 0 : bits-r
+                let fieldMask = Int(bitPattern:UInt.max >> (64-width)) << k
+                let value = s >= r ? Int(bitPattern:UInt(bitPattern:a) >> r) : a << k
+                set((base & ~fieldMask) | (value & fieldMask))
             case _ where op & 0x7fe0fc00 == 0x2a000000: set(a | b)
             case _ where op & 0x7fe0fc00 == 0x4a000000: set(a ^ b)
             case _ where op & 0x1f000000 == 0x11000000 || op & 0x1fe0fc00 == 0x0b000000:
@@ -171,4 +226,3 @@ final class GuestCPU {
         }
     }
 }
-

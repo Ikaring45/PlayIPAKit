@@ -9,6 +9,7 @@ struct Storyboard {
     }
     let controller: String
     let background: String
+    var layout: ConstraintLayout?
     var elements = [Element]()
 
     init(read: (String) throws -> Data) throws {
@@ -45,7 +46,25 @@ struct Storyboard {
                 outlets[id] = key
             }
         }
-        let ids = nib.members(root.ref("UISubviews"))
+        let ids = nib.members(root.ref("UISubviews")).filter { nib[$0]?.type != "_UILayoutGuide" }
+        if let rootID = outlet.ref("UIDestination") {
+            var rules = [ConstraintLayout.Rule]()
+            let views = Set(ids)
+            for c in nib.records where c.type == "NSLayoutConstraint" {
+                guard let first = c.ref("NSFirstItem") else { continue }
+                let second = c.ref("NSSecondItem")
+                guard views.contains(first) || views.contains(second ?? -1) else { continue }
+                guard c.number("NSPriority",1000) >= 1000 else { continue }
+                guard c.number("NSRelation") == 0 else { throw Stop("Auto Layout の不等式は未対応です") }
+                let a = c.number("NSFirstAttributeV2",c.number("NSFirstAttribute"))
+                let b = c.number("NSSecondAttributeV2",c.number("NSSecondAttribute"))
+                guard (1...10).contains(a), (0...10).contains(b) else { throw Stop("未対応の制約属性です") }
+                rules.append(.init(first:first,attribute:Int(a),second:second,other:Int(b),
+                    multiplier:c.number("NSMultiplierV2",c.number("NSMultiplier",1)),
+                    constant:c.number("NSConstantV2",c.number("NSConstant"))))
+            }
+            if !rules.isEmpty { layout = ConstraintLayout(root:rootID,children:ids,rules:rules) }
+        }
         guard ids.count <= 1024 else { throw Stop("ビュー数超過") }
         for id in ids {
             guard let item = nib[id] else { continue }
@@ -112,6 +131,7 @@ private extension NibArchive.Record {
 
 extension UIKitGuest {
     func install(_ scene: Storyboard, owner: Int) throws {
+        layout = scene.layout
         let controller = try make(scene.controller), view = try make("UIView")
         visible = try make("UIWindow")
         attributes[owner,default:[:]]["setWindow:"] = visible

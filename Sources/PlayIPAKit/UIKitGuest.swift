@@ -8,6 +8,11 @@ struct GuestLabel {
     var rect = [0.0,0.0,390.0,844.0]
 }
 struct GuestScreen {
+    var layout: ConstraintLayout?
+    func rectangles(width:Double, height:Double) throws -> [[Double]] {
+        let frames = labels.map { $0.rect }
+        return try layout?.solve(width:width,height:height,frames:frames) ?? frames
+    }
     var background = "whiteColor"
     var labels = [GuestLabel]()
 }
@@ -15,6 +20,7 @@ struct GuestScreen {
 final class UIKitGuest {
     let image: MachImage
     let cpu: GuestCPU
+    let ui = SwiftUIRuntime()
     var classes = [Int:String]()
     var selectors = [Int:String]()
     var objects = [Int:String]()
@@ -23,6 +29,7 @@ final class UIKitGuest {
     var labels = [Int:GuestLabel]()
     var delegate = 0, visible = 0, appMain = false
     var actions = [Int:(target:Int, selector:String)]()
+    var layout: ConstraintLayout?
     var argv = 0
     var pendingOutlets = [(Int,String,Int)]()
 
@@ -100,6 +107,8 @@ final class UIKitGuest {
             if symbol.hasPrefix("_objc_") { cpu.x[0] = cpu.x[1] }
         case "_swift_unknownObjectWeakLoadStrong", "_objc_loadWeakRetained", "_objc_loadWeak":
             cpu.x[0] = try cpu.read(id,8)
+        case "_swift_dynamicCastObjCClass", "_swift_dynamicCastClass":
+            cpu.x[0] = kind == type(cpu.x[1]) ? id : 0
         case "_swift_getObjectType":
             guard let metadata = classes.first(where: { $0.value == kind })?.key else {
                 throw Stop("未対応のゲスト型 \(kind)")
@@ -133,6 +142,7 @@ final class UIKitGuest {
             appMain = true
             cpu.x[30] = 0
         default:
+            if try swiftCall(symbol) { return }
             if symbol.hasPrefix("_objc_retain_x"),
                let r = Int(symbol.dropFirst("_objc_retain_x".count)), (0..<31).contains(r) {
                 cpu.x[0] = cpu.x[r]
@@ -145,6 +155,10 @@ final class UIKitGuest {
             switch selector {
             case "class", "init", "retain", "release", "autorelease": break
             case "new", "alloc": cpu.x[0] = try make(kind)
+            case "initWithWindowScene:":
+                guard type(arg) == "UIWindowScene" else { throw Stop("UIWindowScene が必要です") }
+                attributes[id,default:[:]]["windowScene"] = arg
+            case "windowScene": cpu.x[0] = attributes[id]?["windowScene"] ?? 0
             case "mainScreen": cpu.x[0] = try make("UIScreen")
             case "bounds", "frame":
                 for (i,v) in [0.0,0.0,390.0,844.0].enumerated() { cpu.fp[i] = Int(bitPattern:UInt(v.bitPattern)) }
@@ -185,7 +199,7 @@ final class UIKitGuest {
         }
     }
 
-    func run(storyboard: Storyboard?) throws -> Frame {
+    func run(storyboard: Storyboard?, sceneDelegate: String?) throws -> Frame {
         if let list = image.sections["__objc_classlist"] {
             guard list.size <= 8*16384 else { throw Stop("クラス数超過") }
             for i in 0..<(list.size/8) {
@@ -200,18 +214,37 @@ final class UIKitGuest {
         try cpu.write(sp,sp+32,8)
         try cpu.write(sp+32,0x707061,4)
         try cpu.execute(image.start,call:dispatch)
+        if ui.conformance != nil { return try swiftFrame(tapped:false) }
         if !appMain { return Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data()) }
         cpu.x[31] = sp
         cpu.x[0] = try make(type(delegate))
-        if let storyboard { try install(storyboard,owner:cpu.x[0]) }
+        if let storyboard, sceneDelegate == nil { try install(storyboard,owner:cpu.x[0]) }
         cpu.x[2] = try make("UIApplication")
         cpu.x[3] = 0
         if let launch = try method(delegate,"application:didFinishLaunchingWithOptions:") {
             try cpu.execute(launch,call:dispatch)
-        } else if storyboard != nil {
+        } else if storyboard != nil || sceneDelegate != nil {
             cpu.x[0] = 1
         } else { throw Stop("起動メソッドがありません") }
         let launched = cpu.x[0]
+        if let sceneDelegate {
+            let parts = sceneDelegate.split(separator:".")
+            let mangled = "_TtC" + parts.map { String($0.utf8.count) + $0 }.joined()
+            guard let name = classes.values.first(where:{ $0 == sceneDelegate || $0 == mangled }) else {
+                throw Stop("SceneDelegate が見つかりません " + sceneDelegate)
+            }
+            let owner = try make(name)
+            let scene = try make("UIWindowScene")
+            if let storyboard {
+                try install(storyboard,owner:owner)
+                try invoke(owner,"setWindow:",visible,optional:true)
+            }
+            cpu.x[4] = try make("UISceneConnectionOptions")
+            try invoke(owner,"scene:willConnectToSession:options:",scene,optional:storyboard != nil,
+                       second:try make("UISceneSession"))
+            try invoke(owner,"sceneWillEnterForeground:",scene,optional:true)
+            try invoke(owner,"sceneDidBecomeActive:",scene,optional:true)
+        }
         for (controller,setter,value) in pendingOutlets {
             try invoke(controller,setter,value)
         }
@@ -223,7 +256,7 @@ final class UIKitGuest {
         if !actions.isEmpty { frame.session = GuestSession(self) }
         return frame
     }
-    private func invoke(_ target:Int, _ selector:String, _ argument:Int, optional:Bool = false) throws {
+    private func invoke(_ target:Int, _ selector:String, _ argument:Int, optional:Bool = false, second:Int = 0) throws {
         guard let cls = classes.first(where: { $0.value == type(target) })?.key,
               let entry = try method(cls,selector) else {
             if optional { return }
@@ -232,10 +265,11 @@ final class UIKitGuest {
         cpu.x[31] = cpu.low + cpu.stack.count - 256
         cpu.x[0] = target
         cpu.x[2] = argument
-        cpu.x[3] = 0
+        cpu.x[3] = second
         try cpu.execute(entry,call:dispatch)
     }
     func tap(_ button: Int) throws -> Frame {
+        if ui.conformance != nil, button == 1 { return try swiftFrame(tapped:true) }
         guard let action = actions[button] else { throw Stop("未対応のボタン操作です") }
         try invoke(action.target,action.selector,button)
         return try snapshot()
@@ -243,13 +277,17 @@ final class UIKitGuest {
     private func snapshot() throws -> Frame {
         guard visible != 0, let controller = attributes[visible]?["setRootViewController:"],
               let view = attributes[controller]?["view"] else { throw Stop("表示可能なルートビューがありません") }
-        var screen = GuestScreen()
+        var screen = GuestScreen(layout:layout)
         if let color = attributes[view]?["setBackgroundColor:"] { screen.background = type(color) }
         for child in children[view] ?? [] {
             if var label = labels[child] {
                 if let color = attributes[child]?["setBackgroundColor:"] { label.background = type(color) }
                 screen.labels.append(label)
             }
+        }
+        if layout != nil {
+            let rects = try screen.rectangles(width:390,height:844)
+            for i in screen.labels.indices { screen.labels[i].rect = rects[i] }
         }
         var frame = Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data())
         frame.screen = screen
@@ -266,6 +304,3 @@ actor GuestSession {
         return result
     }
 }
-
-
-

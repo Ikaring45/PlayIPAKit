@@ -33,12 +33,15 @@ struct GuestDisplay: View {
     }
     var body: some View {
         GeometryReader { proxy in
-            let scale = min(proxy.size.width / 390, proxy.size.height / 844)
+            let width = screen.layout == nil ? 390.0 : max(320.0, Double(proxy.size.width))
+            let height = screen.layout == nil ? 844.0 : max(320.0, Double(proxy.size.height))
+            let scale = min(proxy.size.width / width, proxy.size.height / height)
+            let frames = try? screen.rectangles(width:width,height:height)
             ZStack(alignment: .topLeading) {
                 color(screen.background)
                 ForEach(screen.labels.indices, id: \.self) { i in
                     let label = screen.labels[i]
-                    let r = label.rect
+                    let r = frames?[i] ?? label.rect
                     let content = Text(verbatim: label.text)
                         .font(.system(size: label.fontSize,weight: label.bold ? .bold : .regular))
                         .foregroundStyle(color(label.color))
@@ -54,7 +57,7 @@ struct GuestDisplay: View {
                     }.offset(x:r[0], y:r[1])
                 }
             }
-            .frame(width:390,height:844)
+            .frame(width:width,height:height)
             .clipped()
             .scaleEffect(scale)
             .position(x:proxy.size.width/2,y:proxy.size.height/2)

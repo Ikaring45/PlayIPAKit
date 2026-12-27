@@ -67,7 +67,11 @@ struct Library: Sendable {
         let plist = try read(archive,folder+"Info.plist",limit:4<<20)
         let info = try PropertyListSerialization.propertyList(from:plist,format:nil) as? [String:Any]
         var storyboard: Storyboard?
-        if let name = info?["UIMainStoryboardFile"] as? String {
+        let manifest = info?["UIApplicationSceneManifest"] as? [String:Any]
+        let settings = manifest?["UISceneConfigurations"] as? [String:[[String:Any]]]
+        let scene = settings?["UIWindowSceneSessionRoleApplication"]?.first
+        let sceneDelegate = scene?["UISceneDelegateClassName"] as? String
+        if let name = (scene?["UISceneStoryboardFile"] ?? info?["UIMainStoryboardFile"]) as? String {
             let dirs = ["Base.lproj/","","en.lproj/","ja.lproj/"].map { folder + $0 + name + ".storyboardc/" }
             guard let dir = dirs.first(where:{ archive[$0+"Info.plist"] != nil }) else { throw Stop("Storyboard がありません") }
             storyboard = try Storyboard { file in
@@ -75,7 +79,7 @@ struct Library: Sendable {
                 return try read(archive,dir+file,limit:8<<20)
             }
         }
-        return try Interpreter.run(read(archive,item.executable,limit:128<<20),input:input,storyboard:storyboard)
+        return try Interpreter.run(read(archive,item.executable,limit:128<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate)
     }
 }
 

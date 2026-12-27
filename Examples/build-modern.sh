@@ -1,6 +1,6 @@
 #!/bin/bash
 set -eo pipefail
-for name in Greeting Switcher SceneDemo Layout; do
+for name in Greeting Switcher SceneDemo Layout Welcome Panel; do
   app="Payload/$name.app"
   mkdir -p "$app"
   sed "s/Prism/$name/g;s/example.prism/example.$name/g" Examples/Info.plist > "$app/Info.plist"
@@ -8,6 +8,7 @@ for name in Greeting Switcher SceneDemo Layout; do
   flags=()
   src=Examples/NativeUI.swift
   case "$name" in
+    Welcome|Panel) src=Examples/$name.swift;;
     Switcher) flags=(-D INTERACTIVE);;
     SceneDemo)
       src=Examples/Scene.swift
@@ -23,3 +24,4 @@ for name in Greeting Switcher SceneDemo Layout; do
   codesign --force --sign - "$app"
   zip -qr "$name.ipa" "$app"
 done
+

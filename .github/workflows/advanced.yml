@@ -1,0 +1,19 @@
+name: Advanced
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash Examples/build-advanced.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Advanced
+          path: '*.ipa'

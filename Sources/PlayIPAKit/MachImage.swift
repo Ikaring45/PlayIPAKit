@@ -2,7 +2,11 @@ import Foundation
 
 /// All addresses below belong to the guest. No guest pointer is a host pointer.
 final class MachImage {
-    private(set) var bytes: Data
+    let bytes: Data
+    private var libraries = [(start:Int,data:Data)]()
+    // For large executables mark aligned pointer sites with one bit each.
+    // Resolve their targets only when the guest reads them.
+    private var rebases = [Int:Data]()
     var dependencies = [String]()
     private var sources = [Int:Int]()
     private var exports = [String:Int]()
@@ -15,12 +19,24 @@ final class MachImage {
     var base = 0, start = 0
 
     func read(_ p: Int, _ size: Int = 4) throws -> Int {
+        if p >= bytes.count, let lib = libraries.last(where: { $0.start <= p }) {
+            let index = p - lib.start
+            guard index <= lib.data.count-size else { throw Stop("Framework 範囲外") }
+            var v = 0
+            for i in 0..<size { v |= Int(lib.data[index+i]) << (8*i) }
+            return v
+        }
         guard p >= 0, p <= bytes.count - size else { throw Stop("Mach-O 範囲外 \(p)") }
         var v = 0
         for i in 0..<size { v |= Int(bytes[p+i]) << (8*i) }
         return v
     }
     func string(_ p: Int, limit: Int = 2048) throws -> String {
+        if p >= bytes.count, let lib = libraries.last(where:{ $0.start <= p }) {
+            let i = p - lib.start
+            guard i < lib.data.count else { throw Stop("Framework 文字列が不正です") }
+            return String(decoding:lib.data[i..<min(lib.data.count,i+limit)].prefix { $0 != 0 },as:UTF8.self)
+        }
         guard p >= 0, p < bytes.count else { throw Stop("文字列の参照先が不正です") }
         let end = min(bytes.count, p + limit)
         return String(decoding: bytes[p..<end].prefix { $0 != 0 }, as: UTF8.self)
@@ -33,7 +49,14 @@ final class MachImage {
     }
     func load(_ a: Int, _ size: Int = 8) throws -> Int {
         if size == 8, let v = relocated[a] { return v }
-        return try read(offset(a), size)
+        let p = try offset(a)
+        let raw = try read(p,size)
+        if size == 8, !rebases.isEmpty, p < bytes.count, p & 3 == 0 {
+            for (encoding,map) in rebases where map[p >> 5] & (1 << ((p >> 2) & 7)) != 0 {
+                return (raw & 0xfffffffff) + (encoding == 6 ? base : 0)
+            }
+        }
+        return raw
     }
     func cString(_ a: Int) throws -> String { try string(offset(a)) }
 
@@ -133,30 +156,59 @@ final class MachImage {
 
     // Map each library into a distinct guest address range. No host loader is involved.
     func link(_ provider:(String) throws -> Data?) throws {
-        for (number,name) in dependencies.enumerated() {
-            guard name.hasPrefix("@rpath/") || name.hasPrefix("@executable_path/Frameworks/") else { continue }
-            let relative = String(name.dropFirst(name.hasPrefix("@rpath/") ? 7 : 28))
-            let parts = relative.split(separator:"/",omittingEmptySubsequences:false)
-            guard parts.count == 2, parts[0].hasSuffix(".framework"), !parts[1].isEmpty,
-                  parts[0] == parts[1] + ".framework" else { continue }
+        // Collect imports by install name. A shared dependency is mapped once,
+        // even for a diamond or a cycle. Bind only after the graph is complete.
+        var queue = [String]()
+        var requests = [String:[Int]]()
+        var functions = [String:[String:Int]]()
+        func collect(_ source:MachImage, slide:Int) throws {
+            var names = [Int:String]()
+            for (index,name) in source.dependencies.enumerated() {
+                let prefixes = ["@rpath/","@executable_path/Frameworks/","@loader_path/../"]
+                guard let prefix = prefixes.first(where:{ name.hasPrefix($0) }) else { continue }
+                let relative = String(name.dropFirst(prefix.count))
+                let parts = relative.split(separator:"/",omittingEmptySubsequences:false)
+                guard parts.count == 2, !parts[1].isEmpty, parts[1] != ".", parts[1] != "..",
+                      parts[0] == parts[1] + ".framework" else { continue }
+                names[index+1] = relative
+                if requests[relative] == nil {
+                    guard queue.count < 16 else { throw Stop("Framework 数超過") }
+                    queue.append(relative)
+                    requests[relative] = []
+                }
+            }
+            for (a,ordinal) in source.sources {
+                if let name = names[ordinal] { requests[name]?.append(slide+a) }
+            }
+        }
+        try collect(self,slide:0)
+        var cursor = 0, total = bytes.count
+        while cursor < queue.count {
+            let relative = queue[cursor]
+            cursor += 1
             guard let data = try provider(relative) else { throw Stop("同梱 Framework がありません: " + relative) }
-            guard modules.count < 16, bytes.count + data.count <= 192<<20 else { throw Stop("Framework 容量超過") }
+            guard modules.count < 16, total + data.count <= 320<<20 else { throw Stop("Framework 容量超過") }
             let lib = try MachImage(MachImage.thin(data))
             guard try lib.read(0) == 0xfeedfacf, try lib.read(4) == 0x0100000c, try lib.read(12) == 6,
                   lib.base == 0, lib.segments.allSatisfy({ $0.address+$0.size < 0x10000000 }),
                   lib.sections["__text"] != nil else { throw Stop("未対応の Framework 形式: " + relative) }
             let slide = 0x200000000 + modules.count * 0x10000000
-            let file = bytes.count
+            let file = total
             modules[slide] = relative
-            bytes.append(lib.bytes)
+            libraries.append((file,lib.bytes))
+            total += lib.bytes.count
             for s in lib.segments { segments.append((slide+s.address,file+s.offset,s.size)) }
             for (a,sym) in lib.imports where a >= 0 && a < 0x10000000 { imports[slide+a] = sym }
             for (a,v) in lib.relocated where a >= 0 && a < 0x10000000 && v >= 0 && v < 0x10000000 {
                 relocated[slide+a] = slide+v
             }
-            for (a,ordinal) in sources where ordinal == number+1 {
-                if let sym = imports[a], let target = lib.exports[sym] {
-                    links[a] = slide + target
+            functions[relative] = lib.exports.mapValues { slide + $0 }
+            try collect(lib,slide:slide)
+        }
+        for (name,addresses) in requests {
+            for a in addresses {
+                if let symbol = imports[a], let target = functions[name]?[symbol] {
+                    links[a] = target
                 }
             }
         }
@@ -166,7 +218,8 @@ final class MachImage {
         let starts = try p + read(p+4), table = try p + read(p+8), names = try p + read(p+12)
         let format = try read(p+20), count = try read(starts)
         guard count <= segments.count, (1...3).contains(format) else { throw Stop("未対応の chained imports") }
-        var budget = 500000
+        let compact = bytes.count >= 32<<20 && (try? read(12)) == 2
+        var budget = compact ? 8000000 : 500000
         for i in 0..<count {
             let rel = try read(starts+4+i*4)
             if rel == 0 { continue }
@@ -180,7 +233,8 @@ final class MachImage {
                 while true {
                     budget -= 1
                     guard budget > 0 else { throw Stop("再配置数超過") }
-                    let bits = try read(offset(a),8)
+                    let site = try offset(a)
+                    let bits = try read(site,8)
                     if bits < 0 {
                         let index = bits & 0xffffff
                         let off = table + index * [0,4,8,16][format]
@@ -188,6 +242,9 @@ final class MachImage {
                         imports[a] = try string(names+name)
                         sources[a] = try read(off,format == 3 ? 2 : 1)
                         relocated[a] = a
+                    } else if compact && site & 3 == 0 {
+                        if rebases[encoding] == nil { rebases[encoding] = Data(count:(bytes.count+31)/32) }
+                        rebases[encoding]![site >> 5] |= 1 << ((site >> 2) & 7)
                     } else {
                         relocated[a] = (bits & 0xfffffffff) + (encoding == 6 ? base : 0)
                     }

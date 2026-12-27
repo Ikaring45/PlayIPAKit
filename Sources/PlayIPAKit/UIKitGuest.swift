@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 
 struct GuestLabel {
     var button: Int?
@@ -22,6 +23,8 @@ final class UIKitGuest {
     let image: MachImage
     let cpu: GuestCPU
     let ui = SwiftUIRuntime()
+    var queues = [Int:String]()
+    var classIDs = [String:Int]()
     var classes = [Int:String]()
     var selectors = [Int:String]()
     var objects = [Int:String]()
@@ -32,7 +35,7 @@ final class UIKitGuest {
     var actions = [Int:(target:Int, selector:String)]()
     var layout: ConstraintLayout?
     var navigation = GuestNavigation()
-    var argv = 0
+    var argv = 0, guestErrno = 0
     var pendingOutlets = [(Int,String,Int)]()
 
     init(_ image: MachImage) {
@@ -104,9 +107,9 @@ final class UIKitGuest {
         let id = cpu.x[0], arg = cpu.x[2]
         let kind = type(id)
         switch symbol {
-        case "_swift_unknownObjectWeakAssign", "_swift_unknownObjectWeakInit", "_objc_storeWeak", "_objc_initWeak":
+        case "_objc_storeStrong", "_swift_unknownObjectWeakAssign", "_swift_unknownObjectWeakInit", "_objc_storeWeak", "_objc_initWeak":
             try cpu.write(id,cpu.x[1],8)
-            if symbol.hasPrefix("_objc_") { cpu.x[0] = cpu.x[1] }
+            if symbol.hasPrefix("_objc_") && symbol != "_objc_storeStrong" { cpu.x[0] = cpu.x[1] }
         case "_swift_unknownObjectWeakLoadStrong", "_objc_loadWeakRetained", "_objc_loadWeak":
             cpu.x[0] = try cpu.read(id,8)
         case "_swift_dynamicCastObjCClass", "_swift_dynamicCastClass":
@@ -118,7 +121,7 @@ final class UIKitGuest {
             cpu.x[0] = metadata
         case "_objc_msgSendSuper2":
             let selector = try image.cString(cpu.x[1])
-            guard ["viewDidLoad","viewWillAppear:","viewDidAppear:","viewWillDisappear:","viewDidDisappear:"].contains(selector) else { throw Stop("未対応の super 呼び出し \(selector)") }
+            guard ["init","viewDidLoad","viewWillAppear:","viewDidAppear:","viewWillDisappear:","viewDidDisappear:"].contains(selector) else { throw Stop("未対応の super 呼び出し \(selector)") }
             cpu.x[0] = try cpu.read(id,8)
         case "_objc_opt_self", "_swift_getObjCClassFromMetadata", "_swift_bridgeObjectRetain",
              "_swift_beginAccess", "_swift_endAccess", "_swift_bridgeObjectRelease", "_swift_release",
@@ -131,6 +134,48 @@ final class UIKitGuest {
             cpu.x[1] = try make(string)
         case "_$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF":
             cpu.x[0] = try make(swiftString(id,cpu.x[1]))
+        case "_dispatch_queue_create":
+            let label = try id == 0 ? "" : image.cString(id)
+            let queue = try make("OS_dispatch_queue")
+            queues[queue] = label
+            cpu.x[0] = queue
+        case "_dispatch_queue_get_label":
+            guard let label = queues[id] else { throw Stop("未対応のキュー参照") }
+            guard label.utf8.count < 512 else { throw Stop("キュー名の容量超過") }
+            let storage = try make("Dispatch.Label")
+            for (i,b) in label.utf8.enumerated() { try cpu.write(storage+i,Int(b),1) }
+            cpu.x[0] = storage
+        case "_dispatch_sync","_dispatch_barrier_sync":
+            guard queues[id] != nil else { throw Stop("未対応の同期キュー") }
+            let block = cpu.x[1]
+            let entry = try cpu.read(block &+ 16,8)
+            guard entry != 0 else { throw Stop("無効な同期ブロック") }
+            cpu.x[0] = block
+            cpu.continuation = entry
+        case "___error", "_sysctl", "_sysctlbyname":
+            // Keep system queries inside the interpreter. No host sysctl access.
+            if guestErrno == 0 { guestErrno = try make("errno") }
+            if symbol == "___error" { cpu.x[0] = guestErrno }
+            else {
+                try cpu.write(guestErrno,45,4) // Darwin ENOTSUP
+                cpu.x[0] = 0xffffffff
+            }
+        case "_gettimeofday":
+            guard cpu.x[1] == 0 else { throw Stop("タイムゾーン照会は未対応です") }
+            let microseconds = Int(Date().timeIntervalSince1970 * 1_000_000)
+            try cpu.write(id,microseconds / 1_000_000,8)
+            try cpu.write(id &+ 8,microseconds % 1_000_000,4)
+            cpu.x[0] = 0
+        case "_CFAbsoluteTimeGetCurrent":
+            cpu.fp[0] = Int(truncatingIfNeeded:Date().timeIntervalSinceReferenceDate.bitPattern)
+        case "_CACurrentMediaTime":
+            cpu.fp[0] = Int(truncatingIfNeeded:ProcessInfo.processInfo.systemUptime.bitPattern)
+        case "_mach_absolute_time","_mach_continuous_time":
+            cpu.x[0] = Int(truncatingIfNeeded:DispatchTime.now().uptimeNanoseconds)
+        case "_mach_timebase_info":
+            try cpu.write(id,1,4)
+            try cpu.write(id &+ 4,1,4)
+            cpu.x[0] = 0
         case "_objc_autoreleasePoolPush": cpu.x[0] = 1
         case "_objc_autoreleasePoolPop", "_objc_release", "_objc_retain", "_objc_retainAutoreleasedReturnValue",
              "_objc_claimAutoreleasedReturnValue", "_objc_unsafeClaimAutoreleasedReturnValue", "_objc_autoreleaseReturnValue",
@@ -196,6 +241,16 @@ final class UIKitGuest {
                 children[id,default:[]].append(arg)
             case "makeKeyAndVisible": visible = id
             default:
+                // Guest class methods are stored on the metaclass. Tail-call
+                // their implementation with the caller's arguments and return PC.
+                if let cls = classIDs[kind] {
+                    let receiver = try classes[id] != nil ? image.load(id) : cls
+                    if let implementation = try method(receiver,selector) {
+                        cpu.x[1] = selectors.first(where: { $0.value == selector })?.key ?? cpu.x[1]
+                        cpu.continuation = implementation
+                        return
+                    }
+                }
                 if kind == "UIColor" && selector.hasSuffix("Color") { cpu.x[0] = try make(selector) }
                 else { throw Stop("未対応のメソッド [\(kind) \(selector)]") }
             }
@@ -204,10 +259,12 @@ final class UIKitGuest {
 
     func run(storyboard: Storyboard?, sceneDelegate: String?) throws -> Frame {
         if let list = image.sections["__objc_classlist"] {
-            guard list.size <= 8*16384 else { throw Stop("クラス数超過") }
+            guard list.size <= 8*131072, list.size % 8 == 0 else { throw Stop("クラス数超過") }
             for i in 0..<(list.size/8) {
                 let pointer = try image.load(list.address+8*i)
-                classes[pointer] = try image.cString(image.load(ro(pointer) &+ 24))
+                let name = try image.cString(image.load(ro(pointer) &+ 24))
+                classes[pointer] = name
+                classIDs[name] = pointer
             }
         }
         let sp = cpu.x[31]
@@ -216,7 +273,11 @@ final class UIKitGuest {
         cpu.x[1] = sp
         try cpu.write(sp,sp+32,8)
         try cpu.write(sp+32,0x707061,4)
-        try cpu.execute(image.start,call:dispatch)
+        do {
+            try cpu.execute(image.start,call:dispatch)
+        } catch let error as Stop {
+            throw Stop("起動処理 \(cpu.steps) ステップ・\(classes.count) クラス・\(image.modules.count) Framework\n" + (error.errorDescription ?? "未対応"))
+        }
         if ui.conformance != nil { return try swiftFrame(tapped:false) }
         if !appMain { return Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data()) }
         cpu.x[31] = sp

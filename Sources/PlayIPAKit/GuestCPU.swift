@@ -155,8 +155,9 @@ final class GuestCPU {
                 let v = accumulator == 31 ? 0 : x[accumulator]
                 set(op & 0x8000 == 0 ? v &+ (a &* b) : v &- (a &* b))
             case _ where op & 0x7fe0fc00 == 0x0a200000: set(a & ~b)
-            case _ where op & 0x7fe00c00 == 0x1a800000:
-                set(condition(op>>12 & 15) ? a : b)
+            case _ where op & 0x3fe00800 == 0x1a800000:
+                let other = op & 0x40000000 == 0 ? b : ~b
+                set(condition(op>>12 & 15) ? a : other &+ (op >> 10 & 1))
             case _ where op & 0x7fe00c10 == 0x7a400800:
                 if condition(op>>12 & 15) {
                     let u = a & mask, v = (u &- m) & mask
@@ -195,17 +196,32 @@ final class GuestCPU {
                     overflow = ((left ^ right) & sign != 0) == sub && (left ^ result) & sign != 0
                     set(result)
                 } else if immediate { x[d] = result } else { set(result) }
+            case _ where op & 0x3fbffc00 == 0x089ffc00:
+                // LDAR/STLR. Guest execution is serialized.
+                let size = 1 << (op >> 30)
+                if op & 0x400000 != 0 {
+                    let value = try read(x[n],size)
+                    if d != 31 { x[d] = value }
+                } else { try write(x[n],d == 31 ? 0 : x[d],size) }
             case _ where op & 0x3a000000 == 0x28000000:
                 let simd = op & 0x4000000 != 0
                 let size = simd ? (4 << (op>>30)) : (wide ? 8 : 4)
-                guard size <= 8 else { throw Stop("未対応のベクトル転送") }
+                guard size <= 16 else { throw Stop("未対応のベクトル転送") }
                 let mode = op>>23 & 3, delta = signed(op>>15,7)*size
                 let address = x[n] &+ (mode == 1 ? 0 : delta)
                 for (i,r) in [d,op>>10 & 31].enumerated() {
                     let pos = address &+ (i*size)
-                    if op & 0x400000 != 0 {
+                    if size == 16 {
+                        if op & 0x400000 != 0 {
+                            fp[r] = try read(pos,8)
+                            fpHigh[r] = try read(pos &+ 8,8)
+                        } else {
+                            try write(pos,fp[r],8)
+                            try write(pos &+ 8,fpHigh[r],8)
+                        }
+                    } else if op & 0x400000 != 0 {
                         let value = try read(pos,size)
-                        if simd { fp[r] = value } else if r != 31 { x[r] = value }
+                        if simd { fp[r] = value; fpHigh[r] = 0 } else if r != 31 { x[r] = value }
                     } else { try write(pos,simd ? fp[r] : (r == 31 ? 0 : x[r]),size) }
                 }
                 if mode == 1 || mode == 3 { x[n] &+= delta }
@@ -241,7 +257,36 @@ final class GuestCPU {
                 if mode == 1 || mode == 3 { x[n] &+= delta }
             case _ where op & 0xff000000 == 0x58000000:
                 if d != 31 { x[d] = try read(here &+ (signed(op>>5,19)*4),8) }
-            case _ where op & 0xfffffc00 == 0x1e604000: fp[d] = fp[n]
+            case _ where op & 0xffe0fc00 == 0x4ea01c00:
+                fp[d] = fp[n] | fp[m]
+                fpHigh[d] = fpHigh[n] | fpHigh[m]
+            case _ where op & 0xffe0fc00 == 0x6e201c00:
+                fp[d] = fp[n] ^ fp[m]
+                fpHigh[d] = fpHigh[n] ^ fpHigh[m]
+            case _ where op & 0xdfffffe0 == 0x4f00e400:
+                fp[d] = 0
+                fpHigh[d] = 0
+            case _ where op & 0xfffffc00 == 0x9e670000: fp[d] = a; fpHigh[d] = 0
+            case _ where op & 0xfffffc00 == 0x9e660000: set(fp[n])
+            case _ where op & 0xfffffc00 == 0x1e604000: fp[d] = fp[n]; fpHigh[d] = 0
+            case _ where op & 0x7ffefc00 == 0x1e620000:
+                let value: Double
+                if op & 0x10000 == 0 { value = Double(wide ? a : Int(Int32(truncatingIfNeeded:a))) }
+                else { value = Double(UInt(bitPattern:a & mask)) }
+                fp[d] = Int(truncatingIfNeeded:value.bitPattern)
+                fpHigh[d] = 0
+            case _ where op & 0xffe0cc00 == 0x1e600800:
+                let lhs = Double(bitPattern:UInt64(truncatingIfNeeded:fp[n]))
+                let rhs = Double(bitPattern:UInt64(truncatingIfNeeded:fp[m]))
+                let result:Double
+                switch (op >> 12) & 3 {
+                case 0: result = lhs * rhs
+                case 1: result = lhs / rhs
+                case 2: result = lhs + rhs
+                default: result = lhs - rhs
+                }
+                fp[d] = Int(truncatingIfNeeded:result.bitPattern)
+                fpHigh[d] = 0
             default: throw Stop(String(format:"%d 命令目 PC +0x%X 未対応 0x%08X",steps,here &- image.base,op))
             }
         }

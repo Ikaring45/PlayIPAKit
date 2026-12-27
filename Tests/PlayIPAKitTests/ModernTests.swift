@@ -13,6 +13,18 @@ final class ModernTests: XCTestCase {
         try await exercise(folder,expected:modern)
     }
 
+    func testHierarchy() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["HIERARCHY_IPAS"] else {
+            throw XCTSkip("Run Hierarchy to build the Swift framework chain")
+        }
+        let root = ["Rail planner","Explore"]
+        let city = ["Niigata","Local train","‹ 戻る"]
+        let train = ["JPY 210","Reservation","‹ 戻る"]
+        let ticket = ["Ticket","Available","Book","‹ 戻る"]
+        let booked = ["Ticket","Confirmed","Cancel","‹ 戻る"]
+        try await exercise(folder,expected:["Trail":[root,city,train,ticket,booked,ticket,train,city,root]])
+    }
+
     func testAdvancedApps() async throws {
         guard let folder = ProcessInfo.processInfo.environment["ADVANCED_IPAS"] else {
             throw XCTSkip("Run Advanced to build navigation and framework samples")
@@ -45,14 +57,22 @@ final class ModernTests: XCTestCase {
             var frame = try store.run(saved,input:0)
             for (index,text) in try XCTUnwrap(expected[name]).enumerated() {
                 if index > 0 {
-                    let id = try XCTUnwrap(frame.screen?.labels.last?.button)
+                    let id = try XCTUnwrap(name == "Trail" && index <= 5
+                        ? frame.screen?.labels.compactMap({ $0.button }).first
+                        : frame.screen?.labels.last?.button)
                     let session = try XCTUnwrap(frame.session)
                     let previous = frame.steps
                     frame = try await session.tap(id)
-                    if name != "Travel" { XCTAssertGreaterThan(frame.steps,previous) }
+                    if name != "Travel" && !(name == "Trail" && index >= 6) { XCTAssertGreaterThan(frame.steps,previous) }
                 }
                 let screen = try XCTUnwrap(frame.screen)
                 XCTAssertEqual(screen.labels.map(\.text),text,name)
+                if name == "Trail" {
+                    XCTAssertEqual(screen.depth,[0,1,2,3,3,3,2,1,0][index])
+                    for symbol in ["_$s7RateKit4rateyS2iF","_$s7RailKit4fareyS2iF"] {
+                        XCTAssertEqual(frame.frameworkCalls[symbol] ?? 0,index >= 2 ? 1 : 0)
+                    }
+                }
                 if name == "Styled" {
                     XCTAssertEqual(screen.labels.first?.fontSize,28)
                     XCTAssertEqual(screen.labels.first?.color,index == 1 ? "systemGreenColor" : "systemOrangeColor")

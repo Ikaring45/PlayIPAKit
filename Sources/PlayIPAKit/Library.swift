@@ -24,6 +24,7 @@ struct Library: Sendable {
         guard let entry = archive[path], entry.type == .file, entry.uncompressedSize <= UInt64(limit)
         else { throw Stop("ファイルが見つからないか、上限を超えています。\(path)") }
         var data = Data()
+        data.reserveCapacity(Int(entry.uncompressedSize))
         let crc = try archive.extract(entry) { chunk in
             guard chunk.count <= limit - data.count else { throw Stop("展開サイズ超過") }
             data.append(chunk)
@@ -79,7 +80,7 @@ struct Library: Sendable {
                 return try read(archive,dir+file,limit:8<<20)
             }
         }
-        return try Interpreter.run(read(archive,item.executable,limit:128<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate) { relative in
+        return try Interpreter.run(read(archive,item.executable,limit:256<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate) { relative in
             let path = folder+"Frameworks/"+relative
             guard archive[path] != nil else { return nil }
             return try read(archive,path,limit:64<<20)

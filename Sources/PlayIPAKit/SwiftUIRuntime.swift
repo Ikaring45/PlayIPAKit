@@ -11,15 +11,26 @@ final class SwiftUIRuntime {
     var action: Closure?
     var body = 0, app = 0, result = 0, metadata = 0
     var viewBody = 0, instance = 0, textStorage = 0
-    var vertical = false, insideLabel = false
+    var vertical = 0, insideLabel = false
     struct Style {
         var size = 17.0
         var color = "blackColor"
     }
     var styles = [Int:Style]()
-    var stack = false, showingDetail = false
-    var destination: GuestLabel?
-    var root: GuestScreen?
+    enum Destination {
+        case text(GuestLabel)
+        case view(Closure)
+    }
+    struct Page {
+        let screen: GuestScreen
+        let body, instance, result: Int
+        let action: Closure?
+        let destination: Destination?
+    }
+    var stack = false
+    var destination: Destination?
+    var pages = [Page]()
+    var current: GuestScreen?
     var buttonTitle: String?
     var state = [Int:UInt8]()
 }
@@ -111,7 +122,19 @@ extension UIKitGuest {
             cpu.continuation = x[0]
         case "_$s7SwiftUI14NavigationLinkV11destination5labelACyxq_Gq__xyXEtcfC":
             guard ui.stack, ui.buttonTitle == nil else { throw Stop("未対応の NavigationLink") }
-            ui.destination = try textLabel(x[0])
+            if image.imports[x[4]] == "_$s7SwiftUI4TextVN" {
+                ui.destination = .text(try textLabel(x[0]))
+            } else {
+                let body = try viewMethod(x[6])
+                guard body != 0 else { throw Stop("未対応の遷移先 View") }
+                // Copy the guest value before its temporary stack storage expires.
+                let table = try cpu.read(x[4] &- 8,8)
+                let size = try image.imports[table] == "_$sytWV" ? 0 : cpu.read(table &+ 64,8)
+                guard (0...512).contains(size) else { throw Stop("遷移先 View のサイズ超過") }
+                let instance = try make("SwiftUI.Destination")
+                for i in 0..<size { try cpu.write(instance+i,cpu.read(x[0] &+ i,1),1) }
+                ui.destination = .view(.init(body,instance))
+            }
             ui.buttonTitle = try captureTitle(.init(x[1],x[2]))
             try cpu.write(x[8],try make("NavigationLink"),8)
         case "_swift_getWitnessTable":
@@ -133,7 +156,7 @@ extension UIKitGuest {
             try cpu.write(storage+128+8,destroy,8)
             try cpu.write(storage+128+16,copy,8)
             try cpu.write(storage+8+44,24,4)
-            try cpu.write(storage+8+48,32,4)
+            try cpu.write(storage+8+48,32 + 56 * max(0,ui.vertical-1),4)
             cpu.x[0] = storage+8
         case "PlayIPA.destroy": break
         case "PlayIPA.copy":
@@ -141,7 +164,7 @@ extension UIKitGuest {
                 try cpu.write(x[0] &+ i,cpu.read(x[1] &+ i,8),8)
             }
         case "_$s7SwiftUI19HorizontalAlignmentV6centerACvgZ":
-            ui.vertical = true
+            ui.vertical += 1
             cpu.x[0] = 0
         case "_$s7SwiftUI18LocalizedStringKeyV13stringLiteralACSS_tcfC":
             cpu.x[2] = 0
@@ -156,6 +179,14 @@ extension UIKitGuest {
             let obj = try make("Swift.Context")
             try cpu.write(obj,x[0],8)
             cpu.x[0] = obj
+        case "_dispatch_once":
+            if try cpu.read(x[0],8) != -1 {
+                let entry = try cpu.read(x[1] &+ 16,8)
+                guard entry != 0 else { throw Stop("無効な初期化ブロック") }
+                try cpu.write(x[0],-1,8)
+                cpu.x[0] = x[1]
+                cpu.continuation = entry
+            }
         case "_dispatch_once_f":
             if try cpu.read(x[0],8) != -1 {
                 try cpu.write(x[0],-1,8)
@@ -217,21 +248,51 @@ extension UIKitGuest {
         return label
     }
 
-    func swiftTap(_ button:Int) throws -> Frame {
-        guard let detail = ui.destination, let root = ui.root else {
-            guard button == 1 else { throw Stop("操作対象がありません") }
-            return try swiftFrame(tapped:true)
+    private func displayPage(_ labels:[GuestLabel], initial:Bool = false) -> Frame {
+        var screen = GuestScreen(depth:ui.pages.count,labels:labels)
+        if !ui.pages.isEmpty {
+            var back = GuestLabel()
+            back.text = "‹ 戻る"
+            back.color = "systemBlueColor"
+            back.rect = [16,20,100,44]
+            back.button = 2
+            screen.labels.append(back)
         }
-        guard button == (ui.showingDetail ? 2 : 1) else { throw Stop("無効な画面操作") }
-        ui.showingDetail.toggle()
+        ui.current = screen
         var frame = Frame(value:0,steps:cpu.steps,pixels:Data())
-        var back = GuestLabel()
-        back.text = "‹ 戻る"
-        back.color = "systemBlueColor"
-        back.rect = [16,20,100,44]
-        back.button = 2
-        frame.screen = ui.showingDetail ? GuestScreen(depth:1,labels:[detail,back]) : root
+        frame.screen = screen
+        frame.frameworkCalls = cpu.frameworkCalls
+        if initial && (ui.action != nil || ui.destination != nil) { frame.session = GuestSession(self) }
         return frame
+    }
+
+    func swiftTap(_ button:Int) throws -> Frame {
+        guard let screen = ui.current, screen.labels.contains(where:{ $0.button == button }) else {
+            throw Stop("無効な画面操作")
+        }
+        if button == 2, let previous = ui.pages.popLast() {
+            ui.viewBody = previous.body
+            ui.instance = previous.instance
+            ui.result = previous.result
+            ui.action = previous.action
+            ui.destination = previous.destination
+            return displayPage(previous.screen.labels.filter { $0.button != 2 })
+        }
+        guard let target = ui.destination else { return try swiftFrame(tapped:true) }
+        guard ui.pages.count < 32 else { throw Stop("SwiftUI の画面階層が上限です") }
+        ui.pages.append(.init(screen:screen,body:ui.viewBody,instance:ui.instance,result:ui.result,
+                              action:ui.action,destination:target))
+        switch target {
+        case .text(let detail):
+            ui.destination = nil
+            ui.action = nil
+            return displayPage([detail])
+        case .view(let closure):
+            ui.viewBody = closure.entry
+            ui.instance = closure.context
+            ui.result = try make("SwiftUI.ViewBody")
+            return try renderBody(initial:false)
+        }
     }
 
     func swiftFrame(tapped:Bool) throws -> Frame {
@@ -252,11 +313,15 @@ extension UIKitGuest {
             cpu.x[8] = ui.app
             try cpu.execute(initialize,call:dispatch)
         }
+        return try renderBody(initial:!tapped)
+    }
+
+    private func renderBody(initial:Bool) throws -> Frame {
         ui.content = nil
         ui.action = nil
         ui.buttonTitle = nil
-        ui.vertical = false
-        ui.stack = false
+        ui.vertical = 0
+        ui.stack = !ui.pages.isEmpty
         ui.destination = nil
         cpu.x[31] = argv
         try cpu.write(ui.result+24,0,8)
@@ -273,29 +338,33 @@ extension UIKitGuest {
             cpu.x[31] = argv
             try evaluate(.init(ui.viewBody,ui.instance))
         }
-        var labels = [GuestLabel]()
-        var spacing = 0.0
-        if ui.vertical {
-            spacing = Double(bitPattern:UInt64(bitPattern:Int64(try cpu.read(ui.result+8,8))))
-            guard spacing.isFinite, abs(spacing) < 400 else { throw Stop("VStack の間隔が不正です") }
-            var heading = try textLabel(ui.result+24)
-            heading.rect[1] = 422-spacing/2-heading.rect[3]
-            labels.append(heading)
+        // A nested leading VStack contributes one header per level,
+        // followed by the innermost Text and its siblings in tuple order.
+        guard ui.vertical <= 8 else { throw Stop("VStack の階層が上限です") }
+        var gaps = [Double]()
+        for level in 0..<ui.vertical {
+            let bits = try cpu.read(ui.result+24*level+8,8)
+            let gap = Double(bitPattern:UInt64(bitPattern:Int64(bits)))
+            guard gap.isFinite, abs(gap) < 400 else { throw Stop("VStack の間隔が不正です") }
+            gaps.append(gap)
         }
-        var item = GuestLabel()
-        item.alignment = 1
-        item.rect = [15,ui.vertical ? 422+spacing/2 : 411,360,22]
+        var labels = [GuestLabel]()
+        let start = ui.result + 24*ui.vertical
+        for i in 0..<ui.vertical { labels.append(try textLabel(start + i*32)) }
         if let title = ui.buttonTitle {
+            var item = GuestLabel()
+            item.alignment = 1
+            item.rect = [15,0,360,22]
             item.text = title
             item.button = 1
             item.color = "systemBlueColor"
-        } else { item = try textLabel(ui.result) }
-        labels.append(item)
-        var frame = Frame(value:0,steps:cpu.steps,pixels:Data())
-        frame.screen = GuestScreen(labels:labels)
-        ui.root = frame.screen
-        frame.frameworkCalls = cpu.frameworkCalls
-        if !tapped && (ui.action != nil || ui.destination != nil) { frame.session = GuestSession(self) }
-        return frame
+            labels.append(item)
+        } else { labels.append(try textLabel(start + 32*ui.vertical)) }
+        var y = 422 - (labels.reduce(0.0) { $0 + $1.rect[3] } + gaps.reduce(0,+))/2
+        for i in labels.indices {
+            labels[i].rect[1] = y
+            y += labels[i].rect[3] + (gaps.popLast() ?? 0)
+        }
+        return displayPage(labels,initial:initial)
     }
 }

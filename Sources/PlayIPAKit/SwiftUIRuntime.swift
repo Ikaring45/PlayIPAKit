@@ -19,11 +19,14 @@ final class SwiftUIRuntime {
     var specializations = Set<Int>()
     var genericClasses = [Int:[Int:Int]]()
     var existentialTypes = [Int:Int]()
+    var compositions = [String:Int]()
+    var constrainedTypes = [Int:(superclass:Int,proto:Int)]()
     var swiftProtocols = [Int:(descriptor:Int,classOnly:Bool)]()
     var protocolTypes = [Int:Int]()
     var anyMetadata = [String:Int]()
     var optionalObject = 0, nullObject = 0
     var emptySet = 0
+    var mainDispatchQueue:Int?
     var mainActorType = 0, mainActor = 0
     var conformance: Int?
     var objectArrayCapacity = [Int:Int]()
@@ -164,14 +167,18 @@ extension UIKitGuest {
             }
             ui.buttonTitle = try captureTitle(.init(x[1],x[2]))
             try cpu.write(x[8],try make("NavigationLink"),8)
-        case "_$sSo17OS_dispatch_queueC8DispatchE20AutoreleaseFrequencyOMa",
+        case "_$sSo17OS_dispatch_queueC8DispatchE4mainABvgZ":
+            cpu.x[0] = try swiftMainQueue()
+        case "_$s8Dispatch25_dispatchPreconditionTestySbAA0A9PredicateOF":
+            cpu.x[0] = try dispatchPredicateResult(x[0]) ? 1 : 0
+        case Self.dispatchPredicate, "_$sSo17OS_dispatch_queueC8DispatchE20AutoreleaseFrequencyOMa",
              "_$sSo17OS_dispatch_queueC8DispatchE10AttributesVMa",
              "_$s8Dispatch0A3QoSVMa", "_$s8Dispatch0A3QoSV0B6SClassOMa",
              "_$s8Dispatch0A13WorkItemFlagsVMa", "_$s8Dispatch0A4TimeVMa":
             if dispatchMetadata[symbol] == nil {
                 let record = try make("Swift.Dispatch.Type")
                 let table = record + 128
-                let size = symbol == "_$s8Dispatch0A3QoSVMa" ? 16 : 8
+                let size = (symbol == "_$s8Dispatch0A3QoSVMa" || symbol == Self.dispatchPredicate) ? 16 : 8
                 try cpu.write(record,table,8)
                 try cpu.write(record+8,symbol.hasSuffix("OMa") ? 0x201 : 0x200,8)
                 image.imports[0x500000100] = "PlayIPA.destroy"
@@ -192,11 +199,15 @@ extension UIKitGuest {
             cpu.x[1] = 0
         case "PlayIPA.dispatchCopy":
             try cpu.write(x[0],cpu.read(x[1],8),8)
-            if dispatchMetadata["_$s8Dispatch0A3QoSVMa"] == x[2] {
+            if dispatchMetadata["_$s8Dispatch0A3QoSVMa"] == x[2] || dispatchMetadata[Self.dispatchPredicate] == x[2] {
                 try cpu.write(x[0] &+ 8,cpu.read(x[1] &+ 8,8),8)
             }
-        case "PlayIPA.dispatchInject": try cpu.write(x[0],x[1] & 0xffffffff,8)
-        case "PlayIPA.dispatchTag": cpu.x[0] = try cpu.read(x[0],4)
+        case "PlayIPA.dispatchInject":
+            let offset = dispatchMetadata[Self.dispatchPredicate] == x[2] ? 8 : 0
+            try cpu.write(x[0] &+ offset,x[1] & 0xffffffff,8)
+        case "PlayIPA.dispatchTag":
+            let offset = dispatchMetadata[Self.dispatchPredicate] == x[1] ? 8 : 0
+            cpu.x[0] = try cpu.read(x[0] &+ offset,4)
         case "_$ss10SetAlgebraPyxqd__ncSTRd__7ElementQyd__ACRtzlufCTj":
             let storage = try cpu.read(x[0],8)
             guard dispatchMetadata.values.contains(x[3]), image.imports[storage] == "__swiftEmptyArrayStorage"

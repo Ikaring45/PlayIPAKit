@@ -3,6 +3,45 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestNavigationBarTests:XCTestCase {
+    func testGuestClassFindsCategoryAboveImportedUIKitSuperclass() throws {
+        let base = 4096
+        var bytes = Data(count:32+160)
+        func put(_ pos:Int,_ value:Int,_ size:Int = 4) {
+            for i in 0..<size { bytes[32+pos+i] = UInt8(truncatingIfNeeded:value >> (i*8)) }
+        }
+        for offset in [0,32] {
+            put(offset,24)
+            put(offset+4,1)
+            put(offset+8,base+80,8)
+            put(offset+24,base+104+offset,8)
+        }
+        for (i,c) in "sampleHeader".utf8.enumerated() { put(80+i,Int(c),1) }
+        put(104,0x52800540)
+        put(108,0xd65f03c0)
+        let g = try UIKitGuest(MachImage(bytes))
+        g.image.segments.append((base,32,160))
+        g.categories["UIViewController"] = [base]
+        let controller = try g.make("CustomController")
+        g.classes[8192] = "CustomController"
+        g.classIDs["CustomController"] = 8192
+        g.image.relocated[8192+32] = 8304
+        g.image.relocated[8304+32] = 0
+        g.image.relocated[8192+8] = 9000
+        g.image.imports[9000] = "_OBJC_CLASS_$_UINavigationController"
+        g.cpu.x[0] = controller
+        g.cpu.x[1] = try g.registerSelector("sampleHeader")
+        try g.dispatch("_objc_opt_respondsToSelector")
+        XCTAssertEqual(g.cpu.x[0],1)
+        let implementation = try XCTUnwrap(g.inheritedMethod(8192,"sampleHeader",isClass:false))
+        XCTAssertEqual(implementation,base+104)
+        try g.cpu.execute(implementation,call:g.dispatch)
+        XCTAssertEqual(g.cpu.x[0],42)
+        XCTAssertNil(try g.externalCategory("UINavigationController","sampleHeader",isClass:true))
+        XCTAssertNil(try g.externalCategory("UIView","sampleHeader",isClass:false))
+        g.categories["UINavigationController"] = [base+32]
+        XCTAssertEqual(try g.inheritedMethod(8192,"sampleHeader",isClass:false),base+136)
+    }
+
     func testDynamicTypeStringMatchesGuestTrait() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let display = try g.make("UITraitCollection")

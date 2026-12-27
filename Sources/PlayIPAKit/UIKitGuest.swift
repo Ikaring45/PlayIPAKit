@@ -661,6 +661,9 @@ final class UIKitGuest {
             if try method(receiver,selector) != nil { return true }
             cls = try image.load(cls &+ 8)
         }
+        let base = cls == 0 ? type(id) : type(cls)
+        let classMessage = !instance && (classes[id] != nil || image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") == true)
+        if try externalCategory(base,selector,isClass:classMessage) != nil { return true }
         if type(id) == "NSNumber", instance || image.imports[id] == nil {
             if ["charValue","unsignedCharValue","shortValue","unsignedShortValue",
                 "intValue","unsignedIntValue","boolValue","integerValue","unsignedIntegerValue",
@@ -679,21 +682,42 @@ final class UIKitGuest {
         "NSMutableString":"NSString","NSMutableSet":"NSSet","NSMutableURLRequest":"NSURLRequest"
     ]
 
+    static let externalParents = foundationParents.merging([
+        "CAShapeLayer":"CALayer","UIWindowScene":"UIScene","UIButton":"UIControl","UIControl":"UIView",
+        "UILabel":"UIView","UIWindow":"UIView","UIView":"UIResponder","UIImageView":"UIView",
+        "UIScrollView":"UIView","UINavigationBar":"UIView","UIToolbar":"UIView",
+        "UIViewController":"UIResponder","UINavigationController":"UIViewController",
+        "UITabBarController":"UIViewController","UITableViewController":"UIViewController",
+        "UICollectionViewController":"UIViewController","UICollectionView":"UIScrollView",
+        "UITableView":"UIScrollView"
+    ]) { existing,_ in existing }
+
+    // Imported classes have no in-image superclass pointer. Continue through
+    // the known UIKit hierarchy when looking up guest-supplied categories.
+    func externalCategory(_ start:String,_ selector:String,isClass:Bool) throws -> Int? {
+        var current:String? = start
+        while let owner = current {
+            let category = (isClass ? "+" : "") + owner
+            for list in (categories[category] ?? []).reversed() {
+                if let imp = try lookupMethod(list,selector) { return imp }
+            }
+            current = Self.externalParents[owner]
+        }
+        return nil
+    }
+
     private func matches(_ id:Int, _ target:Int) throws -> Bool {
         guard id != 0, target != 0 else { return false }
         let expected = type(target)
         guard expected != "?" else { return false }
         var actual = namedColors.contains(id) ? "UIColor" : type(id)
-        let supers = ["CAShapeLayer":"CALayer","UIWindowScene":"UIScene","UIButton":"UIControl","UIControl":"UIView",
-                      "UILabel":"UIView","UIWindow":"UIView","UIView":"UIResponder",
-                      "UIViewController":"UIResponder","UINavigationController":"UIViewController"]
         for _ in 0..<64 {
             if actual == expected { return true }
             if let cls = classIDs[actual] {
                 let parent = try image.load(cls &+ 8)
                 if parent == target { return true }
                 actual = type(parent)
-            } else if let parent = Self.foundationParents[actual] ?? supers[actual] { actual = parent }
+            } else if let parent = Self.externalParents[actual] { actual = parent }
             else { return actual != "?" && expected == "NSObject" }
         }
         throw Stop("クラス継承の上限")
@@ -751,13 +775,13 @@ final class UIKitGuest {
         var cur = cls
         for _ in 0..<64 {
             let owner = type(cur)
+            guard classes[cur] != nil else { return try externalCategory(owner,name,isClass:isClass) }
             if cur != cls {
                 let key = (isClass ? "+" : "") + owner
                 for list in (categories[key] ?? []).reversed() {
                     if let entry = try lookupMethod(list,name) { return entry }
                 }
             }
-            guard classes[cur] != nil else { return nil }
             if let entry = try method(isClass ? image.load(cur) : cur,name) { return entry }
             cur = try image.load(cur+8)
         }
@@ -1211,7 +1235,7 @@ final class UIKitGuest {
             let dynamic = try image.imports[arg] == "_$sypN" ? cpu.read(source &+ 24,8) : arg
             guard flags & ~7 == 0, dynamic != 0,
                   image.imports[dynamic] == "_$syXlN" || classes[dynamic] != nil ||
-                  ui.bridgedClasses.values.contains(dynamic) || ui.existentialTypes.values.contains(dynamic)
+                  ui.bridgedClasses.values.contains(dynamic) || ui.existentialTypes.values.contains(dynamic) || ui.constrainedTypes[dynamic] != nil
             else { throw Stop("未対応の Swift キャスト元") }
             let object = try cpu.read(source,8)
             guard object != 0, type(object) != "?" else { throw Stop("Swift キャスト元が無効です") }
@@ -1229,6 +1253,8 @@ final class UIKitGuest {
                         try cpu.write(id &+ 32,witness,8)
                     }
                 }
+            } else if let spec = ui.constrainedTypes[target] {
+                success = try matches(object,spec.superclass) && conforms(object,to:spec.proto)
             } else if let proto = ui.existentialTypes.first(where:{ $0.value == target })?.key {
                 success = try conforms(object,to:proto)
             } else if image.imports[target] == "_$syXlN" { success = true }
@@ -1239,6 +1265,15 @@ final class UIKitGuest {
             if success { try cpu.write(id,object,8) }
             else if flags & 1 != 0 { throw Stop("Swift の強制キャストに失敗しました") }
             cpu.x[0] = success ? 1 : 0
+        case "_swift_dynamicCastMetatype":
+            let target = cpu.x[1]
+            if let spec = ui.constrainedTypes[target] {
+                cpu.x[0] = try matches(id,spec.superclass) && conforms(id,to:spec.proto) ? id : 0
+            } else if let proto = ui.existentialTypes.first(where:{ $0.value == target })?.key {
+                cpu.x[0] = try conforms(id,to:proto) ? id : 0
+            } else {
+                cpu.x[0] = try matches(id,target) ? id : 0
+            }
         case "_swift_dynamicCastObjCClass", "_swift_dynamicCastClass":
             cpu.x[0] = kind == type(cpu.x[1]) ? id : 0
         case "_swift_getObjectType":
@@ -2302,35 +2337,14 @@ final class UIKitGuest {
             let parts = name.split(separator:".")
             let swiftName = "_TtP" + parts.map { String($0.utf8.count) + $0 }.joined() + "_"
             cpu.x[0] = protocolIDs[name] ?? (parts.count == 2 ? protocolIDs[swiftName] : nil) ?? 0
+        case "_protocol_copyMethodDescriptionList":
+            cpu.x[0] = try copyProtocolMethods(id,required:cpu.x[1] & 255 != 0,instance:arg & 255 != 0,count:cpu.x[3])
         case "_protocol_getMethodDescription":
             let key = try selectorName(cpu.x[1])
-            let offset = 24 + (arg == 0 ? 16 : 0) + (cpu.x[3] == 0 ? 8 : 0)
-            cpu.x[0] = 0
-            cpu.x[1] = 0
-            if id != 0 {
-                let list = try image.load(id &+ offset)
-                if list != 0 {
-                    let flags = try image.load(list,4), count = try image.load(list &+ 4,4)
-                    let relative = flags & 0x80000000 != 0
-                    let stride = flags & 0xfffc
-                    guard stride >= (relative ? 12 : 16), stride <= 256, count <= 16384 else {
-                        throw Stop("未対応のプロトコル記述")
-                    }
-                    for index in 0..<count {
-                        let address = list &+ 8 &+ (stride*index)
-                        func resolve(_ p:Int) throws -> Int {
-                            p &+ Int(Int32(truncatingIfNeeded:try image.load(p,4)))
-                        }
-                        var sel = try relative ? resolve(address) : image.load(address)
-                        if relative && flags & 0x40000000 == 0 { sel = try image.load(sel) }
-                        if try image.cString(sel) == key {
-                            cpu.x[0] = sel
-                            cpu.x[1] = try relative ? resolve(address &+ 4) : image.load(address &+ 8)
-                            break
-                        }
-                    }
-                }
-            }
+            let methods = try protocolMethods(id,required:arg & 255 != 0,instance:cpu.x[3] & 255 != 0)
+            let match = try methods.first { try image.cString($0.selector) == key }
+            cpu.x[0] = match?.selector ?? 0
+            cpu.x[1] = match?.types ?? 0
         case "_protocol_getName": cpu.x[0] = try image.load(id &+ 8)
         case "_NSStringFromProtocol":
             let name = try make("NSString")
@@ -2500,11 +2514,9 @@ final class UIKitGuest {
             case "makeKeyAndVisible", "makeKeyWindow": visible = id
             default:
                 let isClass = classes[id] != nil || image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") == true
-                for owner in [kind,Self.foundationParents[kind]].compactMap({ $0 }) {
-                    let category = (isClass ? "+" : "") + owner
-                    for list in (categories[category] ?? []).reversed() {
-                        if let imp = try lookupMethod(list,selector) { cpu.continuation = imp; return }
-                    }
+                if let imp = try externalCategory(kind,selector,isClass:isClass) {
+                    cpu.continuation = imp
+                    return
                 }
                 // Guest class methods are stored on the metaclass. Tail-call
                 // their implementation with the caller's arguments and return PC.
@@ -2565,6 +2577,7 @@ final class UIKitGuest {
         let bundleKeys = ["_kCFBundleVersionKey":"CFBundleVersion","_kCFBundleNameKey":"CFBundleName",
                           "_kCFBundleExecutableKey":"CFBundleExecutable","_kCFBundleIdentifierKey":"CFBundleIdentifier"]
         try installEmptyCollections()
+        try installDispatchPredicates()
         try installGuestTask()
         try installAnyMetadata()
         try installGuestClassMask()

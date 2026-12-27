@@ -88,6 +88,30 @@ final class GuestViewTreeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],0)
     }
 
+    func testIntrinsicSizeInvalidationPropagatesToAncestors() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let root = try g.make("UIView"), panel = try g.make("UIView")
+        let text = try g.make("UILabel"), sibling = try g.make("UIView")
+        try g.attachView(panel,to:root)
+        try g.attachView(text,to:panel)
+        try g.attachView(sibling,to:root)
+        try g.performLayout(root)
+        try send(g,text,"invalidateIntrinsicContentSize")
+        try send(g,text,"invalidateIntrinsicContentSize")
+        for item in [text,panel,root] {
+            XCTAssertEqual(g.attributes[item]?["constraintsDirty"],1)
+            XCTAssertEqual(g.attributes[item]?["layoutDirty"],1)
+        }
+        XCTAssertEqual(g.attributes[sibling]?["constraintsDirty"] ?? 0,0)
+        try send(g,root,"updateConstraintsIfNeeded")
+        XCTAssertEqual(g.attributes[text]?["constraintsDirty"],0)
+        XCTAssertEqual(g.attributes[panel]?["layoutDirty"],1)
+        try send(g,root,"layoutIfNeeded")
+        XCTAssertEqual(g.attributes[text]?["layoutDirty"],0)
+        g.attributes[root,default:[:]]["superview"] = text
+        XCTAssertThrowsError(try send(g,text,"invalidateIntrinsicContentSize"))
+    }
+
     func testDeferredAndExplicitLayout() throws {
         var data = Data(count:32)
         // Increment a counter in the ARM64 view on each pass.

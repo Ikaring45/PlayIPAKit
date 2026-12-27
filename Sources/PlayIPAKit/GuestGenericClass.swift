@@ -27,18 +27,53 @@ extension UIKitGuest {
         }
     }
 
-    // A symbolic reference followed by ySo<length><ObjC protocol>_pG.
+    // Decode one Objective-C protocol, optionally constrained to an imported
+    // superclass. Swift may substitute a word from the preceding identifier
+    // into the class name (for example the final "Controller" component).
+    func objcProtocolArgument(_ suffix:String) -> (name:String,base:String?)? {
+        guard suffix.hasPrefix("So"), suffix.utf8.count <= 512 else { return nil }
+        let body = suffix.dropFirst(2)
+        let digits = body.prefix { $0.isNumber }
+        guard let count = Int(digits), count > 0 else { return nil }
+        let proto = String(body.dropFirst(digits.count).prefix(count))
+        guard proto.utf8.count == count, proto.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { return nil }
+        let tail = body.dropFirst(digits.count+count)
+        if tail == "_pG" { return (proto,nil) }
+        guard tail.hasPrefix("_So"), tail.hasSuffix("CXcG") else { return nil }
+        var encoded = tail.dropFirst(3).dropLast(4)
+        let compressed = encoded.first == "0"
+        if compressed { encoded = encoded.dropFirst() }
+        let length = encoded.prefix { $0.isNumber }
+        guard let n = Int(length), n > 0 else { return nil }
+        let literal = String(encoded.dropFirst(length.count).prefix(n))
+        guard literal.utf8.count == n else { return nil }
+        let rest = encoded.dropFirst(length.count+n)
+        if !compressed { return rest.isEmpty ? (proto,literal) : nil }
+        guard rest.count == 2, rest.last == "0", let code = rest.first?.asciiValue,
+              (65...90).contains(code) else { return nil }
+        var words = [String](), current = ""
+        for c in proto {
+            if c == "_" || (c.isUppercase && current.last?.isUppercase == false) {
+                if current.count >= 2 { words.append(current) }
+                current = ""
+            }
+            if c != "_" { current.append(c) }
+        }
+        if current.count >= 2 { words.append(current) }
+        let index = Int(code-65)
+        guard index < words.count else { return nil }
+        return (proto,literal+words[index])
+    }
+
     // Specialize only known non-resilient layouts with a single parameter
     // and no extra generic requirements.
     func objcGenericClass(reference p:Int,length:Int) throws -> Int? {
         guard (13...512).contains(length), let kind = try? image.load(p,1),
               kind == 1 || kind == 2, try image.load(p &+ 5,1) == 121 else { return nil }
         let suffix = try image.string(image.offset(p &+ 6),limit:length-6)
-        guard suffix.utf8.count == length-6, suffix.hasPrefix("So"), suffix.hasSuffix("_pG") else { return nil }
-        let encoded = suffix.dropFirst(2).dropLast(3)
-        let digits = encoded.prefix(while:{ $0.isNumber })
-        let protoName = String(encoded.dropFirst(digits.count))
-        guard !protoName.isEmpty, Int(digits) == protoName.utf8.count else { return nil }
+        guard suffix.utf8.count == length-6, let spec = objcProtocolArgument(suffix) else { return nil }
+        let protoName = spec.name
+        let argumentName = spec.base.map { $0 + " & " + protoName } ?? protoName
 
         func relative(_ slot:Int) throws -> Int {
             let delta = Int(Int32(truncatingIfNeeded:try image.load(slot,4)))
@@ -89,7 +124,7 @@ extension UIKitGuest {
         guard (11...16).contains(positive), positive-immediate == 10 else { return nil }
         let module = try relative(desc+4)
         guard module != 0, module & 1 == 0, try image.load(module,4) & 31 == 0 else { return nil }
-        let name = try image.cString(relative(module+8)) + "." + image.cString(relative(desc+8)) + "<" + protoName + ">"
+        let name = try image.cString(relative(module+8)) + "." + image.cString(relative(desc+8)) + "<" + argumentName + ">"
         if let cached = classIDs[name], ui.specializations.contains(cached) { return cached }
         guard classIDs[name] == nil, ui.specializations.count < 1024 else { throw Stop("特殊化クラスの上限または重複") }
 
@@ -107,16 +142,29 @@ extension UIKitGuest {
         try indexGuestProtocols()
         guard let proto = protocolIDs[protoName] else { throw Stop("未登録の Objective-C プロトコル " + protoName) }
         let argument:Int
-        if let known = ui.existentialTypes[proto] { argument = known }
+        if let known = spec.base == nil ? ui.existentialTypes[proto] : ui.compositions[argumentName] { argument = known }
         else {
             let backing = try make("Swift.Existential")
             try installReferenceTable(backing)
             argument = backing+8
             try cpu.write(argument,0x303,8)
             try cpu.write(argument+12,1,4)
-            try cpu.write(argument+16,proto | 1,8)
-            ui.existentialTypes[proto] = argument
-            objects[argument] = protoName
+            if let base = spec.base {
+                let symbol = "_OBJC_CLASS_$_" + base
+                guard let cls = image.imports.first(where:{ $0.value == symbol })?.key else {
+                    throw Stop("制約先のクラスがありません " + base)
+                }
+                let superclass = try importedClassMetadata(cls)
+                try cpu.write(argument+8,0x40000000,4)
+                try cpu.write(argument+16,superclass,8)
+                try cpu.write(argument+24,proto | 1,8)
+                ui.compositions[argumentName] = argument
+                ui.constrainedTypes[argument] = (superclass,proto)
+            } else {
+                try cpu.write(argument+16,proto | 1,8)
+                ui.existentialTypes[proto] = argument
+            }
+            objects[argument] = argumentName
         }
         let storage = try make("Swift.Specialization")
         let cls = storage+24, meta = storage+304

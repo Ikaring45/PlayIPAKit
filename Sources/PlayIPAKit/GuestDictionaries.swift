@@ -127,7 +127,7 @@ extension UIKitGuest {
         }
         guard (ui.optionalObject != 0 && metadata == ui.optionalObject) ||
               ui.bridgedClasses.values.contains(metadata) || classes[metadata] != nil ||
-              ui.existentialTypes.values.contains(metadata) || image.imports[metadata] == "_$syXlN" else {
+              ui.existentialTypes.values.contains(metadata) || ui.constrainedTypes[metadata] != nil || image.imports[metadata] == "_$syXlN" else {
             throw Stop("未対応の Swift 逆変換")
         }
         if value == 0 {

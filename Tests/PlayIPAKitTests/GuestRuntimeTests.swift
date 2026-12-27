@@ -1869,10 +1869,19 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try g.dispatch(bridge))
     }
 
+    func testOneClassBoundProtocolArgument() throws {
+        let g = try guest()
+        let arg = try XCTUnwrap(g.objcProtocolArgument("So20SampleViewController_So06UIViewC0CXcG"))
+        XCTAssertEqual(arg.name,"SampleViewController")
+        XCTAssertEqual(arg.base,"UIViewController")
+        XCTAssertNil(g.objcProtocolArgument("So20SampleViewController_So06UIViewZ0CXcG"))
+        XCTAssertNil(g.objcProtocolArgument("So5Probe_So1NSObjectCXcG"))
+    }
+
     func testGuestGenericObjCClassDispatch() throws {
         let base = 4096, descriptor = 64, module = 144, pattern = 224, extra = 272
         let methods = 464, selector = 496, implementation = 512
-        var data = Data(count:32+704)
+        var data = Data(count:32+864)
         func put(_ offset:Int,_ value:Int,_ size:Int = 4) {
             for i in 0..<size { data[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
         }
@@ -1888,6 +1897,13 @@ final class GuestRuntimeTests: XCTestCase {
         put(544,2,1)
         relative(545,568)
         string(549,suffix)
+        let boundSuffix = "ySo5Probe_So8NSObjectCXcG"
+        let otherSuffix = "ySo5Probe_So16UIViewControllerCXcG"
+        for (pos,argument) in [(704,boundSuffix),(768,otherSuffix)] {
+            put(pos,1,1)
+            relative(pos+1,descriptor)
+            string(pos+5,argument)
+        }
         put(568,base+descriptor,8)
         put(descriptor,0x800000d0)
         relative(descriptor+4,module)
@@ -1927,7 +1943,7 @@ final class GuestRuntimeTests: XCTestCase {
         put(implementation+4,0xd65f03c0) // ret
 
         let g = try UIKitGuest(MachImage(data))
-        g.image.segments.append((base,32,704))
+        g.image.segments.append((base,32,864))
         g.image.imports[base+528] = "_OBJC_CLASS_$_NSObject"
         g.protocolIDs["Probe"] = base+576
         g.image.imports[base+640] = "_swift_isaMask"
@@ -1985,6 +2001,20 @@ final class GuestRuntimeTests: XCTestCase {
         let existential = try g.cpu.read(metadata+80,8)
         XCTAssertEqual(try cast(existential),1)
         XCTAssertEqual(try g.cpu.read(dest,8),object)
+        let bound = try XCTUnwrap(g.objcGenericClass(reference:base+704,length:5+boundSuffix.utf8.count))
+        XCTAssertNotEqual(bound,metadata)
+        let constrained = try g.cpu.read(bound+80,8)
+        XCTAssertEqual(try g.cpu.read(constrained+8,4),0x40000000)
+        XCTAssertEqual(try g.cpu.read(constrained+24,8),(base+576)|1)
+        XCTAssertEqual(try cast(constrained),1)
+        g.cpu.x[0] = metadata
+        g.cpu.x[1] = constrained
+        try g.dispatch("_swift_dynamicCastMetatype")
+        XCTAssertEqual(g.cpu.x[0],metadata)
+        g.image.imports[base+840] = "_OBJC_CLASS_$_UIViewController"
+        let other = try XCTUnwrap(g.objcGenericClass(reference:base+768,length:5+otherSuffix.utf8.count))
+        let wrongParent = try g.cpu.read(other+80,8)
+        XCTAssertEqual(try cast(wrongParent),0)
         try g.cpu.write(dest,77,8)
         g.image.imports[base+544] = "_OBJC_CLASS_$_NSString"
         XCTAssertEqual(try cast(base+544),0)

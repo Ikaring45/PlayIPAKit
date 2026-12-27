@@ -66,6 +66,8 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - 対応する Any の辞書を NSDictionary に渡し、同じゲストが書き出した変更のない辞書を Swift 側に戻せます。任意の構造体を含む値の変換、識別できないキーや型情報は未対応です。
 - [Title の試験](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/title.yml) は Swift で空の辞書に UIFont、UIColor の順で追加します。ナビゲーションバーにタイトルの属性を設定し、取り出した2つのオブジェクトが元と同一なら「Title OK」と表示します。この試験ではゲストが設定したラベルを検査します。
 
+- UIKit の親クラスに追加されたカテゴリのメソッド、Swift のクラス制約付き Objective-C プロトコルの一部、プロトコル自身が宣言したメソッドの一覧を扱います。ビューの固有サイズが変わると親ビューにも次回のレイアウトを要求します。
+
 ## 0.15 の画像読み込みと描画
 
 - [UIGraphicsImageRenderer](https://developer.apple.com/documentation/uikit/uigraphicsimagerenderer) のサイズと倍率を受け取り、ゲストの描画ブロックを同期実行します。出力した PNG を UIImage として返します。1面あたり各辺4,000画素、合計4,194,304画素まで、描画コンテキストは同時に4つまでです。

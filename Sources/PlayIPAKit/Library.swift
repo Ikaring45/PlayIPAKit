@@ -1,0 +1,63 @@
+import Foundation
+import ZIPFoundation
+
+struct Item: Identifiable, Codable, Sendable {
+    let id: UUID
+    let name, version, bundle, executable: String
+    let date: Date
+}
+
+struct Library: Sendable {
+    let root: URL
+    init(root: URL) { self.root = root }
+    private var fm: FileManager { .default }
+    func list() throws -> [Item] {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+            .filter { UUID(uuidString: $0.lastPathComponent) != nil }
+            .map { try JSONDecoder().decode(Item.self, from: Data(contentsOf: $0.appendingPathComponent("item.json"))) }
+            .sorted { $0.date > $1.date }
+    }
+    func folder(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString) }
+    func remove(_ item: Item) throws { try fm.removeItem(at: folder(item.id)) }
+    private func read(_ archive: Archive, _ path: String, limit: Int) throws -> Data {
+        guard let entry = archive[path], entry.type == .file, entry.uncompressedSize <= UInt64(limit)
+        else { throw Stop("ファイルが見つからないか、上限を超えています。\(path)") }
+        var data = Data()
+        let crc = try archive.extract(entry) { chunk in
+            guard chunk.count <= limit - data.count else { throw Stop("展開サイズ超過") }
+            data.append(chunk)
+        }
+        guard crc == entry.checksum, UInt64(data.count) == entry.uncompressedSize else { throw Stop("IPAが破損しています") }
+        return data
+    }
+    func add(_ url: URL) throws -> Item {
+        guard url.pathExtension.lowercased() == "ipa" else { throw Stop(".ipaを選んでください") }
+        let id = UUID()
+        let temp = root.appendingPathComponent("." + id.uuidString)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let copy = temp.appendingPathComponent("app.ipa")
+        try fm.copyItem(at: url, to: copy)
+        let archive = try Archive(url: copy, accessMode: .read)
+        guard let path = archive.first(where: {
+            let parts = $0.path.split(separator: "/", omittingEmptySubsequences: false)
+            return parts.count == 3 && parts[0] == "Payload" && parts[1].hasSuffix(".app") && parts[2] == "Info.plist"
+        })?.path else { throw Stop("Payload内にアプリがありません") }
+        let data = try read(archive, path, limit: 4 << 20)
+        guard let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String:Any],
+              let executable = info["CFBundleExecutable"] as? String, !executable.isEmpty, !executable.contains("/"),
+              let bundle = info["CFBundleIdentifier"] as? String else { throw Stop("Info.plistが不正です") }
+        let file = String(path.dropLast(10)) + executable
+        guard archive[file]?.type == .file else { throw Stop("実行ファイルがありません") }
+        let item = Item(id: id, name: info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? executable,
+                        version: info["CFBundleShortVersionString"] as? String ?? "–", bundle: bundle, executable: file, date: Date())
+        try JSONEncoder().encode(item).write(to: temp.appendingPathComponent("item.json"))
+        try fm.moveItem(at: temp, to: folder(id))
+        return item
+    }
+    func run(_ item: Item, input: UInt32) throws -> Frame {
+        let archive = try Archive(url: folder(item.id).appendingPathComponent("app.ipa"), accessMode: .read)
+        return try Interpreter.run(read(archive, item.executable, limit: 128 << 20), input: input)
+    }
+}

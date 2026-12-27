@@ -1,4 +1,8 @@
 import XCTest
+#if os(macOS)
+import SwiftUI
+import AppKit
+#endif
 @testable import PlayIPAKit
 
 final class UIKitTests: XCTestCase {
@@ -37,5 +41,17 @@ final class UIKitTests: XCTestCase {
         XCTAssertEqual(after.screen?.labels.first?.background,"systemGreenColor")
         XCTAssertGreaterThan(after.steps,tap.steps)
         print("Tap",tap.steps,after.steps)
+        #if os(macOS)
+        let screens = try [run("Hello16"),tap,after].map { try XCTUnwrap($0.screen) }
+        try await MainActor.run {
+            for (index,screen) in screens.enumerated() {
+                let display = GuestDisplay(screen:screen,tap:{ _ in }).frame(width:390,height:844)
+                let image = try XCTUnwrap(ImageRenderer(content:display).cgImage)
+                let png = try XCTUnwrap(NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]))
+                try png.write(to:URL(fileURLWithPath:path).appendingPathComponent("screen-\(index).png"))
+            }
+        }
+        #endif
     }
 }
+

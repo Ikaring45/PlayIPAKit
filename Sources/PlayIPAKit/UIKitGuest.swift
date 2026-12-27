@@ -81,7 +81,7 @@ final class UIKitGuest {
         switch symbol {
         case "_objc_autoreleasePoolPush": cpu.x[0] = 1
         case "_objc_autoreleasePoolPop", "_objc_release", "_objc_retain", "_objc_retainAutoreleasedReturnValue",
-             "_objc_unsafeClaimAutoreleasedReturnValue", "_objc_autoreleaseReturnValue",
+             "_objc_claimAutoreleasedReturnValue", "_objc_unsafeClaimAutoreleasedReturnValue", "_objc_autoreleaseReturnValue",
              "_objc_retainAutoreleaseReturnValue", "_objc_opt_class": break
         case "_objc_alloc", "_objc_alloc_init", "_objc_opt_new": cpu.x[0] = try make(kind)
         case "_NSStringFromClass": cpu.x[0] = try make(kind)
@@ -92,7 +92,12 @@ final class UIKitGuest {
             appMain = true
             cpu.x[30] = 0
         default:
-            if symbol.hasPrefix("_objc_retain_x") || symbol.hasPrefix("_objc_release_x") { return }
+            if symbol.hasPrefix("_objc_retain_x"),
+               let r = Int(symbol.dropFirst("_objc_retain_x".count)), (0..<31).contains(r) {
+                cpu.x[0] = cpu.x[r]
+                return
+            }
+            if symbol.hasPrefix("_objc_release_x") { return }
             guard symbol == "_objc_msgSend" || symbol.hasPrefix("_objc_msgSend$") else { throw Stop("未対応の外部関数 \(symbol)") }
             let selector = try symbol == "_objc_msgSend" ? image.cString(cpu.x[1]) : String(symbol.dropFirst(14))
             if id == 0 { return }
@@ -202,3 +207,5 @@ actor GuestSession {
         return result
     }
 }
+
+

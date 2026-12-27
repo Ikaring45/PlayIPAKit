@@ -34,3 +34,7 @@ jobs:
 
 
       - run: IPA_TEST_DIRECTORY="$PWD" swift test --filter UIKitTests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rendered
+          path: 'screen-*.png'

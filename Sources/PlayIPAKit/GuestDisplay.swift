@@ -1,4 +1,4 @@
-#if os(iOS)
+#if canImport(SwiftUI)
 import SwiftUI
 
 struct GuestDisplay: View {
@@ -18,7 +18,12 @@ struct GuestDisplay: View {
         case "blackColor": return .black
         case "grayColor", "systemGrayColor": return .gray
         case "clearColor": return .clear
-        case "systemBackgroundColor": return Color(uiColor: .systemBackground)
+        case "systemBackgroundColor":
+            #if os(iOS)
+            return Color(uiColor: .systemBackground)
+            #else
+            return Color(nsColor: .windowBackgroundColor)
+            #endif
         default: return .primary
         }
     }
@@ -53,3 +58,4 @@ struct GuestDisplay: View {
     }
 }
 #endif
+

@@ -8,6 +8,11 @@ struct GuestLabel {
     var button: Int?
     // Keep the full content geometry separate from the intersection so that
     // clipping a label never recenters its text or changes layout equations.
+    var accessibilityHidden = false
+    var accessibilityLabel:String?
+    var opacity = 1.0
+    var lines = 1, lineBreakMode = 4
+    var adjustsFontSize = false, minimumScale = 0.0
     var clipRect: [Double]?
     static func intersection(_ a:[Double],_ b:[Double]) -> [Double] {
         let x = max(a[0],b[0]), y = max(a[1],b[1])

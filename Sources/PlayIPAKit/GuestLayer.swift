@@ -41,10 +41,15 @@ extension UIKitGuest {
         case "setOpacity:", "setShadowOpacity:":
             let value = Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0]))
             guard value.isFinite else { throw Stop("不正なレイヤー不透明度") }
-            attributes[id,default:[:]][selector] = Int(min(1,max(0,value)).bitPattern)
+            let amount = min(1,max(0,value))
+            if selector == "setOpacity:" {
+                let target = attributes[id]?["owner"] ?? id
+                attributes[target,default:[:]]["alpha"] = Int(Double(amount).bitPattern)
+            } else { attributes[id,default:[:]][selector] = Int(amount.bitPattern) }
         case "opacity","shadowOpacity":
-            cpu.fp[0] = selector == "opacity" ? (attributes[id]?["setOpacity:"] ?? Int(Float(1).bitPattern)) :
-                                                (attributes[id]?["setShadowOpacity:"] ?? 0)
+            let target = attributes[id]?["owner"] ?? id
+            let alpha = Double(bitPattern:UInt64(truncatingIfNeeded:attributes[target]?["alpha"] ?? Int(1.0.bitPattern)))
+            cpu.fp[0] = selector == "opacity" ? Int(Float(alpha).bitPattern) : (attributes[id]?["setShadowOpacity:"] ?? 0)
             cpu.fpHigh[0] = 0
         case "setLineWidth:", "setCornerRadius:", "setBorderWidth:", "setShadowRadius:", "setZPosition:", "setContentsScale:":
             let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))

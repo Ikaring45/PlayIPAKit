@@ -1120,6 +1120,30 @@ extension UIKitGuest {
                 attributes[object,default:[:]]["titleLabel"] = label
             }
             cpu.x[0] = attributes[object]?["titleLabel"] ?? 0
+        case ("UILabel","setLineBreakMode:"), ("UILabel","setNumberOfLines:"),
+             ("UILabel","setAdjustsFontSizeToFitWidth:"), ("UILabel","setMinimumScaleFactor:"),
+             ("UILabel","lineBreakMode"), ("UILabel","numberOfLines"),
+             ("UILabel","adjustsFontSizeToFitWidth"), ("UILabel","minimumScaleFactor"):
+            let view = attributes[object]?["buttonOwner"] ?? object
+            var label = labels[view] ?? GuestLabel()
+            switch selector {
+            case "setNumberOfLines:":
+                guard (0...8192).contains(arg) else { throw Stop("行数の上限") }
+                label.lines = arg
+            case "setLineBreakMode:":
+                guard (0...5).contains(arg) else { throw Stop("改行モードが不正です") }
+                label.lineBreakMode = arg
+            case "setAdjustsFontSizeToFitWidth:": label.adjustsFontSize = arg & 1 != 0
+            case "setMinimumScaleFactor:":
+                let scale = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+                guard scale.isFinite else { throw Stop("フォントの倍率が不正です") }
+                label.minimumScale = min(1,max(0,scale))
+            case "numberOfLines": cpu.x[0] = label.lines
+            case "lineBreakMode": cpu.x[0] = label.lineBreakMode
+            case "adjustsFontSizeToFitWidth": cpu.x[0] = label.adjustsFontSize ? 1 : 0
+            default: cpu.fp[0] = Int(label.minimumScale.bitPattern); cpu.fpHigh[0] = 0
+            }
+            if selector.hasPrefix("set") { labels[view] = label }
         case ("UILabel","setFont:"):
             guard arg == 0 || type(arg) == "UIFont" else { throw Stop("未対応のフォント") }
             attributes[object,default:[:]]["font"] = arg

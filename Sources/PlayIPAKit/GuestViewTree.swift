@@ -29,6 +29,9 @@ extension UIKitGuest {
         if let mask = attributes[layer]?.removeValue(forKey:"clip"), attributes[view]?["clip"] == nil {
             attributes[view,default:[:]]["clip"] = mask
         }
+        if let alpha = attributes[layer]?.removeValue(forKey:"alpha"), attributes[view]?["alpha"] == nil {
+            attributes[view,default:[:]]["alpha"] = alpha
+        }
         attributes[layer,default:[:]]["owner"] = view
         attributes[layer,default:[:]]["delegate"] = view
         attributes[view,default:[:]]["layer"] = layer
@@ -119,14 +122,16 @@ extension UIKitGuest {
     func displayedLabels(in root:Int) throws -> [GuestLabel] {
         var result = [GuestLabel]()
         var seen = Set<Int>()
-        func visit(_ id:Int,_ x:Double,_ y:Double,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?) throws {
+        func visit(_ id:Int,_ x:Double,_ y:Double,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?,_ opacity:Double,_ axHidden:Bool) throws {
             guard depth <= 64, seen.count < 4096, seen.insert(id).inserted else {
                 throw Stop("ビュー階層の上限または循環参照")
             }
             let isHidden = hidden || (attributes[id]?["setHidden:"] ?? 0) != 0
             if isHidden && layout == nil { return }
             let enabled = attributes[id]?["interaction"] ?? (["UILabel","UIImageView"].contains(type(id)) ? 0 : 1)
-            let canInteract = interactive && enabled != 0
+            let alpha = Double(bitPattern:UInt64(truncatingIfNeeded:attributes[id]?["alpha"] ?? Int(1.0.bitPattern)))
+            let accessibilityHidden = axHidden || attributes[id]?["setAccessibilityElementsHidden:"] == 1
+            let canInteract = interactive && enabled != 0 && alpha >= 0.01
             let frame = viewFrames[id] ?? labels[id]?.rect
             let left = x + (depth == 0 ? 0 : frame?[0] ?? 0)
             let top = y + (depth == 0 ? 0 : frame?[1] ?? 0)
@@ -137,6 +142,11 @@ extension UIKitGuest {
             }
             if depth > 0, var label = labels[id] {
                 label.clipRect = inherited
+                label.opacity = opacity * alpha
+                label.accessibilityHidden = isHidden || accessibilityHidden || attributes[id]?["setIsAccessibilityElement:"] == 0
+                if let name = attributes[id]?["setAccessibilityLabel:"], name != 0 {
+                    label.accessibilityLabel = try text(name)
+                }
                 label.rect[0] = left
                 label.rect[1] = top
                 if isHidden {
@@ -157,10 +167,10 @@ extension UIKitGuest {
                 result.append(label)
             }
             for child in children[id] ?? [] {
-                try visit(child,left,top,depth+1,isHidden,canInteract,inherited)
+                try visit(child,left,top,depth+1,isHidden,canInteract,inherited,opacity * alpha,accessibilityHidden)
             }
         }
-        try visit(root,0,0,0,false,true,nil)
+        try visit(root,0,0,0,false,true,nil,1,false)
         return result
     }
 }

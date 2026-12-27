@@ -38,7 +38,10 @@ struct GuestDisplay: View {
             let content = Text(verbatim:label.text)
                 .font(.system(size:label.fontSize,weight:label.bold ? .bold : .regular))
                 .foregroundStyle(color(label.color))
-                .lineLimit(1)
+                .lineLimit(label.lines == 0 ? nil : label.lines)
+                .multilineTextAlignment(label.alignment == 1 ? .center : label.alignment == 2 ? .trailing : .leading)
+                .truncationMode(label.lineBreakMode == 3 ? .head : label.lineBreakMode == 5 ? .middle : .tail)
+                .minimumScaleFactor(label.adjustsFontSize ? max(0.01,label.minimumScale) : 1)
                 .padding(EdgeInsets(top:label.contentInsets[0],leading:label.contentInsets[1],
                                     bottom:label.contentInsets[2],trailing:label.contentInsets[3]))
                 .frame(width:r[2],height:r[3],
@@ -47,12 +50,16 @@ struct GuestDisplay: View {
                 .offset(x:r[0]-area[0],y:r[1]-area[1])
                 .frame(width:area[2],height:area[3],alignment:.topLeading)
                 .clipped()
+                .opacity(label.opacity)
                 .contentShape(Rectangle())
             Group {
                 if let id = label.button {
                     Button { tap(id) } label: { content }.buttonStyle(.plain)
                 } else { content }
-            }.offset(x:area[0],y:area[1])
+            }
+            .accessibilityLabel(Text(verbatim:label.accessibilityLabel ?? label.text))
+            .accessibilityHidden(label.accessibilityHidden)
+            .offset(x:area[0],y:area[1])
         }
     }
     var body: some View {

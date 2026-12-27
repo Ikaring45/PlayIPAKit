@@ -123,6 +123,44 @@ final class GuestViewTreeTests: XCTestCase {
         XCTAssertEqual(g.children[root],[child,other])
     }
 
+    func testOpacityAndTouchPreferences() throws {
+        let (g,_,root,outer,inner,button) = try nestedButton()
+        try send(g,button,"titleLabel")
+        let title = g.cpu.x[0]
+        try send(g,title,"setLineBreakMode:",5)
+        try send(g,title,"setNumberOfLines:",2)
+        try send(g,title,"setAdjustsFontSizeToFitWidth:",1)
+        g.cpu.fp[0] = Int(0.75.bitPattern)
+        try send(g,title,"setMinimumScaleFactor:")
+        let item = try g.displayedLabels(in:root).first
+        XCTAssertEqual(item?.lines,2)
+        XCTAssertEqual(item?.lineBreakMode,5)
+        XCTAssertEqual(item?.minimumScale,0.75)
+        XCTAssertEqual(item?.adjustsFontSize,true)
+        try send(g,button,"setExclusiveTouch:",1)
+        try send(g,button,"isExclusiveTouch")
+        XCTAssertEqual(g.cpu.x[0],1)
+        try send(g,inner,"isExclusiveTouch")
+        XCTAssertEqual(g.cpu.x[0],0)
+        g.cpu.fp[0] = Int(0.5.bitPattern)
+        try send(g,outer,"setAlpha:")
+        try send(g,outer,"layer")
+        try send(g,g.cpu.x[0],"opacity")
+        XCTAssertEqual(g.cpu.fp[0],Int(Float(0.5).bitPattern))
+        try send(g,inner,"layer")
+        let layer = g.cpu.x[0]
+        g.cpu.fp[0] = Int(Float(0.25).bitPattern)
+        try send(g,layer,"setOpacity:")
+        try send(g,inner,"alpha")
+        XCTAssertEqual(g.cpu.fp[0],Int(0.25.bitPattern))
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.opacity,0.125)
+        g.cpu.fp[0] = Int(0.001.bitPattern)
+        try send(g,inner,"setAlpha:")
+        XCTAssertThrowsError(try g.tap(button))
+        g.cpu.fp[0] = Int(Double.nan.bitPattern)
+        XCTAssertThrowsError(try send(g,inner,"setAlpha:"))
+    }
+
     func testStandaloneShapeLayerHierarchy() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         g.image.imports[4096] = "_OBJC_CLASS_$_CAShapeLayer"

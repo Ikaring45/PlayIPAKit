@@ -3,10 +3,12 @@ import Foundation
 extension UIKitGuest {
     static let layoutSelectors:Set<String> = [
         "setNeedsLayout","needsLayout","layoutIfNeeded","layoutSubviews","layoutSublayers",
-        "setExclusiveTouch:","isExclusiveTouch","setMultipleTouchEnabled:","isMultipleTouchEnabled",
+        "alpha","setAlpha:","setExclusiveTouch:","isExclusiveTouch","setMultipleTouchEnabled:","isMultipleTouchEnabled",
         "setOpaque:","isOpaque","setTranslatesAutoresizingMaskIntoConstraints:","translatesAutoresizingMaskIntoConstraints",
         "setContentMode:","contentMode","setTag:","tag","setTintAdjustmentMode:","tintAdjustmentMode",
         "setAccessibilityIdentifier:","accessibilityIdentifier","setAccessibilityLabel:","accessibilityLabel",
+        "setAccessibilityElementsHidden:","accessibilityElementsHidden",
+        "setAccessibilityHint:","accessibilityHint","setAccessibilityValue:","accessibilityValue",
         "setIsAccessibilityElement:","isAccessibilityElement","setAccessibilityTraits:","accessibilityTraits",
         "setNeedsUpdateConstraints","needsUpdateConstraints","updateConstraintsIfNeeded","updateConstraints",
         "subviews","bringSubviewToFront:","sendSubviewToBack:","insertSubview:atIndex:",
@@ -18,10 +20,17 @@ extension UIKitGuest {
         guard layer || ["UIView","UIButton","UIControl","UILabel","UIScrollView","UIImageView","UIWindow",
                         "UICollectionView","UITableView","UICollectionViewCell","UITableViewCell"].contains(kind) else { return false }
         switch selector {
+        case "setAlpha:" where !layer:
+            let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            guard value.isFinite else { throw Stop("不正なビューの透明度") }
+            attributes[id,default:[:]]["alpha"] = Int(min(1,max(0,value)).bitPattern)
+        case "alpha" where !layer:
+            cpu.fp[0] = attributes[id]?["alpha"] ?? Int(1.0.bitPattern)
+            cpu.fpHigh[0] = 0
         // The host already dispatches taps serially. Retain each view's
         // own preferences without manufacturing simultaneous touches.
         case "setExclusiveTouch:", "setMultipleTouchEnabled:", "setOpaque:",
-             "setTranslatesAutoresizingMaskIntoConstraints:", "setIsAccessibilityElement:":
+             "setTranslatesAutoresizingMaskIntoConstraints:", "setIsAccessibilityElement:", "setAccessibilityElementsHidden:":
             attributes[id,default:[:]][selector] = arg & 1
         case "isExclusiveTouch": cpu.x[0] = attributes[id]?["setExclusiveTouch:"] ?? 0
         case "isMultipleTouchEnabled": cpu.x[0] = attributes[id]?["setMultipleTouchEnabled:"] ?? 0
@@ -31,9 +40,10 @@ extension UIKitGuest {
         case "isAccessibilityElement":
             cpu.x[0] = attributes[id]?["setIsAccessibilityElement:"] ?? (["UIButton","UILabel"].contains(kind) ? 1 : 0)
         case "setContentMode:", "setTag:", "setTintAdjustmentMode:", "setAccessibilityIdentifier:",
-             "setAccessibilityLabel:", "setAccessibilityTraits:":
+             "setAccessibilityLabel:", "setAccessibilityTraits:", "setAccessibilityHint:", "setAccessibilityValue:":
             attributes[id,default:[:]][selector] = arg
-        case "contentMode","tag","tintAdjustmentMode","accessibilityIdentifier","accessibilityLabel","accessibilityTraits":
+        case "contentMode","tag","tintAdjustmentMode","accessibilityIdentifier","accessibilityLabel","accessibilityTraits",
+             "accessibilityElementsHidden","accessibilityHint","accessibilityValue":
             let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
             cpu.x[0] = attributes[id]?[key] ?? 0
         case "setNeedsLayout": attributes[id,default:[:]]["layoutDirty"] = 1

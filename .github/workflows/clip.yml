@@ -1,0 +1,38 @@
+name: Clip
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  clip:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and ad hoc sign the original UIKit sample
+        run: |
+          set -euo pipefail
+          app=Payload/Clip.app
+          mkdir -p "$app"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O1 -fobjc-arc \
+            Examples/Clip.m -framework UIKit -framework Foundation -framework QuartzCore -o "$app/Clip"
+          sed 's/Prism/Clip/g;s/example.prism/example.clip/g' Examples/Info.plist > "$app/Info.plist"
+          plutil -insert MinimumOSVersion -string 16.0 "$app/Info.plist"
+          plutil -insert CFBundleVersion -string 1 "$app/Info.plist"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          zip -qr Clip.ipa "$app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Clip
+          path: Clip.ipa
+          if-no-files-found: error
+      - name: Launch the saved IPA, tap twice and check rendered pixels
+        run: CLIP_IPA="$PWD/Clip.ipa" swift test --filter ClipGuestTests
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Clip-screens
+          path: |
+            Clip-masked.png
+            Clip-full.png
+          if-no-files-found: error

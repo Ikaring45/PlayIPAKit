@@ -865,6 +865,9 @@ extension UIKitGuest {
         case ("NSProcessInfo","processInfo"):
             if processInfo == 0 { processInfo = try make(kind) }
             cpu.x[0] = processInfo
+        // Keep reported memory consistent with the guest's page count.
+        case ("NSProcessInfo","physicalMemory"): cpu.x[0] = cpu.heapLimit
+        case ("NSProcessInfo","processorCount"), ("NSProcessInfo","activeProcessorCount"): cpu.x[0] = 1
         case ("NSProcessInfo","environment"): cpu.x[0] = try make("NSDictionary")
         case ("NSProcessInfo","arguments"):
             let list = try make("NSArray")

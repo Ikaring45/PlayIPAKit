@@ -352,6 +352,9 @@ final class GuestRuntimeTests: XCTestCase {
         cpu.x[0] = 99
         try g.dispatch("_dispatch_get_specific")
         XCTAssertEqual(cpu.x[0],42)
+        let process = try g.make("NSProcessInfo")
+        XCTAssertTrue(try g.foundation("physicalMemory",process,"NSProcessInfo",0))
+        XCTAssertEqual(cpu.x[0],cpu.heapLimit)
         let manager = try g.make("NSFileManager")
         XCTAssertTrue(try g.foundation("containerURLForSecurityApplicationGroupIdentifier:",manager,"NSFileManager",label))
         XCTAssertEqual(cpu.x[0],0)

@@ -1,6 +1,8 @@
 import Foundation
 
 struct GuestLabel {
+    var button: Int?
+    var background = "clearColor"
     var text = "", color = "blackColor", alignment = 0
     var rect = [0.0,0.0,390.0,844.0]
 }
@@ -19,6 +21,7 @@ final class UIKitGuest {
     var children = [Int:[Int]]()
     var labels = [Int:GuestLabel]()
     var delegate = 0, visible = 0, appMain = false
+    var actions = [Int:(target:Int, selector:String)]()
     var next = 0x600000000
 
     init(_ image: MachImage) {
@@ -100,7 +103,7 @@ final class UIKitGuest {
             case "bounds", "frame":
                 for (i,v) in [0.0,0.0,390.0,844.0].enumerated() { cpu.fp[i] = Int(bitPattern:UInt(v.bitPattern)) }
             case "initWithFrame:", "setFrame:":
-                if kind == "UILabel" {
+                if kind == "UILabel" || kind == "UIButton" {
                     let rect = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(bitPattern:Int64($0))) }
                     guard rect.allSatisfy({ $0.isFinite && abs($0) < 100000 }) else { throw Stop("不正なフレーム") }
                     labels[id,default:GuestLabel()].rect = rect
@@ -108,6 +111,17 @@ final class UIKitGuest {
             case "view":
                 if attributes[id]?["view"] == nil { attributes[id,default:[:]]["view"] = try make("UIView") }
                 cpu.x[0] = attributes[id]?["view"] ?? 0
+            case "buttonWithType:": cpu.x[0] = try make("UIButton")
+            case "setTitle:forState:":
+                if cpu.x[3] == 0 {
+                    labels[id,default:GuestLabel()].text = try text(arg)
+                    labels[id]?.button = id
+                    labels[id]?.alignment = 1
+                    labels[id]?.color = "whiteColor"
+                }
+            case "setTitleColor:forState:": labels[id,default:GuestLabel()].color = type(arg)
+            case "addTarget:action:forControlEvents:":
+                if cpu.x[4] & 64 != 0 { actions[id] = (arg,try image.cString(cpu.x[3])) }
             case "setText:": labels[id,default:GuestLabel()].text = try text(arg)
             case "setTextColor:": labels[id,default:GuestLabel()].color = type(arg)
             case "setTextAlignment:": labels[id,default:GuestLabel()].alignment = arg
@@ -146,15 +160,45 @@ final class UIKitGuest {
         cpu.x[3] = 0
         let launch = try method(delegate,"application:didFinishLaunchingWithOptions:")
         try cpu.execute(launch,call:dispatch)
+        var frame = try snapshot()
+        if !actions.isEmpty { frame.session = GuestSession(self) }
+        return frame
+    }
+    func tap(_ button: Int) throws -> Frame {
+        guard let action = actions[button],
+              let cls = classes.first(where: { $0.value == type(action.target) })?.key
+        else { throw Stop("未対応のボタン操作です") }
+        cpu.x[31] = cpu.low + cpu.stack.count - 256
+        cpu.x[0] = action.target
+        cpu.x[2] = button
+        cpu.x[3] = 0
+        let entry = try method(cls,action.selector)
+        try cpu.execute(entry,call:dispatch)
+        return try snapshot()
+    }
+    private func snapshot() throws -> Frame {
         guard visible != 0, let controller = attributes[visible]?["setRootViewController:"],
               let view = attributes[controller]?["view"] else { throw Stop("表示可能なルートビューがありません") }
         var screen = GuestScreen()
         if let color = attributes[view]?["setBackgroundColor:"] { screen.background = type(color) }
         for child in children[view] ?? [] {
-            if let label = labels[child] { screen.labels.append(label) }
+            if var label = labels[child] {
+                if let color = attributes[child]?["setBackgroundColor:"] { label.background = type(color) }
+                screen.labels.append(label)
+            }
         }
         var frame = Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data())
         frame.screen = screen
         return frame
+    }
+}
+
+actor GuestSession {
+    private let runtime: UIKitGuest
+    init(_ runtime: UIKitGuest) { self.runtime = runtime }
+    func tap(_ button: Int) throws -> Frame {
+        var result = try runtime.tap(button)
+        result.session = self
+        return result
     }
 }

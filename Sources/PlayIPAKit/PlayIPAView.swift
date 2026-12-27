@@ -40,7 +40,7 @@ public struct PlayIPAView: View {
                                     let frame = try await Task.detached(priority: .userInitiated) {
                                         try store.run(item, input: seed)
                                     }.value
-                                    output = Output(name: item.name, frame: frame)
+                                    output = Output(id:UUID(),name: item.name, frame: frame)
                                 }
                             } label: { Label("実行", systemImage: "play.fill") }
                             .buttonStyle(.borderedProminent)
@@ -70,11 +70,23 @@ public struct PlayIPAView: View {
                 }.value
             }
         }
-        .sheet(item: $output) { result in
+        .sheet(item: $output) { initial in
+            let result = output ?? initial
             NavigationStack {
                 VStack(spacing: 20) {
                     if let screen = result.frame.screen {
-                        GuestDisplay(screen: screen)
+                        GuestDisplay(screen: screen) { button in
+                            guard let session = result.frame.session else { return }
+                            perform {
+                                do {
+                                    let frame = try await session.tap(button)
+                                    if output?.id == result.id { output = Output(id:result.id,name:result.name,frame:frame) }
+                                } catch {
+                                    output = nil
+                                    throw error
+                                }
+                            }
+                        }.disabled(busy)
                     } else if let image = result.image {
                         Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 480)
                     }
@@ -100,7 +112,7 @@ public struct PlayIPAView: View {
 }
 
 private struct Output: Identifiable {
-    let id = UUID()
+    let id: UUID
     let name: String
     let frame: Frame
     var image: UIImage? {
@@ -114,4 +126,5 @@ private struct Output: Identifiable {
     }
 }
 #endif
+
 

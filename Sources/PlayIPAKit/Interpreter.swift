@@ -10,6 +10,7 @@ struct Frame {
     let steps: Int
     let pixels: Data
     var screen: GuestScreen?
+    var session: GuestSession?
 }
 
 enum Interpreter {

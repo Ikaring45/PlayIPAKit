@@ -3,6 +3,7 @@ import SwiftUI
 
 struct GuestDisplay: View {
     let screen: GuestScreen
+    let tap: (Int) -> Void
     private func color(_ name: String) -> Color {
         switch name {
         case "systemBlueColor", "blueColor": return .blue
@@ -29,13 +30,19 @@ struct GuestDisplay: View {
                 ForEach(screen.labels.indices, id: \.self) { i in
                     let label = screen.labels[i]
                     let r = label.rect
-                    Text(verbatim: label.text)
+                    let content = Text(verbatim: label.text)
                         .font(.system(size: 17))
                         .foregroundStyle(color(label.color))
                         .lineLimit(1)
                         .frame(width: max(0,r[2]), height: max(0,r[3]),
                                alignment: label.alignment == 1 ? .center : label.alignment == 2 ? .trailing : .leading)
-                        .offset(x:r[0], y:r[1])
+                        .background(color(label.background))
+                        .contentShape(Rectangle())
+                    Group {
+                        if let id = label.button {
+                            Button { tap(id) } label: { content }.buttonStyle(.plain)
+                        } else { content }
+                    }.offset(x:r[0], y:r[1])
                 }
             }
             .frame(width:390,height:844)

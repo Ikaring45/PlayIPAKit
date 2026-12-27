@@ -1,5 +1,9 @@
 name: UIKit
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['Examples/**','Sources/**','Tests/**']
 jobs:
   build:
     runs-on: macos-15
@@ -28,3 +32,5 @@ jobs:
           path: '*.ipa'
 
 
+
+      - run: IPA_TEST_DIRECTORY="$PWD" swift test --filter UIKitTests

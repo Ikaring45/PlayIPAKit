@@ -29,6 +29,7 @@ final class UIKitGuest {
     var stringValues = [Int:String]()
     var processInfo = 0, notificationCenter = 0, application = 0
     var collection = Collections()
+    let sql = GuestSQLite()
     struct Observer {
         let activities:Int, repeats:Bool, order:Int, callback:Int, context:Int
     }
@@ -667,6 +668,10 @@ final class UIKitGuest {
         return String(decoding:name,as:UTF8.self)
     }
     func dispatch(_ symbol: String) throws {
+        if symbol.hasPrefix("_sqlite3_") {
+            try sql.call(String(symbol.dropFirst(9)),cpu)
+            return
+        }
         let id = cpu.x[0], arg = cpu.x[2]
         let kind = type(id)
         if symbol.hasPrefix("_objc_msgSend") || symbol.hasPrefix("_objc_alloc") ||

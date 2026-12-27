@@ -7,7 +7,11 @@ let package = Package(
     dependencies: [.package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.21")],
     targets: [
         .target(name: "GuestSIMD"),
-        .target(name: "PlayIPAKit", dependencies: ["ZIPFoundation", "GuestSIMD"],
+        .target(name: "GuestSQLiteC", linkerSettings: [
+            .linkedLibrary("sqlite3", .when(platforms: [.iOS, .macOS])),
+            .linkedLibrary("winsqlite3", .when(platforms: [.windows]))
+        ]),
+        .target(name: "PlayIPAKit", dependencies: ["ZIPFoundation", "GuestSIMD", "GuestSQLiteC"],
                 linkerSettings: [.linkedLibrary("bcrypt", .when(platforms: [.windows]))]),
         .testTarget(name: "PlayIPAKitTests", dependencies: ["PlayIPAKit"], resources: [.copy("Prism.ipa")])
     ]

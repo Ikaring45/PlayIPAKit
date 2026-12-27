@@ -342,7 +342,7 @@ extension UIKitGuest {
             let path = try text(arg)
             let found = collection.directories.contains(path)
             if selector.hasSuffix("isDirectory:"), second != 0 { try cpu.write(second,found ? 1 : 0,1) }
-            cpu.x[0] = found || collection.files[path] != nil ? 1 : 0
+            cpu.x[0] = found || collection.files[path] != nil || sql.contains(path) ? 1 : 0
         case ("UIApplication","canOpenURL:"):
             // No URL handlers are registered in the guest environment.
             cpu.x[0] = 0

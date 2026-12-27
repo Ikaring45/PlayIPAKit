@@ -28,3 +28,10 @@ jobs:
           name: Paint
           path: Paint.ipa
           if-no-files-found: error
+      - name: Verify the guest block and every pixel of its output
+        run: PAINT_IPA="$PWD/Paint.ipa" swift test --filter GuestPaintTests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Paint-output
+          path: Paint-output.png
+          if-no-files-found: error

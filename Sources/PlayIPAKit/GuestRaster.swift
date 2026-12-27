@@ -1,0 +1,194 @@
+import Foundation
+#if canImport(zlib)
+import zlib
+#else
+import CZlib
+#endif
+
+// Straight (unassociated) RGBA, in rows from the top left.
+struct GuestRaster {
+    let width:Int, height:Int
+    var pixels:[UInt8]
+
+    private static func validSize(_ width:Int,_ height:Int) -> Bool {
+        (1...4096).contains(width) && (1...4096).contains(height) && width*height <= 4_194_304
+    }
+
+    init?(width:Int,height:Int) {
+        guard Self.validSize(width,height) else { return nil }
+        self.width = width
+        self.height = height
+        pixels = [UInt8](repeating:0,count:width*height*4)
+    }
+
+    mutating func draw(_ source:GuestRaster,rect:[Double],alpha:Double) {
+        guard rect.count == 4, rect.allSatisfy({ $0.isFinite }), rect[2] > 0, rect[3] > 0,
+              alpha.isFinite, alpha > 0, pixels.count == width*height*4,
+              source.pixels.count == source.width*source.height*4 else { return }
+        // Sample at destination pixel centers. Clip before conversion to Int,
+        // but keep the original rectangle for the source coordinate transform.
+        func edge(_ value:Double,_ limit:Int) -> Int {
+            Int(min(Double(limit),max(0,ceil(value-0.5))))
+        }
+        let left = edge(rect[0],width), right = edge(rect[0]+rect[2],width)
+        let top = edge(rect[1],height), bottom = edge(rect[1]+rect[3],height)
+        guard left < right, top < bottom else { return }
+        let opacity = min(1,alpha)
+        func sample(_ p:Int,_ axis:Int,_ length:Int) -> Int {
+            let t = (Double(p)+0.5-rect[axis])/rect[axis+2]
+            return Int(min(Double(length-1),max(0,t*Double(length))))
+        }
+        let columns = (left..<right).map { sample($0,0,source.width)*4 }
+        for y in top..<bottom {
+            let row = sample(y,1,source.height)*source.width*4
+            for x in left..<right {
+                let s = row+columns[x-left], d = (y*width+x)*4
+                let a = opacity*Double(source.pixels[s+3])
+                if a == 0 { continue }
+                let combined = a + Double(pixels[d+3])*(1-a/255)
+                let mix = a/combined
+                for c in 0..<3 {
+                    let old = Double(pixels[d+c])
+                    pixels[d+c] = UInt8((old + (Double(source.pixels[s+c])-old)*mix).rounded())
+                }
+                pixels[d+3] = UInt8(combined.rounded())
+            }
+        }
+    }
+
+    private static let signature:[UInt8] = [137,80,78,71,13,10,26,10]
+
+    private static func crc(_ bytes:[UInt8],_ range:Range<Int>) -> UInt32 {
+        bytes.withUnsafeBufferPointer {
+            UInt32(truncatingIfNeeded:crc32(0,$0.baseAddress! + range.lowerBound,UInt32(range.count)))
+        }
+    }
+
+    func png() -> Data? {
+        guard pixels.count == width*height*4 else { return nil }
+        let stride = width*4
+        var rows = [UInt8]()
+        rows.reserveCapacity((stride+1)*height)
+        for offset in Swift.stride(from:0,to:pixels.count,by:stride) {
+            rows.append(0) // PNG filter None
+            rows.append(contentsOf:pixels[offset..<offset+stride])
+        }
+        let length = uLong(rows.count)
+        var size = compressBound(length)
+        var compressed = [UInt8](repeating:0,count:Int(size))
+        guard compress2(&compressed,&size,rows,length,Z_BEST_SPEED) == Z_OK else { return nil }
+        compressed.removeLast(compressed.count-Int(size))
+        func be(_ value:UInt32) -> [UInt8] {
+            [24,16,8,0].map { UInt8(truncatingIfNeeded:value >> $0) }
+        }
+        var result = Self.signature
+        func chunk(_ name:String,_ body:[UInt8]) {
+            result += be(UInt32(body.count))
+            let start = result.count
+            result += name.utf8
+            result += body
+            let checksum = Self.crc(result,start..<result.count)
+            result += be(checksum)
+        }
+        chunk("IHDR",be(UInt32(width)) + be(UInt32(height)) + [8,6,0,0,0])
+        chunk("IDAT",compressed)
+        chunk("IEND",[])
+        return Data(result)
+    }
+
+    // Only single-frame, non-interlaced, 8-bit truecolor PNG. In particular,
+    // CgBI images use a different pixel order and compression convention.
+    init?(png:Data) {
+        guard png.count <= 20*1024*1024, png.starts(with:Self.signature) else { return nil }
+        let bytes = [UInt8](png)
+        func read(_ p:Int) -> Int {
+            (Int(bytes[p]) << 24) | (Int(bytes[p+1]) << 16) | (Int(bytes[p+2]) << 8) | Int(bytes[p+3])
+        }
+        var offset = 8, chunks = 0, w = 0, h = 0, channels = 0
+        var palette = false, started = false, ended = false, complete = false
+        var transparent:[UInt8]?
+        var compressed = [UInt8]()
+        while offset <= bytes.count-12 {
+            chunks += 1
+            let size = read(offset), p = offset+8, end = p+size
+            guard chunks <= 8192, end <= bytes.count-4,
+                  Self.crc(bytes,offset+4..<end) == UInt32(read(end)) else { return nil }
+            let type = bytes[offset+4..<p]
+            guard type.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }),
+                  bytes[offset+6] & 32 == 0 else { return nil }
+            let name = String(decoding:type,as:UTF8.self)
+            guard chunks > 1 || name == "IHDR" else { return nil }
+            if started && name != "IDAT" { ended = true }
+            offset = end+4
+            switch name {
+            case "IHDR":
+                guard chunks == 1, size == 13 else { return nil }
+                w = read(p); h = read(p+4)
+                guard Self.validSize(w,h), bytes[p+8] == 8, bytes[p+9] == 2 || bytes[p+9] == 6,
+                      bytes[p+10] == 0, bytes[p+11] == 0, bytes[p+12] == 0 else { return nil }
+                channels = bytes[p+9] == 2 ? 3 : 4
+            case "PLTE":
+                guard !started, !palette, transparent == nil, (3...768).contains(size), size%3 == 0 else { return nil }
+                palette = true
+            case "tRNS":
+                guard !started, channels == 3, transparent == nil, size == 6,
+                      bytes[p] == 0, bytes[p+2] == 0, bytes[p+4] == 0 else { return nil }
+                transparent = [bytes[p+1],bytes[p+3],bytes[p+5]]
+            case "IDAT":
+                guard !ended else { return nil }
+                started = true
+                compressed.append(contentsOf:bytes[p..<end])
+            case "IEND":
+                guard size == 0, !compressed.isEmpty, offset == bytes.count else { return nil }
+                complete = true
+            case "acTL","fcTL","fdAT": return nil
+            default:
+                guard type.first! & 32 != 0 else { return nil } // unknown critical chunk
+            }
+        }
+        guard complete else { return nil }
+        // Enforce both the exact decompressed size and the end of the zlib
+        // stream. No allocation depends on an untrusted DEFLATE length.
+        let stride = w*channels+1
+        var rows = [UInt8](repeating:0,count:stride*h)
+        var outputSize = uLong(rows.count), inputSize = uLong(compressed.count)
+        guard uncompress2(&rows,&outputSize,compressed,&inputSize) == Z_OK,
+              Int(outputSize) == rows.count, Int(inputSize) == compressed.count else { return nil }
+        width = w
+        height = h
+        pixels = []
+        pixels.reserveCapacity(w*h*4)
+        for y in 0..<h {
+            let base = y*stride, filter = rows[base]
+            guard filter <= 4 else { return nil }
+            if filter != 0 {
+                for i in 1..<stride {
+                    let p = base+i
+                    let left = i > channels ? Int(rows[p-channels]) : 0
+                    let up = y > 0 ? Int(rows[p-stride]) : 0
+                    let predicted:Int
+                    switch filter {
+                    case 1: predicted = left
+                    case 2: predicted = up
+                    case 3: predicted = (left+up)/2
+                    default:
+                        let corner = i > channels && y > 0 ? Int(rows[p-stride-channels]) : 0
+                        let estimate = left+up-corner
+                        let a = abs(estimate-left), b = abs(estimate-up), c = abs(estimate-corner)
+                        predicted = a <= b && a <= c ? left : (b <= c ? up : corner)
+                    }
+                    rows[p] &+= UInt8(predicted)
+                }
+            }
+            if channels == 4 {
+                pixels.append(contentsOf:rows[base+1..<base+stride])
+            } else {
+                for p in Swift.stride(from:base+1,to:base+stride,by:3) {
+                    pixels.append(contentsOf:rows[p..<p+3])
+                    let clear = transparent.map { rows[p] == $0[0] && rows[p+1] == $0[1] && rows[p+2] == $0[2] } ?? false
+                    pixels.append(clear ? 0 : 255)
+                }
+            }
+        }
+    }
+}

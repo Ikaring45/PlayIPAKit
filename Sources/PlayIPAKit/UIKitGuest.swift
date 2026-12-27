@@ -52,6 +52,7 @@ final class UIKitGuest {
     var collection = Collections()
     var pictures = [Int:GuestPicture]()
     var namedImages = [String:Int]()
+    var artwork = GuestArtwork()
     var layerChildren = [Int:[Int]]()
     var layingOut = Set<Int>()
     let sql = GuestSQLite()
@@ -928,6 +929,10 @@ final class UIKitGuest {
             if let cls = classIDs[kind] { try initializeClass(cls) }
         }
         switch symbol {
+        case "_UIGraphicsGetCurrentContext", "_CGContextSetAlpha", "_CGContextSaveGState",
+             "_CGContextRestoreGState", "_CGContextSetFillColorWithColor",
+             "_CGContextFillRect", "_UIRectFill", "_UIImagePNGRepresentation":
+            try graphicsFunction(symbol,id)
         case "_CGColorGetAlpha":
             if id == 0 { cpu.fp[0] = 0 }
             else {

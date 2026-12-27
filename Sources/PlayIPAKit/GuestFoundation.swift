@@ -66,6 +66,10 @@ extension UIKitGuest {
         if kind == "UIImage" || kind == "UIImageView" {
             if try pictureCall(selector,object,kind,arg) { return true }
         }
+        if kind.hasPrefix("UIGraphics") || kind == "UIImage" ||
+           (selector == "setFill" && (kind == "UIColor" || kind.hasSuffix("Color"))) {
+            if try graphicsCall(selector,object,kind,arg) { return true }
+        }
         if kind == "NSKeyedArchiver" || kind == "NSKeyedUnarchiver" {
             return try archiveCall(selector,object,kind,arg)
         }

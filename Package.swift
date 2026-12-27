@@ -7,7 +7,8 @@ let package = Package(
     dependencies: [.package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.21")],
     targets: [
         .target(name: "GuestSIMD"),
-        .target(name: "PlayIPAKit", dependencies: ["ZIPFoundation", "GuestSIMD"]),
+        .target(name: "PlayIPAKit", dependencies: ["ZIPFoundation", "GuestSIMD"],
+                linkerSettings: [.linkedLibrary("bcrypt", .when(platforms: [.windows]))]),
         .testTarget(name: "PlayIPAKitTests", dependencies: ["PlayIPAKit"], resources: [.copy("Prism.ipa")])
     ]
 )

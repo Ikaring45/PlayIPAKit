@@ -135,6 +135,368 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(Array(cpu.x[3...8]),[0,0,0,0,0xffffffff,-1])
     }
 
+    func testDigestBytes() throws {
+        let g = try guest()
+        let cpu = g.cpu
+        let input = try cpu.reserve(3), output = try cpu.reserve(32)
+        for (i,b) in "abc".utf8.enumerated() { try cpu.write(input+i,Int(b),1) }
+        cpu.x[0] = input
+        cpu.x[1] = 3
+        cpu.x[2] = output
+        try g.dispatch("_CC_SHA256")
+        XCTAssertEqual(cpu.x[0],output)
+        let hex = try (0..<32).map { String(format:"%02x",try cpu.read(output+$0,1)) }.joined()
+        XCTAssertEqual(hex,"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        XCTAssertThrowsError(try g.guestSHA256(input:input,count:3,output:0))
+    }
+
+    func testGuestTimerAndDelayedWork() throws {
+        var data = Data(count:32)
+        for var word:UInt32 in [0xf9401002,0xf9000041,0xd65f03c0,0xf9401002,0xf9000040,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,24))
+        let cpu = g.cpu
+        g.argv = cpu.x[31]
+        let block = try cpu.reserve(80), result = block+64
+        try cpu.write(block+16,4096,8)
+        try cpu.write(block+24,block+40,8)
+        try cpu.write(block+32,result,8)
+        try cpu.write(block+48,40,8)
+        let date = try g.make("NSDate")
+        g.collection.dates[date] = 100
+        let timer = try g.make("NSTimer")
+        cpu.fp[0] = Int(Double(5).bitPattern)
+        cpu.x[3] = 1
+        cpu.x[4] = block
+        XCTAssertTrue(try g.foundation("initWithFireDate:interval:repeats:block:",timer,"NSTimer",date))
+        XCTAssertTrue(try g.foundation("currentRunLoop",0,"NSRunLoop",0))
+        XCTAssertTrue(try g.foundation("addTimer:forMode:",cpu.x[0],"NSRunLoop",timer))
+        try g.runTimers(now:99)
+        XCTAssertEqual(try cpu.read(result,8),0)
+        try g.runTimers(now:118)
+        XCTAssertEqual(try cpu.read(result,8),timer)
+        XCTAssertEqual(g.timers[timer]?.deadline,120)
+        XCTAssertTrue(try g.foundation("invalidate",timer,"NSTimer",0))
+        XCTAssertTrue(!g.hasTimedWork)
+        try cpu.write(block+16,4108,8)
+        cpu.x[0] = 92
+        cpu.x[1] = 8
+        try g.dispatch("_dispatch_time")
+        XCTAssertEqual(cpu.x[0],100)
+        cpu.x[1] = 3000
+        cpu.x[2] = block
+        g.queues[3000] = "test"
+        try g.dispatch("_dispatch_after")
+        try g.dueWork(now:99)
+        XCTAssertTrue(g.hasTimedWork)
+        try g.dueWork(now:100)
+        XCTAssertTrue(!g.hasTimedWork)
+        try g.drainBlocks()
+        let copy = try cpu.read(result,8)
+        XCTAssertNotEqual(copy,block)
+        XCTAssertEqual(try cpu.read(copy+16,8),4108)
+        g.image.imports[9000] = "__dispatch_source_type_timer"
+        cpu.x[0] = 9000
+        cpu.x[3] = 3000
+        try g.dispatch("_dispatch_source_create")
+        let source = cpu.x[0]
+        cpu.x[1] = block
+        try g.dispatch("_dispatch_source_set_event_handler")
+        cpu.x[1] = 100
+        cpu.x[2] = 5
+        try g.dispatch("_dispatch_source_set_timer")
+        XCTAssertTrue(!g.hasTimedWork)
+        try g.dispatch("_dispatch_resume")
+        try g.dueWork(now:118)
+        XCTAssertEqual(g.attributes[source]?["data"],4)
+        XCTAssertEqual(g.attributes[source]?["deadline"],120)
+        try g.dispatch("_dispatch_suspend")
+        try g.drainBlocks()
+        XCTAssertNotEqual(try cpu.read(result,8),copy)
+        cpu.x[0] = source
+        try g.dispatch("_dispatch_source_cancel")
+        XCTAssertTrue(!g.hasTimedWork)
+        XCTAssertEqual(g.attributes[source]?["cancelled"],1)
+    }
+
+    func testInheritedFieldOffsets() throws {
+        var bytes = Data(count:32+384)
+        func put(_ offset:Int,_ n:Int,_ width:Int = 8) {
+            for i in 0..<width { bytes[32+offset+i] = UInt8(truncatingIfNeeded:n >> (8*i)) }
+        }
+        put(32,4096+128)
+        put(64+8,4096)
+        put(64+32,4096+208)
+        put(128+4,8,4)
+        put(128+8,37,4)
+        put(208+4,8,4)
+        put(208+8,16,4)
+        put(208+48,4096+288)
+        put(288,32,4)
+        put(292,1,4)
+        put(296,4096+336)
+        put(296+24,3,4)
+        put(296+28,8,4)
+        put(336,8,4)
+        let g = try UIKitGuest(MachImage(bytes))
+        g.image.segments.append((4096,32,384))
+        g.image.sections["__objc_ivar"] = (4096+336,4)
+        g.classes = [4096:"Parent",4160:"Child"]
+        g.classIDs["Child"] = 4160
+        let child = try g.make("Child")
+        let offset = try g.cpu.read(4096+336,4)
+        XCTAssertEqual(offset,40)
+        XCTAssertEqual(try g.instanceSize(4160),48)
+        XCTAssertEqual(try g.cpu.read(4096+336,4),40)
+        XCTAssertEqual(try g.image.load(4096+336,4),8)
+        try g.cpu.write(child+8,123,8)
+        try g.cpu.write(child+offset,456,8)
+        XCTAssertEqual(try g.cpu.read(child+8,8),123)
+        XCTAssertEqual(try g.cpu.read(child+40,8),456)
+    }
+
+    func testNumberLiteralSet() throws {
+        let g = try guest()
+        g.image.sections["__objc_arrayobj"] = (4096,24)
+        g.image.sections["__objc_intobj"] = (4608,24)
+        g.image.relocated = [4104:1,4112:4400,4400:4608,4624:14]
+        XCTAssertEqual(g.type(4096),"NSConstantArray")
+        XCTAssertTrue(try g.foundation("setWithArray:",0,"NSSet",4096))
+        let set = g.cpu.x[0]
+        let n = try g.make("NSNumber")
+        g.collection.numbers[n] = 14
+        XCTAssertTrue(try g.foundation("containsObject:",set,"NSSet",n))
+        XCTAssertEqual(g.cpu.x[0],1)
+    }
+
+    func testAdjacentImportedCollections() throws {
+        let g = try guest()
+        g.image.imports = [4096:"__swiftEmptyArrayStorage",4104:"__swiftEmptyDictionarySingleton",
+                           4112:"__swiftEmptySetSingleton",4120:"__swiftEmptyArrayStorage"]
+        for site in g.image.imports.keys { g.image.relocated[site] = site }
+        try g.installEmptyCollections()
+        let array = try g.cpu.read(4096,8), dictionary = try g.cpu.read(4104,8), set = try g.cpu.read(4112,8)
+        XCTAssertEqual(try g.cpu.read(4120,8),array)
+        XCTAssertNotEqual(array,dictionary)
+        XCTAssertNotEqual(set,dictionary)
+        XCTAssertEqual(try g.cpu.read(array+16,8),0)
+        XCTAssertEqual(try g.cpu.read(array+24,8),1)
+        XCTAssertEqual(try g.cpu.read(dictionary+16,8),0)
+        XCTAssertEqual(try g.cpu.read(dictionary+64,8),~1)
+        XCTAssertEqual(try g.cpu.read(set+56,8),~1)
+    }
+
+    func testStaticClassConformance() throws {
+        var data = Data(count:32+512)
+        func put(_ offset:Int,_ value:Int,_ size:Int = 4) {
+            for i in 0..<size { data[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        let base = 4096
+        put(32,base+128+2,8)
+        put(64,base+208,8)
+        put(256,32)
+        put(288,64+1)
+        put(292,208-292)
+        put(296,400-296)
+        put(352,base+384,8)
+        put(400,base+288,8)
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((base,32,512))
+        g.image.sections["__swift5_proto"] = (base+256,4)
+        g.classes[base] = "Feature"
+        g.classIDs["Feature"] = base
+        let object = try g.make("Feature")
+        let metadata = try g.guestObjectType(object)
+        g.cpu.x[0] = metadata
+        g.cpu.x[1] = base+384
+        try g.dispatch("_swift_conformsToProtocol2")
+        XCTAssertEqual(g.cpu.x[0],base+400)
+        XCTAssertEqual(try g.classWitness(metadata:metadata,protocolDescriptor:base+392),0)
+    }
+
+    func testObjectArrayValueSemantics() throws {
+        let g = try guest()
+        g.image.imports[4096] = "__swiftEmptyArrayStorage"
+        g.image.relocated[4096] = 4096
+        try g.installEmptyCollections()
+        let address = try g.cpu.reserve(8)
+        let original = try g.cpu.read(4096,8)
+        try g.cpu.write(address,original,8)
+        var previous = original
+        for i in 0..<3 {
+            g.cpu.x[20] = address
+            try g.dispatch("_$sSa034_makeUniqueAndReserveCapacityIfNotB0yyFyXl_Ts5")
+            g.cpu.x[0] = i
+            g.cpu.x[1] = 100+i
+            try g.dispatch("_$sSa37_appendElementAssumeUniqueAndCapacity_03newB0ySi_xntFyXl_Ts5")
+            let storage = try g.cpu.read(address,8)
+            XCTAssertEqual(try g.cpu.read(previous+16,8),i)
+            XCTAssertEqual(try g.cpu.read(storage+16,8),i+1)
+            XCTAssertEqual(try g.cpu.read(storage+32+i*8,8),100+i)
+            XCTAssertEqual(try g.cpu.read(storage+32,8),100)
+            previous = storage
+        }
+        XCTAssertThrowsError(try g.copyObjectArray(at:address,minimum:4097))
+    }
+
+    func testGuestStringHashing() throws {
+        let g = try guest()
+        let slot = try g.cpu.reserve(80)
+        let pair = try g.encodeString("index")
+        g.cpu.x[8] = slot
+        g.cpu.x[0] = 0
+        try g.dispatch("_$ss6HasherV5_seedABSi_tcfC")
+        g.cpu.x[0] = slot
+        g.cpu.x[1] = pair.0
+        g.cpu.x[2] = pair.1
+        try g.dispatch("_$sSS4hash4intoys6HasherVz_tF")
+        g.cpu.x[0] = slot
+        try g.dispatch("_$ss6HasherV8finalizeSiyF")
+        var native = Hasher()
+        "index".hash(into:&native)
+        XCTAssertEqual(g.cpu.x[0],native.finalize())
+    }
+
+    func testGuestDictionaryLayout() throws {
+        let g = try guest()
+        let metadata = try g.make("test")
+        XCTAssertThrowsError(try g.newStringArrayDictionary(metadata,capacity:1))
+        g.ui.stringArrayDictionaries.insert(metadata)
+        let p = try g.newStringArrayDictionary(metadata,capacity:1)
+        XCTAssertEqual(try g.cpu.read(p+16,8),0)
+        XCTAssertEqual(try g.cpu.read(p+24,8),1)
+        XCTAssertEqual(try g.cpu.read(p+32,1),1)
+        XCTAssertEqual(try g.cpu.read(p+48,8),p+72)
+        XCTAssertEqual(try g.cpu.read(p+56,8),p+104)
+        XCTAssertEqual(try g.cpu.read(p+64,8),~3)
+        XCTAssertThrowsError(try g.newStringArrayDictionary(metadata,capacity:4097))
+    }
+
+    func testNamedLockAndMapEnumeration() throws {
+        let g = try guest()
+        let lock = try g.make("NSRecursiveLock")
+        let label = try g.make("NSString")
+        g.stringValues[label] = "worker"
+        XCTAssertTrue(try g.foundation("setName:",lock,"NSRecursiveLock",label))
+        XCTAssertTrue(try g.foundation("name",lock,"NSRecursiveLock",0))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"worker")
+        let map = try g.make("NSMapTable")
+        g.cpu.x[3] = label
+        XCTAssertTrue(try g.foundation("setObject:forKey:",map,"NSMapTable",lock))
+        XCTAssertTrue(try g.foundation("keyEnumerator",map,"NSMapTable",0))
+        let iterator = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("nextObject",iterator,"NSEnumerator",0))
+        XCTAssertEqual(g.cpu.x[0],label)
+        XCTAssertTrue(try g.foundation("nextObject",iterator,"NSEnumerator",0))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testArrayKeyLookupAndSetOperations() throws {
+        let g = try guest()
+        let a = try g.make("NSDictionary"), b = try g.make("NSDictionary")
+        let name = try g.make("NSString"), other = try g.make("NSString")
+        g.stringValues[name] = "Match"
+        g.stringValues[other] = "Match"
+        g.collection.dictionaries[a] = ["stitle":name]
+        let array = try g.make("NSArray")
+        g.collection.arrays[array] = [a,b]
+        let key = try g.make("title")
+        XCTAssertTrue(try g.foundation("valueForKey:",array,"NSArray",key))
+        let result = g.cpu.x[0]
+        XCTAssertNotEqual(g.ui.nullObject,0)
+        XCTAssertEqual(g.collection.arrays[result],[name,g.ui.nullObject])
+        let set = try g.make("NSMutableSet")
+        g.collection.arrays[set] = [other]
+        XCTAssertTrue(try g.foundation("setWithArray:",0,"NSSet",result))
+        let rhs = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("intersectsSet:",set,"NSMutableSet",rhs))
+        XCTAssertEqual(g.cpu.x[0],1)
+        XCTAssertTrue(try g.foundation("unionSet:",set,"NSMutableSet",rhs))
+        XCTAssertEqual(g.collection.arrays[set],[other,g.ui.nullObject])
+        XCTAssertTrue(try g.foundation("minusSet:",set,"NSMutableSet",rhs))
+        XCTAssertEqual(g.collection.arrays[set],[])
+    }
+
+    func testObjectiveCxxFieldConstruction() throws {
+        var data = Data(count:32+256)
+        func put(_ offset:Int,_ n:Int,_ width:Int = 8) {
+            for i in 0..<width { data[32+offset+i] = UInt8(truncatingIfNeeded:n >> (8*i)) }
+        }
+        put(32,4096+64)
+        put(64,4,4)
+        put(68,8,4)
+        put(72,16,4)
+        put(96,4096+144)
+        put(144,24,4)
+        put(148,1,4)
+        put(152,4096+192)
+        put(168,4096+224)
+        for (index,byte) in ".cxx_construct".utf8.enumerated() { put(192+index,Int(byte),1) }
+        // mov x8,#1; str x8,[x0,#8]; ret
+        put(224,0xd2800028,4)
+        put(228,0xf9000408,4)
+        put(232,0xd65f03c0,4)
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,256))
+        g.classes[4096] = "Model"
+        g.classIDs["Model"] = 4096
+        g.cpu.x[0] = 4096
+        g.cpu.x[8] = 100
+        try g.dispatch("_class_createInstance")
+        XCTAssertEqual(try g.cpu.read(g.cpu.x[0]+8,8),1)
+        XCTAssertEqual(g.cpu.x[8],100)
+    }
+
+    func testConditionLock() throws {
+        let g = try guest()
+        let kind = "NSConditionLock"
+        let id = try g.make(kind)
+        XCTAssertTrue(try g.foundation("initWithCondition:",id,kind,0))
+        XCTAssertTrue(try g.foundation("tryLockWhenCondition:",id,kind,1))
+        XCTAssertEqual(g.cpu.x[0],0)
+        XCTAssertTrue(try g.foundation("lockWhenCondition:",id,kind,0))
+        XCTAssertTrue(try g.foundation("unlockWithCondition:",id,kind,1))
+        XCTAssertThrowsError(try g.foundation("lockWhenCondition:",id,kind,0))
+        XCTAssertTrue(try g.foundation("tryLockWhenCondition:",id,kind,1))
+        XCTAssertEqual(g.cpu.x[0],1)
+    }
+
+    func testConditionWaitExecutesBackgroundSignal() throws {
+        var data = Data(count:32)
+        // Load a captured lock, acquire it and unlock it with condition 1.
+        for var word:UInt32 in [0xa9bf7bf3,0xf9401013,0xaa1303e0,0x94000006,0xaa1303e0,
+                               0xd2800022,0xa8c17bf3,0x14000003,0xd503201f] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,36))
+        g.image.imports[4132] = "_objc_msgSend$lock"
+        g.image.imports[4136] = "_objc_msgSend$unlockWithCondition:"
+        let cpu = g.cpu
+        let lock = try g.make("NSConditionLock")
+        let block = try cpu.reserve(64)
+        try cpu.write(block+16,4096,8)
+        try cpu.write(block+24,block+40,8)
+        try cpu.write(block+32,lock,8)
+        try cpu.write(block+48,40,8)
+        g.queues[2000] = "worker"
+        cpu.x[0] = 2000
+        cpu.x[1] = block
+        try g.dispatch("_dispatch_async")
+        cpu.x[19] = 42
+        cpu.pc = 120
+        let sp = cpu.x[31]
+        XCTAssertTrue(try g.foundation("lockWhenCondition:",lock,"NSConditionLock",1))
+        XCTAssertEqual(cpu.x[19],42)
+        XCTAssertEqual(cpu.pc,120)
+        XCTAssertEqual(cpu.x[31],sp)
+        XCTAssertEqual(g.currentQueue,0)
+        XCTAssertEqual(g.attributes[lock]?["condition"],1)
+        XCTAssertEqual(g.attributes[lock]?["held"],1)
+    }
+
     func testGuestStringsAndDefaults() throws {
         let runtime = try guest()
         for string in ["", "日本語", "Niigata Station", "A longer string in the guest"] {
@@ -327,6 +689,9 @@ final class GuestRuntimeTests: XCTestCase {
 
     func testImageClassBridgeRoundTrip() throws {
         let g = try guest()
+        // The class record is now read when the first instance is made.
+        g.image.relocated = [4104:0,4128:8192]
+        g.image.segments.append((8192,0,32))
         g.classIDs["SampleProvider"] = 4096
         g.classes[4096] = "SampleProvider"
         let value = try g.make("SampleProvider")

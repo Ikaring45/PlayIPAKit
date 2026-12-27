@@ -104,6 +104,24 @@ public struct PlayIPAView: View {
                     }
                     Text("\(result.frame.steps) ステップ").monospacedDigit()
                 }.animation(.easeInOut(duration:0.22),value:result.frame.screen?.depth)
+                .task(id:result.id) {
+                    do {
+                        while !Task.isCancelled, output?.id == result.id, output?.frame.timedWork == true {
+                            try await Task.sleep(nanoseconds:100_000_000)
+                            guard !busy, output?.id == result.id, let session = output?.frame.session else { continue }
+                            if let frame = try await session.advanceIfDue(), output?.id == result.id, !Task.isCancelled {
+                                output = Output(id:result.id,name:result.name,frame:frame)
+                            }
+                        }
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        if output?.id == result.id {
+                            output = nil
+                            message = error.localizedDescription
+                        }
+                    }
+                }
                 .padding().navigationTitle(result.name)
                     .toolbar { Button("閉じる") { output = nil } }
             }

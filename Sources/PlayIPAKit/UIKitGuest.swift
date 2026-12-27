@@ -35,6 +35,7 @@ final class UIKitGuest {
     var observers = [Int:Observer]()
     var loopObservers = [Int:[Int]]()
     func notifyRunLoop(_ activity:Int) throws {
+        if activity == 4 { try runTimers(now:Date().timeIntervalSinceReferenceDate) }
         guard let main = loops[true] else { return }
         let registers = cpu.x
         defer { cpu.x = registers }
@@ -50,6 +51,8 @@ final class UIKitGuest {
         }
     }
     var loops = [Bool:Int]()
+    var timers = [Int:GuestTimer]()
+    var runLoopObjects = [Bool:Int]()
     var tls = [Bool:Int]()
     var threads = [Bool:Int]()
     var exceptionMessages = [Int:String]()
@@ -83,6 +86,41 @@ final class UIKitGuest {
     }
     private typealias WorkItem = (entry:Int,context:Int,main:Bool,label:String,group:Int?,argument:Int?,queue:Int)
     private var pendingBlocks = [WorkItem]()
+    private var delayed = [(deadline:Int,item:WorkItem)]()
+    var timerSources = Set<Int>()
+    private func timerDue(_ source:Int,by tick:Int) -> Bool {
+        guard let state = attributes[source], state["depth"] == 0, state["handler"] != nil,
+              let deadline = state["deadline"] else { return false }
+        return deadline <= tick
+    }
+    var hasTimedWork:Bool { !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil } }
+    func workIsDue(now:Double) -> Bool {
+        let tick = Int(clamping:DispatchTime.now().uptimeNanoseconds)
+        return delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
+            timers.values.contains { $0.loop != nil && $0.deadline <= now }
+    }
+    func dueWork(now:Int) throws {
+        for source in timerSources.sorted() where timerDue(source,by:now) {
+            guard let state = attributes[source], let handler = state["handler"], let queue = state["queue"],
+                  let deadline = state["deadline"], let interval = state["interval"],
+                  pendingBlocks.count < 256 else { throw Stop("タイマーキューの上限") }
+            let elapsed = now - deadline
+            if interval > 0 {
+                let (next,overflow) = now.addingReportingOverflow(interval - elapsed % interval)
+                attributes[source]?["deadline"] = overflow ? nil : next
+                attributes[source]?["data"] = min(Int.max-1,elapsed/interval)+1
+            } else {
+                attributes[source]?["deadline"] = nil
+                attributes[source]?["data"] = 1
+            }
+            pendingBlocks.append((try cpu.read(handler+16,8),handler,image.imports[queue] == "__dispatch_main_q",
+                                  queues[queue] ?? "guest.timer",nil,nil,queue))
+        }
+        let ready = delayed.filter { $0.deadline <= now }
+        guard pendingBlocks.count + ready.count <= 256 else { throw Stop("キュー上限") }
+        delayed.removeAll { $0.deadline <= now }
+        pendingBlocks.append(contentsOf:ready.sorted { $0.deadline < $1.deadline }.map { $0.item })
+    }
     private var pathUpdates = [Int:Int]()
     func enqueuePathUpdate(_ block:Int,path:Int,queue:Int,monitor:Int) throws {
         guard pendingBlocks.count < 256 else { throw Stop("ネットワーク状態通知の上限") }
@@ -105,6 +143,7 @@ final class UIKitGuest {
         }
     }
     func drainBlocks() throws {
+        if !delayed.isEmpty || !timerSources.isEmpty { try dueWork(now:Int(clamping:DispatchTime.now().uptimeNanoseconds)) }
         // Sample pressure against the guest heap quota, not the host process.
         let percent = cpu.heap.count*100/cpu.heapLimit
         let event = percent >= 95 ? 4 : (percent >= 80 ? 2 : 1)
@@ -122,8 +161,9 @@ final class UIKitGuest {
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh
         defer { cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high }
         var index = 0
-        while index < pendingBlocks.count {
-            let block = pendingBlocks[index]
+        while !pendingBlocks.isEmpty {
+            guard index < 256 else { throw Stop("非同期処理の上限") }
+            let block = pendingBlocks.removeFirst()
             index += 1
             if let monitor = pathUpdates.removeValue(forKey:block.context),
                attributes[monitor]?["cancelled"] == 1 { continue }
@@ -141,7 +181,63 @@ final class UIKitGuest {
                 throw Stop("非同期処理 \(index)・\(cpu.steps) ステップ\n" + (error.errorDescription ?? "未対応"))
             }
         }
-        pendingBlocks.removeAll()
+    }
+
+    private var waitingQueues = Set<Int>()
+    // Yield a blocking lock request to a runnable background queue. Prefer
+    // recently submitted queues, retaining FIFO order within each queue.
+    func cooperateUntilSignalled(_ object:Int,condition:Int) throws {
+        let caller = currentQueue, label = currentQueueLabel, background = inBackgroundBlock
+        guard waitingQueues.count < 8, waitingQueues.insert(caller).inserted else {
+            throw Stop("キューの循環待機または深さ上限")
+        }
+        let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc
+        let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
+        let bindings = taskBindings, keys = threadKeys
+        defer {
+            waitingQueues.remove(caller)
+            currentQueue = caller; currentQueueLabel = label; inBackgroundBlock = background
+            taskBindings = bindings; threadKeys = keys
+            cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high; cpu.pc = pc
+            (cpu.zero,cpu.negative,cpu.carry,cpu.overflow) = flags
+        }
+        func runnable(_ item:WorkItem) -> Bool {
+            guard !item.main else { return false }
+            var queue = item.queue
+            for _ in 0..<32 {
+                if waitingQueues.contains(queue) || image.imports[queue] == "__dispatch_main_q" { return false }
+                guard let target = attributes[queue]?["target"], target != 0 else { return true }
+                queue = target
+            }
+            return false
+        }
+        guard registers[31] > cpu.low+4096, registers[31] <= cpu.low+cpu.stack.count else {
+            throw Stop("キュー待機中のスタック上限")
+        }
+        for _ in 0..<64 {
+            if (attributes[object]?["condition"] ?? 0) == condition { return }
+            guard let queue = pendingBlocks.last(where:runnable)?.queue,
+                  let index = pendingBlocks.firstIndex(where:{ $0.queue == queue && runnable($0) }) else { break }
+            let item = pendingBlocks.remove(at:index)
+            if let monitor = pathUpdates.removeValue(forKey:item.context),
+               attributes[monitor]?["cancelled"] == 1 { continue }
+            currentQueue = queue
+            currentQueueLabel = item.label
+            inBackgroundBlock = true
+            taskBindings = []
+            threadKeys = keys.mapValues { (value:0,destructor:$0.destructor) }
+            cpu.x = Array(repeating:0,count:32)
+            cpu.fp = cpu.x; cpu.fpHigh = cpu.x
+            cpu.x[31] = (registers[31]-256) & ~15
+            cpu.x[0] = item.context
+            cpu.x[1] = item.argument ?? 0
+            do {
+                try cpu.execute(item.entry,call:dispatch)
+                if let group = item.group { try leaveGroup(group) }
+            } catch let error as Stop {
+                throw Stop("条件待機中の非同期処理・" + (error.errorDescription ?? "未対応"))
+            }
+        }
     }
     var groups = [Int:Int]()
     // One interpreted thread per guest. No guest thread exit callbacks run on the host.
@@ -196,13 +292,18 @@ final class UIKitGuest {
 
     func make(_ type: String) throws -> Int {
         guard objects.count < cpu.objectLimit, cpu.heap.count <= cpu.heapLimit-512 else { throw Stop("オブジェクト数超過") }
-        let next = cpu.allocate()
+        let size = try classIDs[type].map { try instanceSize($0) } ?? 0
+        let next = try size > 512 ? cpu.reserve(size) : cpu.allocate()
         objects[next] = type
         return next
     }
     func type(_ id: Int) -> String {
         if let section = image.sections["__objc_intobj"], id >= section.address,
            id <= section.address + section.size - 24, (id-section.address) % 24 == 0 { return "NSNumber" }
+        if let section = image.sections["__objc_arrayobj"], id >= section.address,
+           id <= section.address + section.size - 24, (id-section.address) % 24 == 0 { return "NSConstantArray" }
+        if let section = image.sections["__objc_dictobj"], id >= section.address,
+           id <= section.address + section.size - 40, (id-section.address) % 40 == 0 { return "NSConstantDictionary" }
         if let section = image.sections["__cfstring"], id >= section.address,
            id < section.address + section.size, (id-section.address) % 32 == 0 { return "NSString" }
         if let name = objects[id] ?? classes[id] { return name }
@@ -400,22 +501,48 @@ final class UIKitGuest {
 
     // A non-fragile subclass may have been built against a shorter parent.
     // Reserve the realized parent size before any subclass or tail storage.
+    private var realizedSizes = [Int:Int]()
     func instanceSize(_ cls:Int) throws -> Int {
         var hierarchy = [Int]()
         var current = cls
-        while classes[current] != nil {
+        while classes[current] != nil && realizedSizes[current] == nil {
             guard hierarchy.count < 64 else { throw Stop("クラス継承の上限") }
             hierarchy.append(current)
             current = try image.load(current &+ 8)
         }
-        var size = 0
+        var size = realizedSizes[current] ?? 0
         for item in hierarchy.reversed() {
             let record = try ro(item)
             let start = try image.load(record &+ 4,4)
             let end = try image.load(record &+ 8,4)
             guard start <= end, end <= 1048576 else { throw Stop("インスタンスサイズ不正") }
-            size = max(size,start) + (end-start)
+            var slide = max(0,size-start)
+            if slide != 0, end > start {
+                let list = try image.load(record &+ 48)
+                if list != 0 {
+                    let stride = try image.load(list,4), count = try image.load(list &+ 4,4)
+                    guard (32...256).contains(stride), count <= 4096 else { throw Stop("ivar テーブルが不正です") }
+                    var offsets = [(Int,Int)](), alignment = 1
+                    for i in 0..<count {
+                        let field = list &+ (8 + i*stride)
+                        let address = try image.load(field)
+                        if address == 0 { continue }
+                        guard let section = image.sections["__objc_ivar"], address >= section.address,
+                              address <= section.address+section.size-4 else { throw Stop("ivar 参照が範囲外です") }
+                        let original = try image.load(address,4), exponent = try image.load(field &+ 24,4)
+                        guard original >= start && original < end, exponent <= 16 || exponent == 0xffffffff else {
+                            throw Stop("ivar の位置またはアラインメントが不正です")
+                        }
+                        alignment = max(alignment,exponent == 0xffffffff ? 8 : 1 << exponent)
+                        offsets.append((address,original))
+                    }
+                    slide = (slide+alignment-1) & ~(alignment-1)
+                    for (slot,original) in offsets { cpu.ivarOffsets[slot] = original+slide }
+                }
+            }
+            size = end + slide
             guard size <= 1048576 else { throw Stop("インスタンスサイズ上限") }
+            realizedSizes[item] = size
         }
         return (max(8,size)+7) & ~7
     }
@@ -428,6 +555,60 @@ final class UIKitGuest {
             cur = try image.load(cur+8)
         }
         throw Stop("メソッドの継承上限")
+    }
+
+    func objectProperty(_ object:Int,key:String) throws -> Int {
+        let name = type(object)
+        guard !key.isEmpty, !key.contains(":"), key.utf8.count < 256, initializationDepth < 32,
+              let cls = classIDs[name] else { throw Stop("未対応の KVC 参照 " + name) }
+        let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc
+        let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
+        initializationDepth += 1
+        defer {
+            initializationDepth -= 1
+            cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high; cpu.pc = pc
+            (cpu.zero,cpu.negative,cpu.carry,cpu.overflow) = flags
+        }
+        let suffix = key.prefix(1).uppercased() + key.dropFirst()
+        for selector in ["get"+suffix,key,"is"+suffix,"_"+key] {
+            if let entry = try inheritedMethod(cls,selector,isClass:false) {
+                guard let record = methodHandles.first(where:{ $0.value.entry == entry && $0.value.key == cpu.x[1] }),
+                      let encoding = methodTypes[record.key], try image.cString(encoding).hasPrefix("@") else {
+                    throw Stop("KVC の戻り値がオブジェクトではありません")
+                }
+                cpu.x[0] = object
+                try cpu.execute(entry,call:dispatch)
+                return cpu.x[0]
+            }
+        }
+        throw Stop("KVC アクセサーがありません " + name + "." + key)
+    }
+
+    // ObjC++ runs each declaring class's constructor before -init.
+    private func constructFields(_ object:Int,of cls:Int) throws {
+        let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc
+        let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
+        defer {
+            cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high; cpu.pc = pc
+            (cpu.zero,cpu.negative,cpu.carry,cpu.overflow) = flags
+        }
+        var chain = [Int]()
+        var current = cls
+        while classes[current] != nil {
+            guard chain.count < 64 else { throw Stop("クラス継承の上限") }
+            chain.append(current)
+            current = try image.load(current &+ 8)
+        }
+        for item in chain.reversed() {
+            let flags = try image.load(ro(item),4)
+            guard flags & 4 != 0, let entry = try method(item,".cxx_construct") else { continue }
+            guard initializationDepth < 32 else { throw Stop("C++ 初期化の深さ上限") }
+            initializationDepth += 1
+            defer { initializationDepth -= 1 }
+            cpu.x[0] = object
+            try cpu.execute(entry,call:dispatch)
+            guard cpu.x[0] == object else { throw Stop("C++ フィールドの初期化失敗") }
+        }
     }
 
     private func allocateGuest(_ kind:String,initialize:Bool,zone:Int = 0) throws {
@@ -448,7 +629,11 @@ final class UIKitGuest {
             cpu.x = saved
             cpu.pc = pc
             cpu.x[0] = object
-        } else { cpu.x[0] = try make(kind) }
+        } else {
+            let object = try make(kind)
+            try constructFields(object,of:cls)
+            cpu.x[0] = object
+        }
         if initialize && cpu.x[0] != 0 { cpu.continuation = try inheritedMethod(cls,"init",isClass:false) }
     }
 
@@ -639,6 +824,7 @@ final class UIKitGuest {
             let instance = try cpu.reserve(max(512,aligned+extra))
             objects[instance] = kind
             try cpu.write(instance,id,8)
+            try constructFields(instance,of:id)
             cpu.x[0] = instance
         case "_class_isMetaClass":
             cpu.x[0] = metaOwners[id] != nil || image.imports[id]?.hasPrefix("_OBJC_METACLASS_$_") == true ? 1 : 0
@@ -968,27 +1154,37 @@ final class UIKitGuest {
             guard queues[id] != nil, id != cpu.x[1] else { throw Stop("キュー参照不正") }
             attributes[id,default:[:]]["target"] = cpu.x[1]
         case "_dispatch_source_create":
-            guard image.imports[id] == "__dispatch_source_type_memorypressure" else {
+            let timer = image.imports[id] == "__dispatch_source_type_timer"
+            guard timer || image.imports[id] == "__dispatch_source_type_memorypressure" else {
                 throw Stop("未対応のイベントソース " + (image.imports[id] ?? "?"))
             }
             let source = try make("OS_dispatch_source")
-            pressureSources.insert(source)
-            attributes[source] = ["mask":arg,"queue":cpu.x[3],"depth":1,"data":1]
+            if timer {
+                guard timerSources.count < 256 else { throw Stop("タイマー数超過") }
+                timerSources.insert(source)
+            } else { pressureSources.insert(source) }
+            attributes[source] = ["mask":arg,"queue":cpu.x[3],"depth":1,"data":timer ? 0 : 1]
             cpu.x[0] = source
+        case "_dispatch_source_set_timer":
+            guard timerSources.contains(id), cpu.x[1] >= -1, arg >= -1 else { throw Stop("未対応のタイマー時刻") }
+            let start = cpu.x[1] == 0 ? Int(clamping:DispatchTime.now().uptimeNanoseconds) : cpu.x[1]
+            attributes[id]?["deadline"] = start == -1 ? nil : start
+            attributes[id]?["interval"] = arg
+            attributes[id]?["data"] = 0
         case "_dispatch_source_set_event_handler","_dispatch_source_set_cancel_handler":
-            guard pressureSources.contains(id) else { throw Stop("不明なイベントソース") }
+            guard pressureSources.contains(id) || timerSources.contains(id) else { throw Stop("不明なイベントソース") }
             let block = cpu.x[1]
             let key = symbol.contains("cancel") ? "cancel" : "handler"
             attributes[id]?[key] = try block == 0 ? nil : copyGuestBlock(block).1
         case "_dispatch_source_get_data": cpu.x[0] = attributes[id]?["data"] ?? 0
         case "_dispatch_source_testcancel": cpu.x[0] = attributes[id]?["cancelled"] ?? 0
         case "_dispatch_source_cancel":
-            if pressureSources.remove(id) != nil {
+            if pressureSources.remove(id) != nil || timerSources.remove(id) != nil {
                 attributes[id]?["cancelled"] = 1
                 if let block = attributes[id]?["cancel"] { try enqueueCallback(block,argument:0) }
             }
         case "_dispatch_resume","_dispatch_suspend","_dispatch_activate":
-            guard pressureSources.contains(id), let depth = attributes[id]?["depth"] else { throw Stop("不明なイベントソース") }
+            guard pressureSources.contains(id) || timerSources.contains(id), let depth = attributes[id]?["depth"] else { throw Stop("不明なイベントソース") }
             let next = depth + (symbol == "_dispatch_suspend" ? 1 : -1)
             guard next >= 0 else { throw Stop("イベントソースの再開回数超過") }
             attributes[id]?["depth"] = next
@@ -1013,6 +1209,22 @@ final class UIKitGuest {
             let storage = try make("Dispatch.Label")
             for (i,b) in label.utf8.enumerated() { try cpu.write(storage+i,Int(b),1) }
             cpu.x[0] = storage
+        case "_dispatch_time":
+            if id == -1 { cpu.x[0] = -1; return }
+            guard id >= 0 else { throw Stop("未対応の Dispatch 時刻") }
+            let base = id == 0 ? Int(clamping:DispatchTime.now().uptimeNanoseconds) : id
+            let (time,overflow) = base.addingReportingOverflow(cpu.x[1])
+            cpu.x[0] = overflow ? -1 : max(1,time)
+        case "_dispatch_after":
+            let queue = cpu.x[1]
+            guard id >= 0, delayed.count < 256,
+                  queues[queue] != nil || image.imports[queue] == "__dispatch_main_q" else {
+                throw Stop("未対応の遅延キューまたは時刻")
+            }
+            let (entry,copy) = try copyGuestBlock(arg)
+            let item:WorkItem = (entry,copy,image.imports[queue] == "__dispatch_main_q",
+                                 queues[queue] ?? "com.apple.main-thread",nil,nil,queue)
+            delayed.append((id,item))
         case "_dispatch_async","_dispatch_group_async","_dispatch_group_notify":
             let grouped = symbol != "_dispatch_async"
             let queue = grouped ? cpu.x[1] : id
@@ -1233,6 +1445,8 @@ final class UIKitGuest {
             cpu.x[0] = 0
         case _ where symbol.hasPrefix("_nw_path_"):
             try pathCall(symbol,id,cpu.x[1])
+        case "_CC_SHA256":
+            try guestSHA256(input:id,count:cpu.x[1] & 0xffffffff,output:arg)
         case "_NXGetLocalArchInfo": cpu.x[0] = try arm64ArchInfo()
         case "_NXGetArchInfoFromName":
             cpu.x[0] = try id != 0 && runtimeName(id) == "arm64" ? arm64ArchInfo() : 0
@@ -1509,6 +1723,7 @@ final class UIKitGuest {
         sceneRole = role
         let bundleKeys = ["_kCFBundleVersionKey":"CFBundleVersion","_kCFBundleNameKey":"CFBundleName",
                           "_kCFBundleExecutableKey":"CFBundleExecutable","_kCFBundleIdentifierKey":"CFBundleIdentifier"]
+        try installEmptyCollections()
         var constants = ["_UIWindowSceneSessionRoleApplication":role]
         for (site,symbol) in image.imports {
             if let key = bundleKeys[symbol], constants[symbol] == nil {
@@ -1591,7 +1806,7 @@ final class UIKitGuest {
         try drainBlocks()
         cpu.x[0] = launched
         var frame = try snapshot()
-        if !actions.isEmpty || !background.pending.isEmpty { frame.session = GuestSession(self) }
+        if !actions.isEmpty || !background.pending.isEmpty || hasTimedWork { frame.session = GuestSession(self) }
         return frame
     }
     private func initializeGuest(_ entry:Int,object:Int) throws {
@@ -1641,6 +1856,7 @@ final class UIKitGuest {
         var frame = Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data())
         frame.frameworkCalls = cpu.frameworkCalls
         frame.pendingTasks = background.pending.count
+        frame.timedWork = hasTimedWork
         frame.screen = screen
         return frame
     }
@@ -1649,6 +1865,17 @@ final class UIKitGuest {
 actor GuestSession {
     private let runtime: UIKitGuest
     init(_ runtime: UIKitGuest) { self.runtime = runtime }
+    func advanceIfDue() throws -> Frame? {
+        let now = Date().timeIntervalSinceReferenceDate
+        guard runtime.workIsDue(now:now) else { return nil }
+        try runtime.runTimers(now:now)
+        try runtime.drainBlocks()
+        try runtime.updateController()
+        try runtime.drainBlocks()
+        var result = try runtime.snapshot()
+        result.session = self
+        return result
+    }
     func runBackgroundTask() throws -> Frame {
         try runtime.runDueTask(now:Date())
         var result = try runtime.snapshot()

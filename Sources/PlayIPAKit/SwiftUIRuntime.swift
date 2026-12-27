@@ -11,6 +11,11 @@ final class SwiftUIRuntime {
     var emptySet = 0
     var mainActorType = 0, mainActor = 0
     var conformance: Int?
+    var objectArrayCapacity = [Int:Int]()
+    var arrayMetadata = 0
+    var stringArrayDictionaries = Set<Int>()
+    var hashValues = [Int:Hasher]()
+    var staticConformances:[Int:[Int]]?
     var content: Closure?
     var action: Closure?
     var body = 0, app = 0, result = 0, metadata = 0
@@ -240,6 +245,9 @@ extension UIKitGuest {
                 let name = String(body.dropFirst(digits.count))
                 if Int(digits) == name.utf8.count { objects[storage+8] = name }
             }
+            if (13...512).contains(x[1]), try isStringArrayDictionary(x[0],length:x[1]) {
+                ui.stringArrayDictionaries.insert(storage+8)
+            }
             cpu.x[0] = storage+8
         case "PlayIPA.destroy": break
         case "PlayIPA.copy":
@@ -331,6 +339,47 @@ extension UIKitGuest {
         case "_$ss17_assertionFailure__4file4line5flagss5NeverOs12StaticStringV_SSAHSus6UInt32VtF":
             let message = (try? swiftString(x[3],x[4])) ?? "Swift assertion failure"
             throw Stop("アプリ側で停止: " + String(message.prefix(240)))
+        case "_$ss6HasherV5_seedABSi_tcfC","_$ss6HasherVABycfC":
+            var hasher = Hasher()
+            // Guest-local table domain, never persisted across sessions.
+            if symbol == "_$ss6HasherV5_seedABSi_tcfC", x[0] != 0 { hasher.combine(x[0]) }
+            try storeHasher(hasher,at:x[8])
+        case "_$ss18_DictionaryStorageC6resize8original8capacity4moveAByxq_Gs05__RawaB0C_SiSbtFZ":
+            guard image.imports[x[0]] == "__swiftEmptyDictionarySingleton" else {
+                throw Stop("要素を持つ Swift 辞書の再配置は未対応です")
+            }
+            cpu.x[0] = try newStringArrayDictionary(x[20],capacity:x[1])
+        case "_$ss6HasherV8_combineyySuF","_$ss6HasherV8_combineyys6UInt64VF",
+             "_$ss6HasherV8_combineyys5UInt8VF","_$ss6HasherV8_combineyys6UInt16VF",
+             "_$ss6HasherV8_combineyys6UInt32VF":
+            var value = try guestHasher(at:x[20])
+            if symbol.contains("UInt8") { value.combine(UInt8(truncatingIfNeeded:x[0])) }
+            else if symbol.contains("UInt16") { value.combine(UInt16(truncatingIfNeeded:x[0])) }
+            else if symbol.contains("UInt32") { value.combine(UInt32(truncatingIfNeeded:x[0])) }
+            else { value.combine(UInt(bitPattern:x[0])) }
+            try storeHasher(value,at:x[20])
+        case "_$sSS4hash4intoys6HasherVz_tF":
+            var value = try guestHasher(at:x[0])
+            try swiftString(x[1],x[2]).hash(into:&value)
+            try storeHasher(value,at:x[0])
+        case "_$ss6HasherV8finalizeSiyF", "_$ss6HasherV9_finalizeSiyF":
+            cpu.x[0] = try guestHasher(at:symbol.contains("_finalize") ? x[20] : x[0]).finalize()
+        case "_swift_isUniquelyReferenced_nonNull_native","_swift_isUniquelyReferenced_native":
+            // The interpreter does not track ARC ownership. Let Swift copy
+            // instead of granting an unverified exclusive in-place mutation.
+            cpu.x[0] = 0
+        case "_$sSa034_makeUniqueAndReserveCapacityIfNotB0yyFyXl_Ts5":
+            try copyObjectArray(at:x[20],minimum:nil)
+        case "_$sSa16_createNewBuffer14bufferIsUnique15minimumCapacity13growForAppendySb_SiSbtFyXl_Ts5":
+            try copyObjectArray(at:x[20],minimum:x[1])
+        case "_$sSa37_appendElementAssumeUniqueAndCapacity_03newB0ySi_xntFyXl_Ts5":
+            let storage = try cpu.read(x[20],8)
+            guard let capacity = ui.objectArrayCapacity[storage], (0..<capacity).contains(x[0]),
+                  try cpu.read(storage+16,8) == x[0], x[1] != 0 else { throw Stop("Swift 配列の追加位置が不正です") }
+            try cpu.write(storage+32+x[0]*8,x[1],8)
+            try cpu.write(storage+16,x[0]+1,8)
+        case "_swift_conformsToProtocol2", "_swift_conformsToProtocol":
+            cpu.x[0] = try classWitness(metadata:x[0],protocolDescriptor:x[1])
         case "_swift_getFunctionReplacement":
             // This interpreter does not install dynamic replacements.
             guard image.sections["__swift5_replace"] == nil else { throw Stop("動的置換は未対応です") }
@@ -521,5 +570,111 @@ extension UIKitGuest {
             y += labels[i].rect[3] + (gaps.popLast() ?? 0)
         }
         return displayPage(labels,initial:initial)
+    }
+}
+
+extension UIKitGuest {
+    // Imported globals are addresses of objects. Reading count at +16 must
+    // never read the next two entries in the image's pointer table.
+    func installEmptyCollections() throws {
+        var refs = [String:Int]()
+        for (slot,symbol) in image.imports where image.relocated[slot] == slot {
+            let bytes:Int
+            switch symbol {
+            case "__swiftEmptyArrayStorage": bytes = 32
+            case "__swiftEmptyDictionarySingleton": bytes = 72
+            case "__swiftEmptySetSingleton": bytes = 64
+            default: continue
+            }
+            if refs[symbol] == nil {
+                let ref = try cpu.reserve(bytes)
+                let metadata = try make("Swift.EmptyCollection.Type")
+                try cpu.write(ref,metadata,8)
+                try cpu.write(ref+8,Int(bitPattern:0x80000004ffffffff),8)
+                if bytes == 32 {
+                    try cpu.write(ref+24,1,8)
+                } else {
+                    try cpu.write(ref+48,1,8)
+                    if bytes == 72 { try cpu.write(ref+56,1,8) }
+                    try cpu.write(ref+bytes-8,~1,8)
+                }
+                refs[symbol] = ref
+            }
+            image.relocated[slot] = refs[symbol]
+        }
+        for (symbol,ref) in refs { image.imports[ref] = symbol }
+    }
+}
+
+extension UIKitGuest {
+    // [AnyObject] specialization. Without host ARC for guest references,
+    // copy on every mutation to preserve other owners' array values.
+    func copyObjectArray(at address:Int,minimum:Int?) throws {
+        let source = try cpu.read(address,8)
+        guard let limit = ui.objectArrayCapacity[source] ??
+                (image.imports[source] == "__swiftEmptyArrayStorage" ? 0 : nil) else {
+            throw Stop("未対応の Swift 配列ストレージ")
+        }
+        let count = try cpu.read(source+16,8)
+        guard (0...limit).contains(count), (0...4096).contains(minimum ?? (count+1)) else {
+            throw Stop("Swift 配列の容量上限")
+        }
+        let capacity = max(count,minimum ?? (count+1))
+        let dest = try cpu.reserve(32+capacity*8)
+        if ui.arrayMetadata == 0 { ui.arrayMetadata = try make("Swift.AnyObjectArray.Type") }
+        try cpu.write(dest,ui.arrayMetadata,8)
+        try cpu.write(dest+8,3,8)
+        try cpu.write(dest+16,count,8)
+        try cpu.write(dest+24,(capacity<<1)|1,8)
+        for i in 0..<count { try cpu.write(dest+32+i*8,cpu.read(source+32+i*8,8),8) }
+        ui.objectArrayCapacity[dest] = capacity
+        try cpu.write(address,dest,8)
+    }
+}
+
+extension UIKitGuest {
+    // Keep Swift.Hasher values opaque. Only a guest token is copied by the CPU.
+    func storeHasher(_ value:Hasher,at address:Int) throws {
+        guard ui.hashValues.count < 8192 else { throw Stop("Swift Hasher の上限") }
+        let token = 0x510000000 + ui.hashValues.count*8
+        ui.hashValues[token] = value
+        try cpu.write(address,token,8)
+    }
+    func guestHasher(at address:Int) throws -> Hasher {
+        guard let value = try ui.hashValues[cpu.read(address,8)] else { throw Stop("未対応の Swift Hasher") }
+        return value
+    }
+}
+
+extension UIKitGuest {
+    func isStringArrayDictionary(_ address:Int,length:Int) throws -> Bool {
+        // A symbolic indirect descriptor followed by <String,Array<...>>.
+        guard try image.load(address,1) == 2 else { return false }
+        let delta = Int(Int32(truncatingIfNeeded:try image.load(address &+ 1,4)))
+        let slot = address &+ 1 &+ delta
+        guard image.imports[slot] == "_$ss18_DictionaryStorageCMn" else { return false }
+        for (i,c) in "ySSSay".utf8.enumerated() {
+            if try image.load(address &+ (5+i),1) != Int(c) { return false }
+        }
+        return try image.load(address &+ (length-2),2) == 0x4747
+    }
+
+    func newStringArrayDictionary(_ metadata:Int,capacity:Int) throws -> Int {
+        guard ui.stringArrayDictionaries.contains(metadata), (1...4096).contains(capacity) else {
+            throw Stop("未対応の Swift 辞書型または容量")
+        }
+        var buckets = 2, scale = 1
+        while buckets*3/4 < capacity { buckets *= 2; scale += 1 }
+        let words = (buckets+63)/64, keys = 64+words*8, values = keys+buckets*16
+        let p = try cpu.reserve(values+buckets*8)
+        try cpu.write(p,metadata,8)
+        try cpu.write(p+8,3,8)
+        try cpu.write(p+24,buckets*3/4,8)
+        try cpu.write(p+32,scale,1)
+        try cpu.write(p+40,Int.random(in:1...Int.max),8)
+        try cpu.write(p+48,p+keys,8)
+        try cpu.write(p+56,p+values,8)
+        if buckets < 64 { try cpu.write(p+64,-1 << buckets,8) }
+        return p
     }
 }

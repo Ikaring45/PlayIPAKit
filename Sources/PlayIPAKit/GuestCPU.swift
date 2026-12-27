@@ -66,6 +66,7 @@ final class GuestCPU {
     }
     private var globals = [Int:GlobalPage]()
     var continuation: Int?
+    var ivarOffsets = [Int:Int]()
     private func isGlobal(_ a: Int, _ size: Int) -> Bool {
         for key in ["__data","__bss","__common"] {
             if let s = image.sections[key], a >= s.address && a <= s.address+s.size-size { return true }
@@ -83,6 +84,7 @@ final class GuestCPU {
             for i in 0..<size { v |= Int(stack[a-low+i]) << (i*8) }
             return v
         }
+        if size == 4, let offset = ivarOffsets[a] { return offset }
         if isGlobal(a,size) {
             let s = image.sections["__data"]
             let raw = try (s != nil && a >= s!.address && a <= s!.address+s!.size-size) ? image.load(a,size) : 0
@@ -744,6 +746,21 @@ final class GuestCPU {
                 let sign = double ? Int.min : 0x80000000
                 let value = fp[n] & (double ? -1 : 0xffffffff)
                 fp[d] = op & 0x10000 != 0 ? value ^ sign : value & ~sign
+                fpHigh[d] = 0
+            case _ where op & 0xffbc7c00 == 0x1e244000 && (op >> 15) & 7 != 5:
+                let rule:FloatingPointRoundingRule
+                switch (op >> 15) & 7 {
+                case 1: rule = .up
+                case 2: rule = .down
+                case 3: rule = .towardZero
+                case 4: rule = .toNearestOrAwayFromZero
+                default: rule = .toNearestOrEven // default FPCR for FRINTI and FRINTX
+                }
+                if op & 0x400000 == 0 {
+                    fp[d] = Int(Float(bitPattern:UInt32(truncatingIfNeeded:fp[n])).rounded(rule).bitPattern)
+                } else {
+                    fp[d] = Int(truncatingIfNeeded:Double(bitPattern:UInt64(truncatingIfNeeded:fp[n])).rounded(rule).bitPattern)
+                }
                 fpHigh[d] = 0
             case _ where op & 0xfffffc00 == 0x1e22c000:
                 fp[d] = Int(truncatingIfNeeded:Double(Float(bitPattern:UInt32(truncatingIfNeeded:fp[n]))).bitPattern)

@@ -1,0 +1,84 @@
+import Foundation
+
+extension UIKitGuest {
+    struct GuestTimer {
+        var deadline:Double
+        let interval:Double, repeats:Bool, block:Int
+        var loop:Int?
+        var tolerance = 0.0
+    }
+
+    func timerCall(_ selector:String,_ object:Int,_ kind:String,_ arg:Int) throws -> Bool {
+        switch (kind,selector) {
+        case ("NSRunLoop","mainRunLoop"), ("NSRunLoop","currentRunLoop"):
+            let main = selector == "mainRunLoop" || !inBackgroundBlock
+            if runLoopObjects[main] == nil { runLoopObjects[main] = try make(kind) }
+            cpu.x[0] = runLoopObjects[main] ?? 0
+        case ("NSRunLoop","getCFRunLoop"):
+            guard let main = runLoopObjects.first(where:{ $0.value == object })?.key else { return false }
+            if loops[main] == nil { loops[main] = try make("CFRunLoop") }
+            cpu.x[0] = loops[main] ?? 0
+        case ("NSRunLoop","addTimer:forMode:"):
+            guard runLoopObjects[true] == object, timers[arg] != nil else { throw Stop("メインループのタイマーが必要です") }
+            timers[arg]?.loop = object
+        case ("NSTimer","initWithFireDate:interval:repeats:block:"),
+             ("NSTimer","timerWithTimeInterval:repeats:block:"), ("NSTimer","scheduledTimerWithTimeInterval:repeats:block:"):
+            let explicit = selector.hasPrefix("init")
+            let interval = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            guard interval.isFinite, timers.count < 256 else { throw Stop("タイマーの上限または無効な間隔") }
+            let date = explicit ? collection.dates[arg] : Date().timeIntervalSinceReferenceDate + max(0,interval)
+            guard let date, date.isFinite else { throw Stop("タイマーの開始日時が不正です") }
+            let (_,block) = try copyGuestBlock(cpu.x[explicit ? 4 : 3])
+            let id = try explicit ? object : make("NSTimer")
+            var timer = GuestTimer(deadline:date,interval:max(0.0001,interval),repeats:cpu.x[explicit ? 3 : 2] != 0,block:block)
+            if selector.hasPrefix("scheduled") {
+                guard !inBackgroundBlock else { throw Stop("メインループのタイマーが必要です") }
+                _ = try timerCall("mainRunLoop",0,"NSRunLoop",0)
+                timer.loop = cpu.x[0]
+            }
+            timers[id] = timer
+            cpu.x[0] = id
+        case ("NSTimer","invalidate"): timers.removeValue(forKey:object)
+        case ("NSTimer","isValid"): cpu.x[0] = timers[object] == nil ? 0 : 1
+        case ("NSTimer","timeInterval"):
+            let value = timers[object].flatMap { $0.repeats ? $0.interval : nil } ?? 0
+            cpu.fp[0] = Int(truncatingIfNeeded:value.bitPattern)
+        case ("NSTimer","fireDate"):
+            guard let date = timers[object]?.deadline else { cpu.x[0] = 0; return true }
+            let ref = try make("NSDate")
+            collection.dates[ref] = date
+            cpu.x[0] = ref
+        case ("NSTimer","setFireDate:"):
+            guard let date = collection.dates[arg], date.isFinite else { throw Stop("開始日時が不正です") }
+            timers[object]?.deadline = date
+        case ("NSTimer","setTolerance:"):
+            let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            guard value.isFinite && value >= 0 else { throw Stop("タイマーの許容時間が不正です") }
+            timers[object]?.tolerance = value
+        case ("NSTimer","tolerance"): cpu.fp[0] = Int(truncatingIfNeeded:(timers[object]?.tolerance ?? 0).bitPattern)
+        default: return false
+        }
+        return true
+    }
+
+    // Poll once per guest run loop turn. Missed intervals do not cause bursts.
+    func runTimers(now:Double) throws {
+        let due = timers.filter { $0.value.loop != nil && $0.value.deadline <= now }
+            .sorted { ($0.value.deadline,$0.key) < ($1.value.deadline,$1.key) }
+        guard !due.isEmpty else { return }
+        let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh
+        defer { cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high }
+        for (id,original) in due {
+            guard let timer = timers[id], timer.deadline == original.deadline else { continue }
+            if timer.repeats {
+                let elapsed = (now-timer.deadline).truncatingRemainder(dividingBy:timer.interval)
+                timers[id]?.deadline = now + (timer.interval-elapsed)
+            }
+            cpu.x[31] = argv
+            cpu.x[0] = timer.block
+            cpu.x[1] = id
+            try cpu.execute(cpu.read(timer.block+16,8),call:dispatch)
+            if !timer.repeats { timers.removeValue(forKey:id) }
+        }
+    }
+}

@@ -51,3 +51,57 @@ extension UIKitGuest {
         try cpu.write(result &+ 24,metadata,8)
     }
 }
+
+extension UIKitGuest {
+    // Look up unconditional, non-resilient conformances in the main image.
+    // The bridge's metadata is synthetic, so use the original class descriptor.
+    func classWitness(metadata:Int,protocolDescriptor:Int) throws -> Int {
+        guard let cls = classIDs[type(metadata)], classes[cls] != nil,
+              let table = image.sections["__swift5_proto"] else {
+            throw Stop("Swift クラスの準拠情報がありません")
+        }
+        func relative(_ site:Int) throws -> Int {
+            let delta = Int(Int32(truncatingIfNeeded:try image.load(site,4)))
+            return delta == 0 ? 0 : site &+ delta
+        }
+        if ui.staticConformances == nil {
+            guard table.size % 4 == 0, table.size <= 4*131072 else { throw Stop("Swift 準拠情報の上限") }
+            var index = [Int:[Int]]()
+            for i in 0..<(table.size/4) {
+                let record = try relative(table.address+i*4)
+                guard record != 0 else { continue }
+                let ref = try relative(record)
+                let key = try ref & 1 == 0 ? ref : image.load(ref-1)
+                index[key,default:[]].append(record)
+            }
+            ui.staticConformances = index
+        }
+        var current = cls
+        for _ in 0..<64 {
+            guard classes[current] != nil else { return 0 }
+            if try image.load(current &+ 32) & 2 != 0 {
+                let descriptor = try image.load(current &+ 64)
+                for record in ui.staticConformances?[protocolDescriptor] ?? [] {
+                    let flags = try image.load(record &+ 12,4)
+                    let reference = try relative(record &+ 4)
+                    let matches:Bool
+                    switch (flags >> 3) & 7 {
+                    case 0: matches = descriptor != 0 && descriptor == reference
+                    case 1: matches = try image.load(reference) == descriptor
+                    case 2: matches = try image.cString(reference) == classes[current]
+                    case 3: matches = try image.load(reference) == current
+                    default: throw Stop("未対応の Swift 型参照")
+                    }
+                    if !matches { continue }
+                    let witness = try relative(record &+ 8)
+                    guard flags & ~0x78 == 0, witness != 0, try image.load(witness) == record else {
+                        throw Stop("動的な Swift プロトコル準拠は未対応です")
+                    }
+                    return witness
+                }
+            }
+            current = try image.load(current &+ 8)
+        }
+        throw Stop("Swift クラス継承の上限")
+    }
+}

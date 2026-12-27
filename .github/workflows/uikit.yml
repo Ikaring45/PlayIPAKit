@@ -15,8 +15,16 @@ jobs:
             codesign --force --sign - "$app"
             zip -r "Hello$min.ipa" Payload
           done
+          app=Payload/Tap.app
+          mkdir -p "$app"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O1 -fobjc-arc Examples/Tap.m -framework UIKit -framework Foundation -o "$app/Tap"
+          sed 's/Prism/Tap/g;s/example.prism/example.tap/g' Examples/Info.plist > "$app/Info.plist"
+          plutil -insert MinimumOSVersion -string "16.0" "$app/Info.plist"
+          codesign --force --sign - "$app"
+          zip -r Tap.ipa "$app"
       - uses: actions/upload-artifact@v4
         with:
           name: UIKit
           path: '*.ipa'
+
 

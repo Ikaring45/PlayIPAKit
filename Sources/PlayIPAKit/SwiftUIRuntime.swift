@@ -28,7 +28,10 @@ final class SwiftUIRuntime {
     var conformance: Int?
     var objectArrayCapacity = [Int:Int]()
     var arrayMetadata = 0
-    var stringArrayDictionaries = Set<Int>()
+    var foreignTypes = [Int:Int]()
+    var dictionarySources = [Int:Int]()
+    var dictionaryLayouts = [Int:GuestDictionaryLayout]()
+    var dictionaries = [Int:GuestDictionaryStorage]()
     var hashValues = [Int:Hasher]()
     var staticConformances:[Int:[Int]]?
     var content: Closure?
@@ -233,6 +236,9 @@ extension UIKitGuest {
         case "_swift_task_isCurrentExecutor":
             guard ui.mainActor != 0, x[0] == ui.mainActor, x[1] == 0 else { throw Stop("未対応の Swift Executor") }
             cpu.x[0] = inBackgroundBlock ? 0 : 1
+        case "_swift_getForeignTypeMetadata":
+            cpu.x[0] = try foreignReferenceType(x[1])
+            cpu.x[1] = 0
         case "_swift_getWitnessTable":
             // A conformance descriptor is the guest handle for these witness lookups.
             guard x[0] != 0 else { throw Stop("空のプロトコル準拠です") }
@@ -274,9 +280,7 @@ extension UIKitGuest {
                 let name = String(body.dropFirst(digits.count))
                 if Int(digits) == name.utf8.count { objects[storage+8] = name }
             }
-            if (13...512).contains(x[1]), try isStringArrayDictionary(x[0],length:x[1]) {
-                ui.stringArrayDictionaries.insert(storage+8)
-            }
+            ui.dictionaryLayouts[storage+8] = try dictionaryLayout(x[0],length:x[1])
             cpu.x[0] = storage+8
         case "PlayIPA.destroy": break
         case "PlayIPA.protocolCopy", "PlayIPA.classProtocolCopy":
@@ -359,23 +363,7 @@ extension UIKitGuest {
                 // Any has a three-word inline buffer followed by its dynamic type.
                 metadata = try cpu.read(x[0] &+ 24,8)
             }
-            let value = try cpu.read(x[0],8)
-            if image.imports[metadata] == "_$sSSN" {
-                let string = try swiftString(value,cpu.read(x[0] &+ 8,8))
-                let object = try make("NSString")
-                stringValues[object] = string
-                cpu.x[0] = object
-                return true
-            }
-            guard (ui.optionalObject != 0 && metadata == ui.optionalObject) ||
-                  ui.bridgedClasses.values.contains(metadata) || classes[metadata] != nil ||
-                  ui.existentialTypes.values.contains(metadata) || image.imports[metadata] == "_$syXlN" else {
-                throw Stop("未対応の Swift 逆変換")
-            }
-            if value == 0 {
-                if ui.nullObject == 0 { ui.nullObject = try make("NSNull") }
-                cpu.x[0] = ui.nullObject
-            } else { cpu.x[0] = value }
+            cpu.x[0] = try objectiveCValue(at:x[0],metadata:metadata)
         case "PlayIPA.objectCopy":
             try cpu.write(x[0],cpu.read(x[1],8),8)
         case "PlayIPA.storeReferenceTag":
@@ -401,10 +389,13 @@ extension UIKitGuest {
             if symbol == "_$ss6HasherV5_seedABSi_tcfC", x[0] != 0 { hasher.combine(x[0]) }
             try storeHasher(hasher,at:x[8])
         case "_$ss18_DictionaryStorageC6resize8original8capacity4moveAByxq_Gs05__RawaB0C_SiSbtFZ":
-            guard image.imports[x[0]] == "__swiftEmptyDictionarySingleton" else {
-                throw Stop("要素を持つ Swift 辞書の再配置は未対応です")
-            }
-            cpu.x[0] = try newStringArrayDictionary(x[20],capacity:x[1])
+            cpu.x[0] = try resizeDictionary(x[20],original:x[0],capacity:x[1])
+        case "_$ss18_DictionaryStorageC4copy8originalAByxq_Gs05__RawaB0C_tFZ":
+            let (source,_) = try checkedDictionary(x[0])
+            guard source.layout == ui.dictionaryLayouts[x[20]] else { throw Stop("Swift 辞書のコピー先が不正です") }
+            cpu.x[0] = try allocateDictionary(x[20],capacity:min(source.capacity,4096),copying:x[0])
+        case "_$ss18_DictionaryStorageC8allocate8capacityAByxq_GSi_tFZ":
+            cpu.x[0] = try allocateDictionary(x[20],capacity:x[0])
         case "_$ss6HasherV8_combineyySuF","_$ss6HasherV8_combineyys6UInt64VF",
              "_$ss6HasherV8_combineyys5UInt8VF","_$ss6HasherV8_combineyys6UInt16VF",
              "_$ss6HasherV8_combineyys6UInt32VF":
@@ -414,6 +405,10 @@ extension UIKitGuest {
             else if symbol.contains("UInt32") { value.combine(UInt32(truncatingIfNeeded:x[0])) }
             else { value.combine(UInt(bitPattern:x[0])) }
             try storeHasher(value,at:x[20])
+        case "_$ss27_stringCompareWithSmolCheck__9expectingSbs11_StringGutsV_ADs01_G16ComparisonResultOtF":
+            let lhs = try swiftString(x[0],x[1]), rhs = try swiftString(x[2],x[3])
+            // The ABI has two comparison predicates, equal and less.
+            cpu.x[0] = (x[4] & 1 == 0 ? lhs == rhs : lhs < rhs) ? 1 : 0
         case "_$sSS4hash4intoys6HasherVz_tF":
             var value = try guestHasher(at:x[0])
             try swiftString(x[1],x[2]).hash(into:&value)
@@ -699,38 +694,5 @@ extension UIKitGuest {
     func guestHasher(at address:Int) throws -> Hasher {
         guard let value = try ui.hashValues[cpu.read(address,8)] else { throw Stop("未対応の Swift Hasher") }
         return value
-    }
-}
-
-extension UIKitGuest {
-    func isStringArrayDictionary(_ address:Int,length:Int) throws -> Bool {
-        // A symbolic indirect descriptor followed by <String,Array<...>>.
-        guard try image.load(address,1) == 2 else { return false }
-        let delta = Int(Int32(truncatingIfNeeded:try image.load(address &+ 1,4)))
-        let slot = address &+ 1 &+ delta
-        guard image.imports[slot] == "_$ss18_DictionaryStorageCMn" else { return false }
-        for (i,c) in "ySSSay".utf8.enumerated() {
-            if try image.load(address &+ (5+i),1) != Int(c) { return false }
-        }
-        return try image.load(address &+ (length-2),2) == 0x4747
-    }
-
-    func newStringArrayDictionary(_ metadata:Int,capacity:Int) throws -> Int {
-        guard ui.stringArrayDictionaries.contains(metadata), (1...4096).contains(capacity) else {
-            throw Stop("未対応の Swift 辞書型または容量")
-        }
-        var buckets = 2, scale = 1
-        while buckets*3/4 < capacity { buckets *= 2; scale += 1 }
-        let words = (buckets+63)/64, keys = 64+words*8, values = keys+buckets*16
-        let p = try cpu.reserve(values+buckets*8)
-        try cpu.write(p,metadata,8)
-        try cpu.write(p+8,3,8)
-        try cpu.write(p+24,buckets*3/4,8)
-        try cpu.write(p+32,scale,1)
-        try cpu.write(p+40,Int.random(in:1...Int.max),8)
-        try cpu.write(p+48,p+keys,8)
-        try cpu.write(p+56,p+values,8)
-        if buckets < 64 { try cpu.write(p+64,-1 << buckets,8) }
-        return p
     }
 }

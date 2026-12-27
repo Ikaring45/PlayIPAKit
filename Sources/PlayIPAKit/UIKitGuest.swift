@@ -53,6 +53,7 @@ final class UIKitGuest {
     var pictures = [Int:GuestPicture]()
     var pictureLayouts = [Int:PictureLayout]()
     var namedImages = [String:Int]()
+    var namedColors = Set<Int>()
     var catalogs = [String:GuestCatalog]()
     var attemptedCatalogs = Set<String>()
     var audio = GuestAudio()
@@ -682,7 +683,7 @@ final class UIKitGuest {
         guard id != 0, target != 0 else { return false }
         let expected = type(target)
         guard expected != "?" else { return false }
-        var actual = type(id)
+        var actual = namedColors.contains(id) ? "UIColor" : type(id)
         let supers = ["CAShapeLayer":"CALayer","UIWindowScene":"UIScene","UIButton":"UIControl","UIControl":"UIView",
                       "UILabel":"UIView","UIWindow":"UIView","UIView":"UIResponder",
                       "UIViewController":"UIResponder","UINavigationController":"UIViewController"]
@@ -1299,13 +1300,25 @@ final class UIKitGuest {
                 try cpu.write(cpu.x[1] &+ 8,hi,8)
                 cpu.x[0] = 1
             } else { cpu.x[0] = lo; cpu.x[1] = hi }
-        case "_$sSD10FoundationE19_bridgeToObjectiveCSo12NSDictionaryCyF":
-            guard image.imports[id] == "__swiftEmptyDictionarySingleton", try cpu.read(id &+ 16,8) == 0 else {
-                throw Stop("空の Swift 辞書以外は NSDictionary に変換できません")
+        case "_$sSD10FoundationE36_unconditionallyBridgeFromObjectiveCySDyxq_GSo12NSDictionaryCSgFZ":
+            // Immutable NSDictionary views exported above retain their Swift
+            // backing. Mutations in the guest always take the copy path.
+            if id == 0 || collection.dictionaries[id]?.isEmpty == true {
+                guard let empty = image.imports.first(where:{ $0.value == "__swiftEmptyDictionarySingleton" && $0.key >= cpu.heapBase })?.key
+                else { throw Stop("空の Swift 辞書がありません") }
+                cpu.x[0] = empty
+            } else {
+                guard let source = ui.dictionarySources[id], let info = ui.dictionaries[source],
+                      image.imports[arg] == "_$sypN",
+                      (info.layout == .nsStringKeyAny && ui.foreignTypes.values.contains(cpu.x[1])) ||
+                      (info.layout == .stringAny && image.imports[cpu.x[1]] == "_$sSSN") else {
+                    throw Stop("未対応の NSDictionary から Swift への変換")
+                }
+                _ = try checkedDictionary(source)
+                cpu.x[0] = source
             }
-            let result = try make("NSDictionary")
-            collection.dictionaries[result] = [:]
-            cpu.x[0] = result
+        case "_$sSD10FoundationE19_bridgeToObjectiveCSo12NSDictionaryCyF":
+            cpu.x[0] = try bridgeDictionary(id)
         case "_$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF":
             let result = try make("NSString")
             stringValues[result] = try swiftString(id,cpu.x[1])
@@ -2520,7 +2533,10 @@ final class UIKitGuest {
                     cpu.continuation = imp
                     return
                 }
-                if kind == "UIColor" && selector.hasSuffix("Color") { cpu.x[0] = try make(selector) }
+                if kind == "UIColor" && selector.hasSuffix("Color") {
+                    cpu.x[0] = try make(selector)
+                    namedColors.insert(cpu.x[0])
+                }
                 else { throw Stop("未対応のメソッド [\(kind) \(selector)]") }
             }
         }

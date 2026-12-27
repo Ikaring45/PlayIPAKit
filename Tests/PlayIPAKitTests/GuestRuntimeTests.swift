@@ -2122,16 +2122,16 @@ final class GuestRuntimeTests: XCTestCase {
     func testGuestDictionaryLayout() throws {
         let g = try guest()
         let metadata = try g.make("test")
-        XCTAssertThrowsError(try g.newStringArrayDictionary(metadata,capacity:1))
-        g.ui.stringArrayDictionaries.insert(metadata)
-        let p = try g.newStringArrayDictionary(metadata,capacity:1)
+        XCTAssertThrowsError(try g.allocateDictionary(metadata,capacity:1))
+        g.ui.dictionaryLayouts[metadata] = .stringArray
+        let p = try g.allocateDictionary(metadata,capacity:1)
         XCTAssertEqual(try g.cpu.read(p+16,8),0)
         XCTAssertEqual(try g.cpu.read(p+24,8),1)
         XCTAssertEqual(try g.cpu.read(p+32,1),1)
         XCTAssertEqual(try g.cpu.read(p+48,8),p+72)
         XCTAssertEqual(try g.cpu.read(p+56,8),p+104)
         XCTAssertEqual(try g.cpu.read(p+64,8),~3)
-        XCTAssertThrowsError(try g.newStringArrayDictionary(metadata,capacity:4097))
+        XCTAssertThrowsError(try g.allocateDictionary(metadata,capacity:4097))
     }
 
     func testNamedLockAndMapEnumeration() throws {

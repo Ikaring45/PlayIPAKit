@@ -1,4 +1,4 @@
-# PlayIPAKit 0.15
+# PlayIPAKit 0.16
 
 Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命令を解釈して、対応するアプリの画面を表示します。ボタンを押すとゲスト側の処理を実行します。外部ランチャーやゲスト専用の SDK は不要です。汎用の iOS 実行環境としては開発途中です。
 
@@ -11,7 +11,7 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.15.0 以降を選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.16.0 以降を選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 
@@ -24,6 +24,7 @@ MyApp.swift が ContentView() を呼んでいる場合は、ContentView.swift �
 
 | IPA | 使用する機能 | 期待する結果 |
 | --- | --- | --- |
+| Title | Swift、属性キー、Any、NSDictionary | 青い太字の「Title OK」を表示します |
 | Paint | UIKit、UIGraphicsImageRenderer と UIImageView | 白地に、上半分が赤で下半分が青の長方形を表示します |
 | Frames | UIKit、AVPlayerLayer と同梱 MP4 | 6秒の無音テスト映像を再生し、Pause と Resume で切り替えます |
 | Clip | UIKit、親ビューの clipsToBounds と CALayer.masksToBounds | 青いボタンの中央を押すたびに表示幅が198→326→198ポイントに変わります |
@@ -58,6 +59,12 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - 完全な Swift ランタイム、一般的な SwiftUI 修飾子、任意のフレームワーク、システムコール、暗号化された実行ファイルには対応していません。未対応の命令や API では停止するか、実機と異なる動作をする場合があります。
 
 ゲストの端末名とモデルは iPad 固定です。画面寸法は仮想的に390×844ポイント、3倍スケールとし、実機の寸法とは異なります。端末識別子は渡しません。ファイルと設定はセッション内で管理し、App Group は共有しません。Dispatch キューは逐次処理で、実際の並列動作や端末のメモリ状況は再現しません。ゲストのネットワーク通信は未対応です。動画は下記のローカル MP4 に限定しています。
+
+## 0.16 の Swift 辞書
+
+- Swift の辞書の格納領域をゲストのメモリ内に確保します。型記述子を読み、文字列をキー、配列を値にする辞書のほか、キーが Swift の String または NSString 参照を1つ持つ構造体で値が Any の辞書を扱います。要求容量は1〜4,096件です。拡張時に要素を移すのはゲストの Swift コードです。
+- 対応する Any の辞書を NSDictionary に渡し、同じゲストが書き出した変更のない辞書を Swift 側に戻せます。任意の構造体を含む値の変換、識別できないキーや型情報は未対応です。
+- [Title の試験](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/title.yml) は Swift で空の辞書に UIFont、UIColor の順で追加します。ナビゲーションバーにタイトルの属性を設定し、取り出した2つのオブジェクトが元と同一なら「Title OK」と表示します。この試験ではゲストが設定したラベルを検査します。
 
 ## 0.15 の画像読み込みと描画
 

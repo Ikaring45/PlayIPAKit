@@ -83,6 +83,7 @@ extension UIKitGuest {
             return true
         }
         if kind.hasPrefix("UI") && (kind.hasSuffix("ViewController") || kind == "UINavigationController" ||
+            kind == "UINavigationBar" || kind == "UIToolbar" || kind == "UIScreenEdgePanGestureRecognizer" ||
             kind == "UITabBarController" || kind == "UINavigationItem" || kind == "UIBarButtonItem") {
             if try navigationMessage(selector,object,kind,arg) { return true }
         }

@@ -829,6 +829,27 @@ final class UIKitGuest {
         return layer
     }
 
+    func navigationComponent(_ cls:Int,base:String) throws -> Int {
+        if cls == 0 || type(cls) == base { return try make(base) }
+        guard classes[cls] != nil else { throw Stop("未対応のナビゲーション部品 " + type(cls)) }
+        var current = cls
+        for _ in 0..<64 {
+            guard classes[current] != nil else { break }
+            current = try image.load(current &+ 8)
+        }
+        guard type(current) == base else { throw Stop("ナビゲーション部品の親クラスが不正です") }
+        try initializeClass(cls)
+        let ref = try make(type(cls))
+        try constructFields(ref,of:cls)
+        if let imp = try inheritedMethod(cls,"initWithFrame:",isClass:false) {
+            let saved = cpu.fp, high = cpu.fpHigh
+            defer { cpu.fp = saved; cpu.fpHigh = high }
+            for i in 0..<4 { cpu.fp[i] = 0; cpu.fpHigh[i] = 0 }
+            return try runBlockHelper(imp,ref,registerSelector("initWithFrame:"))
+        }
+        return ref
+    }
+
     private func allocateGuest(_ kind:String,initialize:Bool,zone:Int = 0) throws {
         guard let cls = classIDs[kind] else {
             cpu.x[0] = try make(kind)
@@ -2427,6 +2448,13 @@ final class UIKitGuest {
             case "setRootViewController:", "setWindow:":
                 attributes[id,default:[:]][selector] = arg
             case "window": cpu.x[0] = attributes[id]?["setWindow:"] ?? 0
+            case "insertSubview:atIndex:","insertSubview:belowSubview:","insertSubview:aboveSubview:",
+                 "bringSubviewToFront:","sendSubviewToBack:","exchangeSubviewAtIndex:withSubviewAtIndex:":
+                try reorderView(selector,parent:id,child:arg,relative:cpu.x[3])
+            case "subviews":
+                let result = try make("NSArray")
+                collection.arrays[result] = children[id] ?? []
+                cpu.x[0] = result
             case "addSubview:": try attachView(arg,to:id)
             case "removeFromSuperview": detachView(id)
             case "superview": cpu.x[0] = attributes[id]?["superview"] ?? 0

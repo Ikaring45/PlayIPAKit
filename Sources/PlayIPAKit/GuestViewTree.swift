@@ -99,6 +99,36 @@ extension UIKitGuest {
         attributes[parent,default:[:]]["layoutDirty"] = 1
     }
 
+    func reorderView(_ selector:String,parent:Int,child:Int,relative:Int) throws {
+        let current = children[parent] ?? []
+        if selector == "exchangeSubviewAtIndex:withSubviewAtIndex:" {
+            guard current.indices.contains(child), current.indices.contains(relative) else {
+                throw Stop("サブビューの交換位置が不正です")
+            }
+            children[parent]?.swapAt(child,relative)
+            attributes[parent,default:[:]]["layoutDirty"] = 1
+            return
+        }
+        let remaining = current.filter { $0 != child }
+        let index:Int
+        switch selector {
+        case "insertSubview:atIndex:":
+            guard (0...current.count).contains(relative) else { throw Stop("サブビューの挿入位置が不正です") }
+            index = min(relative,remaining.count)
+        case "insertSubview:belowSubview:","insertSubview:aboveSubview:":
+            guard let position = remaining.firstIndex(of:relative) else {
+                throw Stop("指定された兄弟ビューがありません")
+            }
+            index = position + (selector == "insertSubview:aboveSubview:" ? 1 : 0)
+        default:
+            guard current.contains(child) else { return }
+            index = selector == "sendSubviewToBack:" ? 0 : remaining.count
+        }
+        try attachView(child,to:parent)
+        children[parent]?.removeLast()
+        children[parent]?.insert(child,at:index)
+    }
+
     func attachView(_ child:Int,to parent:Int) throws {
         guard child != 0, parent != 0 else { throw Stop("無効なビュー") }
         var ancestor = parent

@@ -3,6 +3,9 @@ import Foundation
 struct GuestNavigation {
     var stacks = [Int:[Int]]()
     var parents = [Int:Int]()
+    var containers = [Int:Int]()
+    var contained = [Int:[Int]]()
+    var moving = Set<Int>()
     var modals = [Int:Int]()
     var presenters = [Int:Int]()
     var loaded = Set<Int>()
@@ -81,6 +84,139 @@ extension UIKitGuest {
     // Bar items are session objects. Storing a title view does not attach it
     // to the controller content, which has a separate view hierarchy.
     func navigationMessage(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
+        if kind == "UINavigationController" {
+            switch selector {
+            case "initWithNavigationBarClass:toolbarClass:":
+                navigation.stacks[id] = []
+                attributes[id,default:[:]]["navigationBarClass"] = arg
+                attributes[id,default:[:]]["toolbarClass"] = cpu.x[3]
+                cpu.x[0] = id
+            case "navigationBar", "toolbar", "interactivePopGestureRecognizer":
+                if let current = attributes[id]?[selector] { cpu.x[0] = current; return true }
+                let cls = attributes[id]?[selector+"Class"] ?? 0
+                let base = selector == "navigationBar" ? "UINavigationBar" :
+                    selector == "toolbar" ? "UIToolbar" : "UIScreenEdgePanGestureRecognizer"
+                let ref = try navigationComponent(cls,base:base)
+                attributes[id,default:[:]][selector] = ref
+                if base == "UINavigationBar" { attributes[ref,default:[:]]["delegate"] = id }
+                cpu.x[0] = ref
+            case "setNavigationBarHidden:", "setNavigationBarHidden:animated:",
+                 "setToolbarHidden:", "setToolbarHidden:animated:":
+                let key = selector.hasPrefix("setNavigation") ? "isNavigationBarHidden" : "isToolbarHidden"
+                attributes[id,default:[:]][key] = arg & 1
+            case "isNavigationBarHidden", "isToolbarHidden":
+                cpu.x[0] = attributes[id]?[selector] ?? (selector == "isToolbarHidden" ? 1 : 0)
+            case "setDelegate:": attributes[id,default:[:]]["delegate"] = arg
+            case "delegate": cpu.x[0] = attributes[id]?["delegate"] ?? 0
+            case "viewControllers":
+                let list = try make("NSArray")
+                collection.arrays[list] = navigation.stacks[id] ?? []
+                cpu.x[0] = list
+            case "setViewControllers:", "setViewControllers:animated:":
+                guard let items = collection.arrays[arg], items.count <= 64, Set(items).count == items.count,
+                      items.allSatisfy({ $0 != id && $0 != 0 && navigation.containers[$0] == nil &&
+                          (navigation.parents[$0] == nil || navigation.parents[$0] == id) }) else {
+                    throw Stop("ナビゲーションの画面構成が不正です")
+                }
+                for previous in navigation.stacks[id] ?? [] { navigation.parents[previous] = nil }
+                for ref in items { navigation.parents[ref] = id }
+                navigation.stacks[id] = items
+            default: return try controllerMessage(selector,id,kind,arg)
+            }
+            return true
+        }
+        if kind == "UINavigationBar" || kind == "UIToolbar" || kind == "UIScreenEdgePanGestureRecognizer" {
+            switch selector {
+            case "delegate", "isEnabled", "isTranslucent", "barStyle", "prefersLargeTitles":
+                cpu.x[0] = attributes[id]?[selector] ?? (["isEnabled","isTranslucent"].contains(selector) ? 1 : 0)
+            case "setDelegate:","setEnabled:","setTranslucent:","setBarStyle:","setPrefersLargeTitles:":
+                let key = ["setDelegate:":"delegate","setEnabled:":"isEnabled","setTranslucent:":"isTranslucent",
+                           "setBarStyle:":"barStyle","setPrefersLargeTitles:":"prefersLargeTitles"]
+                attributes[id,default:[:]][key[selector]!] = arg
+            case "initWithFrame:":
+                try storeViewFrame(id,kind:kind)
+                cpu.x[0] = id
+            case "setBarTintColor:", "setTintColor:", "setShadowImage:", "setTitleTextAttributes:",
+                 "setStandardAppearance:", "setScrollEdgeAppearance:", "setCompactAppearance:":
+                attributes[id,default:[:]][selector] = arg
+            case "barTintColor", "tintColor", "shadowImage", "titleTextAttributes",
+                 "standardAppearance", "scrollEdgeAppearance", "compactAppearance":
+                let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
+                cpu.x[0] = attributes[id]?[key] ?? 0
+            case "setBackgroundImage:forBarPosition:barMetrics:", "setBackgroundImage:forToolbarPosition:barMetrics:":
+                let key = "barImage"+String(cpu.x[4])+(cpu.x[3] == 0 ? "" : "/"+String(cpu.x[3]))
+                attributes[id,default:[:]][key] = arg == 0 ? nil : arg
+            case "backgroundImageForBarPosition:barMetrics:", "backgroundImageForToolbarPosition:barMetrics:":
+                let base = "barImage"+String(cpu.x[3])
+                cpu.x[0] = attributes[id]?[base+"/"+String(arg)] ?? attributes[id]?[base] ?? 0
+            case "setBackIndicatorImage:", "setBackIndicatorTransitionMaskImage:", "setLargeTitleTextAttributes:",
+                 "setCompactScrollEdgeAppearance:", "setItems:", "setItems:animated:":
+                let key = selector == "setItems:animated:" ? "setItems:" : selector
+                attributes[id,default:[:]][key] = arg
+            case "backIndicatorImage","backIndicatorTransitionMaskImage","largeTitleTextAttributes",
+                 "compactScrollEdgeAppearance","items":
+                let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
+                cpu.x[0] = attributes[id]?[key] ?? 0
+            case "setBackgroundImage:forBarMetrics:":
+                attributes[id,default:[:]]["barImage"+String(cpu.x[3])] = arg
+            case "backgroundImageForBarMetrics:":
+                cpu.x[0] = attributes[id]?["barImage"+String(arg)] ?? 0
+            default:
+                return kind == "UIScreenEdgePanGestureRecognizer" ? false : try foundation(selector,id,"UIView",arg)
+            }
+            return true
+        }
+        return try controllerMessage(selector,id,kind,arg)
+    }
+
+    // Container ownership and view attachment are distinct. Adding a child
+    // alone does not make its view visible or push it onto a navigation stack.
+    private func notifyParentMove(_ child:Int,_ selector:String,_ newParent:Int) throws {
+        guard let cls = classIDs[type(child)],
+              let imp = try inheritedMethod(cls,selector,isClass:false) else { return }
+        try runBlockHelper(imp,child,registerSelector(selector),newParent)
+    }
+
+    private func containment(_ selector:String,_ id:Int,_ child:Int) throws -> Bool {
+        switch selector {
+        case "addChildViewController:":
+            guard child != 0, objects[child] != nil,
+                  navigation.containers[child] == nil, navigation.parents[child] == nil,
+                  (navigation.contained[id]?.count ?? 0) < 128 else {
+                throw Stop("子画面の親または登録数が不正です")
+            }
+            var cursor = id
+            for _ in 0..<64 {
+                guard cursor != child else { throw Stop("子画面の循環参照") }
+                cursor = navigation.containers[cursor] ?? navigation.parents[cursor] ?? 0
+                if cursor == 0 { break }
+            }
+            guard cursor == 0, navigation.moving.insert(child).inserted else { throw Stop("子画面の追加が再入しました") }
+            defer { navigation.moving.remove(child) }
+            try notifyParentMove(child,"willMoveToParentViewController:",id)
+            navigation.containers[child] = id
+            navigation.contained[id,default:[]].append(child)
+        case "removeFromParentViewController":
+            if let parent = navigation.containers.removeValue(forKey:id) {
+                navigation.contained[parent]?.removeAll { $0 == id }
+                try notifyParentMove(id,"didMoveToParentViewController:",0)
+            }
+        case "parentViewController":
+            cpu.x[0] = navigation.containers[id] ?? navigation.parents[id] ?? 0
+        case "childViewControllers":
+            let list = try make("NSArray")
+            collection.arrays[list] = (navigation.stacks[id] ?? []) + (navigation.contained[id] ?? [])
+            cpu.x[0] = list
+        case "willMoveToParentViewController:", "didMoveToParentViewController:":
+            attributes[id,default:[:]][selector] = child
+        case "isMovingToParentViewController": cpu.x[0] = navigation.moving.contains(id) ? 1 : 0
+        default: return false
+        }
+        return true
+    }
+
+    private func controllerMessage(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
+        if kind.hasSuffix("Controller"), try containment(selector,id,arg) { return true }
         let item = kind == "UINavigationItem", bar = kind == "UIBarButtonItem"
         func navigationItem() throws -> Int {
             if let current = attributes[id]?["navigationItem"] { return current }

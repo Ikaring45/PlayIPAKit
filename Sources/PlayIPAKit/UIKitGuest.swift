@@ -24,6 +24,7 @@ final class UIKitGuest {
     var delegate = 0, visible = 0, appMain = false
     var actions = [Int:(target:Int, selector:String)]()
     var argv = 0
+    var pendingOutlets = [(Int,String,Int)]()
 
     init(_ image: MachImage) {
         self.image = image
@@ -44,8 +45,9 @@ final class UIKitGuest {
         return "?"
     }
     func ro(_ id: Int) throws -> Int { try image.load(id &+ 32) & ~7 }
-    func method(_ id: Int, _ selector: String) throws -> Int {
+    func method(_ id: Int, _ selector: String) throws -> Int? {
         let list = try image.load(ro(id) &+ 32) & ~3
+        if list == 0 { return nil }
         let flags = try image.load(list,4), count = try image.load(list &+ 4,4)
         let relative = flags & 0x80000000 != 0, step = flags & 0xfffc
         guard count <= 16384, step >= (relative ? 12 : 24) else { throw Stop("メソッド一覧不正") }
@@ -62,7 +64,7 @@ final class UIKitGuest {
                 return try relative ? relativeAddress(p &+ 8) : image.load(p &+ 16)
             }
         }
-        throw Stop("起動メソッドがありません \(selector)")
+        return nil
     }
     func text(_ id: Int) throws -> String {
         if id == 0 { return "" }
@@ -93,6 +95,15 @@ final class UIKitGuest {
         let id = cpu.x[0], arg = cpu.x[2]
         let kind = type(id)
         switch symbol {
+        case "_swift_unknownObjectWeakAssign", "_swift_unknownObjectWeakInit", "_objc_storeWeak", "_objc_initWeak":
+            try cpu.write(id,cpu.x[1],8)
+            if symbol.hasPrefix("_objc_") { cpu.x[0] = cpu.x[1] }
+        case "_swift_unknownObjectWeakLoadStrong", "_objc_loadWeakRetained", "_objc_loadWeak":
+            cpu.x[0] = try cpu.read(id,8)
+        case "_objc_msgSendSuper2":
+            let selector = try image.cString(cpu.x[1])
+            guard selector == "viewDidLoad" else { throw Stop("未対応の super 呼び出し \(selector)") }
+            cpu.x[0] = try cpu.read(id,8)
         case "_objc_opt_self", "_swift_getObjCClassFromMetadata", "_swift_bridgeObjectRetain",
              "_swift_beginAccess", "_swift_endAccess", "_swift_bridgeObjectRelease", "_swift_release",
              "_swift_retain": break
@@ -190,22 +201,38 @@ final class UIKitGuest {
         if let storyboard { try install(storyboard,owner:cpu.x[0]) }
         cpu.x[2] = try make("UIApplication")
         cpu.x[3] = 0
-        let launch = try method(delegate,"application:didFinishLaunchingWithOptions:")
-        try cpu.execute(launch,call:dispatch)
+        if let launch = try method(delegate,"application:didFinishLaunchingWithOptions:") {
+            try cpu.execute(launch,call:dispatch)
+        } else if storyboard != nil {
+            cpu.x[0] = 1
+        } else { throw Stop("起動メソッドがありません") }
+        let launched = cpu.x[0]
+        for (controller,setter,value) in pendingOutlets {
+            try invoke(controller,setter,value)
+        }
+        if let controller = attributes[visible]?["setRootViewController:"] {
+            try invoke(controller,"viewDidLoad",0,optional:true)
+        }
+        cpu.x[0] = launched
         var frame = try snapshot()
         if !actions.isEmpty { frame.session = GuestSession(self) }
         return frame
     }
-    func tap(_ button: Int) throws -> Frame {
-        guard let action = actions[button],
-              let cls = classes.first(where: { $0.value == type(action.target) })?.key
-        else { throw Stop("未対応のボタン操作です") }
+    private func invoke(_ target:Int, _ selector:String, _ argument:Int, optional:Bool = false) throws {
+        guard let cls = classes.first(where: { $0.value == type(target) })?.key,
+              let entry = try method(cls,selector) else {
+            if optional { return }
+            throw Stop("メソッドがありません [\(type(target)) \(selector)]")
+        }
         cpu.x[31] = cpu.low + cpu.stack.count - 256
-        cpu.x[0] = action.target
-        cpu.x[2] = button
+        cpu.x[0] = target
+        cpu.x[2] = argument
         cpu.x[3] = 0
-        let entry = try method(cls,action.selector)
         try cpu.execute(entry,call:dispatch)
+    }
+    func tap(_ button: Int) throws -> Frame {
+        guard let action = actions[button] else { throw Stop("未対応のボタン操作です") }
+        try invoke(action.target,action.selector,button)
         return try snapshot()
     }
     private func snapshot() throws -> Frame {

@@ -62,7 +62,8 @@ struct Library: Sendable {
     }
     func run(_ item: Item, input: UInt32) throws -> Frame {
         let archive = try Archive(url: folder(item.id).appendingPathComponent("app.ipa"), accessMode: .read)
-        let folder = String(item.executable.prefix(through:item.executable.lastIndex(of:"/") ?? item.executable.startIndex))
+        guard let slash = item.executable.lastIndex(of:"/") else { throw Stop("実行ファイル名が不正です") }
+        let folder = String(item.executable[...slash])
         let plist = try read(archive,folder+"Info.plist",limit:4<<20)
         let info = try PropertyListSerialization.propertyList(from:plist,format:nil) as? [String:Any]
         var storyboard: Storyboard?

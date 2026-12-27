@@ -13,22 +13,23 @@ final class SwiftGuestTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let store = Library(root:root)
-        for name in ["SwiftTap","Story"] {
+        for name in ["SwiftTap","Story","Outlet"] {
             let input = URL(fileURLWithPath:path).appendingPathComponent(name+".ipa")
             let app = try store.add(input)
             let initial = try store.run(app,input:0)
             let before = try XCTUnwrap(initial.screen)
             let button = try XCTUnwrap(before.labels.last?.button)
-            XCTAssertEqual(before.labels.last?.text,name == "Story" ? "Press here" : "Swift button")
-            if name == "Story" {
-                XCTAssertEqual(before.labels.first?.text,"Swift + Storyboard")
+            XCTAssertEqual(before.labels.last?.text,name != "SwiftTap" ? "Press here" : "Swift button")
+            if name != "SwiftTap" {
+                XCTAssertEqual(before.labels.first?.text,name == "Story" ? "Swift + Storyboard" : "Ready")
                 XCTAssertEqual(before.labels.first?.fontSize,25)
                 XCTAssertEqual(before.background,"#0F213BFF")
             }
             let session = try XCTUnwrap(initial.session)
             let next = try await session.tap(button)
             let after = try XCTUnwrap(next.screen)
-            XCTAssertEqual(after.labels.last?.text,name == "Story" ? "Storyboard tapped" : "Swift tapped")
+            XCTAssertEqual(after.labels.last?.text,name != "SwiftTap" ? "Storyboard tapped" : "Swift tapped")
+            if name == "Outlet" { XCTAssertEqual(after.labels.first?.text,"Action received") }
             XCTAssertGreaterThan(next.steps,initial.steps)
             let copy = store.folder(app.id).appendingPathComponent("app.ipa")
             XCTAssertEqual(try Data(contentsOf:input),try Data(contentsOf:copy))

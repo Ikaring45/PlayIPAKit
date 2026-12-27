@@ -4,6 +4,7 @@ struct Storyboard {
     struct Element {
         var label: GuestLabel
         var selector: String?
+        var outlet: String?
         let isButton: Bool
     }
     let controller: String
@@ -34,6 +35,16 @@ struct Storyboard {
                   target == "IBFilesOwner" || target.hasPrefix("UpstreamPlaceholder-") else { continue }
             events[source] = name
         }
+        var outlets = [Int:String]()
+        for link in nib.records where link.type == "UIRuntimeOutletConnection" {
+            if let key = nib.string(link.ref("UILabel")), key != "view",
+               let source = nib[link.ref("UISource")],
+               let owner = nib.string(source.ref("UIProxiedObjectIdentifier")),
+               owner == "IBFilesOwner" || owner.hasPrefix("UpstreamPlaceholder-"),
+               let id = link.ref("UIDestination") {
+                outlets[id] = key
+            }
+        }
         let ids = nib.members(root.ref("UISubviews"))
         guard ids.count <= 1024 else { throw Stop("ビュー数超過") }
         for id in ids {
@@ -60,7 +71,7 @@ struct Storyboard {
                 label.alignment = Int(max(0,min(4,item.number("UITextAlignment"))))
                 label.color = nib.color(item.ref("UITextColor")) ?? "blackColor"
             }
-            elements.append(Element(label:label,selector:events[id],isButton:isButton))
+            elements.append(Element(label:label,selector:events[id],outlet:outlets[id],isButton:isButton))
         }
     }
 }
@@ -110,6 +121,10 @@ extension UIKitGuest {
         for element in scene.elements {
             let id = try make(element.isButton ? "UIButton" : "UILabel")
             labels[id] = element.label
+            if let key = element.outlet, !key.isEmpty {
+                let setter = "set" + key.prefix(1).uppercased() + key.dropFirst() + ":"
+                pendingOutlets.append((controller,setter,id))
+            }
             if let selector = element.selector {
                 labels[id]?.button = id
                 actions[id] = (controller,selector)

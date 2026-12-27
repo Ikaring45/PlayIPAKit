@@ -1,0 +1,22 @@
+name: Outlets
+on: workflow_dispatch
+jobs:
+  compile:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          app=Payload/Outlet.app
+          mkdir -p "$app/Base.lproj"
+          sed 's/Prism/Outlet/g;s/example.prism/example.outlet/g' Examples/Info.plist > "$app/Info.plist"
+          plutil -insert MinimumOSVersion -string "16.0" "$app/Info.plist"
+          plutil -insert UIMainStoryboardFile -string Main "$app/Info.plist"
+          sed 's/customModule="Story"/customModule="Outlet"/;s@</viewController>@<connections><outlet property="statusLabel" destination="fAa-Zy-9sP" id="Fst-Bv-sji"/></connections></viewController>@' Examples/Main.storyboard > Outlet.storyboard
+          xcrun --sdk iphoneos swiftc -parse-as-library -O -module-name Outlet -target arm64-apple-ios16.0 -D STORY -D OUTLET Examples/SwiftApp.swift -o "$app/Outlet"
+          xcrun ibtool --compile "$app/Base.lproj/Main.storyboardc" --module Outlet --target-device iphone --minimum-deployment-target 16.0 Outlet.storyboard
+          codesign --force --sign - "$app"
+          zip -r Outlet.ipa "$app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Outlet
+          path: 'Outlet.ipa'

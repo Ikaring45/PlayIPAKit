@@ -27,9 +27,20 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
 #if STORY
 final class ViewController: UIViewController {
+    #if OUTLET
+    @IBOutlet weak var statusLabel: UILabel!
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        statusLabel.text = "Ready"
+    }
+    #endif
     @IBAction func showMessage(_ sender: UIButton) {
         sender.setTitle("Storyboard tapped", for: .normal)
         sender.backgroundColor = .systemPurple
+        #if OUTLET
+        statusLabel.text = "Action received"
+        #endif
     }
 }
 #endif
+

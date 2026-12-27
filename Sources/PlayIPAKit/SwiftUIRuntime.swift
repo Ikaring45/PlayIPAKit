@@ -10,6 +10,8 @@ final class SwiftUIRuntime {
     var specializations = Set<Int>()
     var genericClasses = [Int:[Int:Int]]()
     var existentialTypes = [Int:Int]()
+    var swiftProtocols = [Int:(descriptor:Int,classOnly:Bool)]()
+    var protocolTypes = [Int:Int]()
     var anyMetadata = [String:Int]()
     var optionalObject = 0, nullObject = 0
     var emptySet = 0
@@ -236,6 +238,10 @@ extension UIKitGuest {
             cpu.x[0] = cls
             cpu.x[1] = 0 // MetadataState.complete
         case "_swift_getTypeByMangledNameInContext2", "_swift_getTypeByMangledNameInContext","_swift_getTypeByMangledNameInContextInMetadataState":
+            if let target = try swiftProtocolType(reference:x[0],length:x[1]) {
+                cpu.x[0] = target
+                return true
+            }
             if let cls = try objcGenericClass(reference:x[0],length:x[1]) {
                 cpu.x[0] = cls
                 return true
@@ -264,6 +270,11 @@ extension UIKitGuest {
             }
             cpu.x[0] = storage+8
         case "PlayIPA.destroy": break
+        case "PlayIPA.protocolCopy", "PlayIPA.classProtocolCopy":
+            let size = symbol == "PlayIPA.protocolCopy" ? 40 : 16
+            for i in stride(from:0,to:size,by:8) {
+                try cpu.write(x[0] &+ i,cpu.read(x[1] &+ i,8),8)
+            }
         case "PlayIPA.copy":
             for i in stride(from:0,to:32,by:8) {
                 try cpu.write(x[0] &+ i,cpu.read(x[1] &+ i,8),8)
@@ -298,7 +309,9 @@ extension UIKitGuest {
             try cpu.write(x[8],value,8)
         case "_swift_allocObject":
             guard (0...512).contains(x[1]) else { throw Stop("Swift オブジェクト容量超過") }
-            let obj = try make("Swift.Context")
+            // Swift allocates both closure contexts and ordinary class instances
+            // here. Preserve the class for guest Objective-C method lookup.
+            let obj = try make(classes[x[0]] ?? "Swift.Context")
             try cpu.write(obj,x[0],8)
             cpu.x[0] = obj
         case "_dispatch_once":
@@ -355,6 +368,12 @@ extension UIKitGuest {
             } else { cpu.x[0] = value }
         case "PlayIPA.objectCopy":
             try cpu.write(x[0],cpu.read(x[1],8),8)
+        case "PlayIPA.storeReferenceTag":
+            guard x[2] == 1, x[1] == 0 || x[1] == 1 else { throw Stop("未対応の Swift 列挙型タグ") }
+            if x[1] == 1 { try cpu.write(x[0],0,8) }
+        case "PlayIPA.loadReferenceTag":
+            guard x[1] == 1 else { throw Stop("未対応の Swift 列挙型タグ") }
+            cpu.x[0] = try cpu.read(x[0],8) == 0 ? 1 : 0
         case "PlayIPA.objectTag":
             cpu.x[0] = try cpu.read(x[0],8) == 0 ? 1 : 0
         case "_$ss9_typeName_9qualifiedSSypXp_SbtF":

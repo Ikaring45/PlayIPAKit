@@ -5,6 +5,16 @@ extension UIKitGuest {
     // witness-table pointer. An import slot cannot double as this record:
     // adding one word to a GOT entry would alias the next imported symbol.
     func installAnyMetadata() throws {
+        var tables = [String:Int]()
+        for (slot,name) in image.imports where image.relocated[slot] == slot &&
+            (name == "_$sBOWV" || name == "_$sBoWV") {
+            if tables[name] == nil {
+                let backing = try make("Swift.ReferenceWitnesses")
+                try installReferenceTable(backing)
+                tables[name] = backing+128
+            }
+            image.relocated[slot] = tables[name]
+        }
         for (slot,name) in image.imports where image.relocated[slot] == slot &&
             (name == "_$sypN" || name == "_$syXlN") {
             if ui.anyMetadata[name] == nil {
@@ -28,6 +38,38 @@ extension UIKitGuest {
         for (name,slot) in ui.anyMetadata { image.imports[slot+8] = name }
     }
 
+    // One Swift protocol referenced by a direct or indirect context descriptor
+    // and the mangling suffix "_p". ObjC protocols use a different layout.
+    func swiftProtocolType(reference:Int,length:Int) throws -> Int? {
+        guard length == 7, let kind = try? image.load(reference,1),
+              kind == 1 || kind == 2, try image.load(reference &+ 5,2) == 0x705f else { return nil }
+        let slot = reference &+ 1
+        let delta = Int(Int32(truncatingIfNeeded:try image.load(slot,4)))
+        guard delta != 0 else { return nil }
+        let desc = try kind == 1 ? slot &+ delta : image.load(slot &+ delta)
+        if let existing = ui.protocolTypes[desc] { return existing }
+        guard desc != 0, image.imports[desc] == nil else { return nil }
+        let flags = try image.load(desc,4)
+        guard flags & 31 == 3, flags & 0xfc0000 == 0 else { return nil }
+        let classOnly = flags & 0x10000 == 0
+        let size = classOnly ? 16 : 40
+        let storage = try make("Swift.ProtocolType"), metadata = storage+8, table = storage+128
+        try installWitnesses(storage,optional:false)
+        let operation = classOnly ? 0x500000138 : 0x500000130
+        image.imports[operation] = classOnly ? "PlayIPA.classProtocolCopy" : "PlayIPA.protocolCopy"
+        for i in [0,2,3,4,5] { try cpu.write(table+i*8,operation,8) }
+        try cpu.write(table+64,size,8)
+        try cpu.write(table+72,size,8)
+        try cpu.write(table+80,classOnly ? 0x10007 : 0x30007,4)
+        try cpu.write(metadata,0x303,8)
+        try cpu.write(metadata+8,classOnly ? 1 : 0x80000001,4)
+        try cpu.write(metadata+12,1,4)
+        try cpu.write(metadata+16,desc,8)
+        ui.swiftProtocols[metadata] = (desc,classOnly)
+        ui.protocolTypes[desc] = metadata
+        return metadata
+    }
+
     func guestObjectType(_ object:Int) throws -> Int {
         let kind = type(object)
         // Objective-C class records do not have a Swift value witness pointer
@@ -42,6 +84,16 @@ extension UIKitGuest {
         ui.bridgedClasses[kind] = metadata
         objects[metadata] = kind
         return metadata
+    }
+
+    func installReferenceTable(_ storage:Int) throws {
+        try installWitnesses(storage,optional:false)
+        let table = storage+128
+        image.imports[0x500000140] = "PlayIPA.loadReferenceTag"
+        image.imports[0x500000148] = "PlayIPA.storeReferenceTag"
+        try cpu.write(table+48,0x500000140,8)
+        try cpu.write(table+56,0x500000148,8)
+        try cpu.write(table+84,1,4)
     }
 
     func installWitnesses(_ storage:Int, optional:Bool) throws {

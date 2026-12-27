@@ -48,6 +48,12 @@ extension UIKitGuest {
     func guestDirectory(_ directory:Int) -> String? {
         [5:"/App/Library",9:"/App/Documents",13:"/App/Library/Caches",14:"/App/Library/Application Support"][directory]
     }
+    func numberValue(_ id:Int) throws -> Int? {
+        if let number = collection.numbers[id] { return number }
+        guard let section = image.sections["__objc_intobj"], id >= section.address,
+              id <= section.address + section.size - 24, (id-section.address)%24 == 0 else { return nil }
+        return try image.load(id+16)
+    }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
         if kind == "NSTimer" || kind == "NSRunLoop", try timerCall(selector,object,kind,arg) { return true }
         if kind == "NSURLRequest" || kind == "NSMutableURLRequest" {
@@ -59,12 +65,6 @@ extension UIKitGuest {
         if kind == "NSURLSessionConfiguration" { return try configurationCall(selector,object,arg) }
         if kind.hasPrefix("BG"), try backgroundCall(selector,object,kind,arg) { return true }
         let second = cpu.x[3]
-        func numberValue(_ id:Int) throws -> Int? {
-            if let number = collection.numbers[id] { return number }
-            guard let section = image.sections["__objc_intobj"], id >= section.address,
-                  id <= section.address + section.size - 24, (id-section.address)%24 == 0 else { return nil }
-            return try image.load(id+16)
-        }
         func key(_ id:Int) throws -> String {
             if let number = try numberValue(id) { return "n" + String(number) }
             if classIDs[type(id)] != nil || classes[id] != nil { return "p" + String(id) }
@@ -128,6 +128,10 @@ extension UIKitGuest {
             return url
         }
         switch (kind,selector) {
+        case ("NSData","init"), ("NSMutableData","init"):
+            collection.data[object] = Data()
+            attributes[object]?["bytes"] = nil
+            cpu.x[0] = object
         case ("NSMutableData","dataWithLength:"), ("NSMutableData","initWithLength:"),
              ("NSMutableData","dataWithCapacity:"), ("NSMutableData","initWithCapacity:"), ("NSMutableData","data"):
             let size = selector.hasSuffix("Length:") ? arg : 0
@@ -1320,6 +1324,15 @@ extension UIKitGuest {
             let value = try collection.floating[id] ?? Double(numberValue(id) ?? 0)
             cpu.fp[0] = selector.hasPrefix("float") ? Int(Float(value).bitPattern) : Int(truncatingIfNeeded:value.bitPattern)
             cpu.fpHigh[0] = 0
+        case ("NSNumber","stringValue"), ("NSNumber","description"):
+            guard let value = try numberValue(object) else { return false }
+            let result:String
+            if let real = collection.floating[object] {
+                result = collection.numberTypes[object] == 102 ? NSNumber(value:Float(real)).stringValue : NSNumber(value:real).stringValue
+            } else if collection.numberTypes[object] == 81 {
+                result = String(UInt(bitPattern:value))
+            } else { result = String(value) }
+            cpu.x[0] = try property(result)
         case ("NSNumber","objCType"):
             guard try numberValue(object) != nil else { return false }
             let code = collection.numberTypes[object] ?? 113 // q

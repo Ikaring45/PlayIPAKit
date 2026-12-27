@@ -28,8 +28,8 @@ extension UIKitGuest {
     }
 
     // A symbolic reference followed by ySo<length><ObjC protocol>_pG.
-    // Restrict specialization to single-parameter, non-resilient NSObject
-    // subclasses with no stored fields or extra generic requirements.
+    // Specialize only known non-resilient layouts with a single parameter
+    // and no extra generic requirements.
     func objcGenericClass(reference p:Int,length:Int) throws -> Int? {
         guard (13...512).contains(length), let kind = try? image.load(p,1),
               kind == 1 || kind == 2, try image.load(p &+ 5,1) == 121 else { return nil }
@@ -50,11 +50,41 @@ extension UIKitGuest {
         guard desc != 0, image.imports[desc] == nil else { return nil }
         let flags = try image.load(desc,4)
         guard flags & 0x1f == 16, flags & 0x80 != 0, flags & 0x70000000 == 0,
-              try image.load(desc+24,4) == 3, try image.load(desc+36,4) == 0,
+              try image.load(desc+24,4) == 3,
               try image.load(desc+52,4) == 1, try image.load(desc+56,4) == 1,
               try image.load(desc+60,1) == 0x80 else { return nil }
         let parent = try relative(desc+20)
-        guard parent != 0, try image.cString(parent) == "So8NSObjectC" else { return nil }
+        let native = parent == 0
+        if native {
+            // A native root class with a thick () -> T closure, an ObjC
+            // reference and a two-case enum containing T or no payload.
+            // Only accept a field table whose layout can be proved here.
+            guard try image.load(desc+28,4) == 15, try image.load(desc+36,4) == 3,
+                  try image.load(desc+40,4) == 11 else { return nil }
+            let fields = try relative(desc+16)
+            guard fields != 0, try image.load(fields+8,4) == 0x000c0001,
+                  try image.load(fields+12,4) == 3,
+                  try image.cString(relative(fields+20)) == "xyc" else { return nil }
+            let ref = try image.cString(relative(fields+32))
+            let digits = ref.dropFirst(2).prefix(while:{ $0.isNumber })
+            guard ref.hasPrefix("So"), ref.hasSuffix("C"), !digits.isEmpty,
+                  Int(digits) == ref.utf8.count-3-digits.count else { return nil }
+            let payload = try relative(fields+44)
+            guard payload != 0, try image.load(payload,1) == 1,
+                  try image.cString(payload+5) == "yx_G" else { return nil }
+            let enumDesc = try relative(payload+1)
+            guard enumDesc != 0, try image.load(enumDesc,4) & 0x9f == 0x92,
+                  try image.load(enumDesc+20,4) == 1, try image.load(enumDesc+24,4) == 1 else { return nil }
+            let cases = try relative(enumDesc+16)
+            guard cases != 0, try image.load(cases+8,4) == 0x000c0002, try image.load(cases+12,4) == 2,
+                  try image.load(cases+32,4) == 0 else { return nil }
+            let one = try image.cString(relative(cases+20))
+            let label = one.dropFirst().prefix(while:{ $0.isNumber })
+            guard one == "x" || (one.hasPrefix("x") && one.hasSuffix("_t") &&
+                Int(label) == one.utf8.count-3-label.count) else { return nil }
+        } else {
+            guard try image.load(desc+36,4) == 0, try image.cString(parent) == "So8NSObjectC" else { return nil }
+        }
         let positive = try image.load(desc+28,4), immediate = try image.load(desc+32,4)
         guard (11...16).contains(positive), positive-immediate == 10 else { return nil }
         let module = try relative(desc+4)
@@ -73,14 +103,14 @@ extension UIKitGuest {
         let classOffset = try image.load(pattern+24,2), metaOffset = try image.load(pattern+28,2)
         guard extra != 0, classOffset+9 <= words, metaOffset+9 <= words else { return nil }
         let classRO = extra+8*classOffset, metaRO = extra+8*metaOffset
-        guard try image.load(classRO+8,4) == 8, try image.load(metaRO,4) & 1 == 1 else { return nil }
+        guard try image.load(classRO+8,4) == (native ? 40 : 8), try image.load(metaRO,4) & 1 == 1 else { return nil }
         try indexGuestProtocols()
         guard let proto = protocolIDs[protoName] else { throw Stop("未登録の Objective-C プロトコル " + protoName) }
         let argument:Int
         if let known = ui.existentialTypes[proto] { argument = known }
         else {
             let backing = try make("Swift.Existential")
-            try installWitnesses(backing,optional:false)
+            try installReferenceTable(backing)
             argument = backing+8
             try cpu.write(argument,0x303,8)
             try cpu.write(argument+12,1,4)
@@ -97,21 +127,26 @@ extension UIKitGuest {
         }
         let base = image.imports.first(where:{ $0.value == "_OBJC_CLASS_$_NSObject" })?.key ?? 0
         try pointer(cls,meta)
-        try pointer(cls+8,base)
+        try pointer(cls+8,native ? 0 : base)
         try pointer(cls+32,classRO | 2)
         try pointer(meta,meta)
         try pointer(meta+8,0)
         try pointer(meta+32,metaRO)
         try cpu.write(cls+40,image.load(pattern+20,4),4)
-        try cpu.write(cls+48,8,4)
+        try cpu.write(cls+48,native ? 48 : 8,4)
         try cpu.write(cls+52,7,2)
         try cpu.write(cls+56,(positive+3)*8,4)
         try cpu.write(cls+60,24,4)
         try pointer(cls+64,desc)
         try pointer(cls+80,argument)
+        if native {
+            try cpu.write(cls+88,16,8)
+            try cpu.write(cls+96,32,8)
+            try cpu.write(cls+104,40,8)
+        }
         if flags & 0x80000000 != 0 {
             let start = try image.load(desc+64,4), count = try image.load(desc+68,4)
-            guard count == 0 || (start >= 11 && start+count <= positive) else { throw Stop("Swift 仮想関数表の範囲外") }
+            guard count == 0 || (start >= (native ? 14 : 11) && start+count <= positive) else { throw Stop("Swift 仮想関数表の範囲外") }
             for i in 0..<count { try pointer(cls+8*(start+i),relative(desc+76+8*i)) }
         }
         classIDs[name] = cls

@@ -559,7 +559,7 @@ final class UIKitGuest {
             if ["charValue","unsignedCharValue","shortValue","unsignedShortValue",
                 "intValue","unsignedIntValue","boolValue","integerValue","unsignedIntegerValue",
                 "longValue","unsignedLongValue","longLongValue","unsignedLongLongValue","floatValue",
-                "doubleValue","objCType","isEqualToNumber:","isEqual:","copy","copyWithZone:"].contains(selector) {
+                "doubleValue","stringValue","objCType","isEqualToNumber:","isEqual:","copy","copyWithZone:"].contains(selector) {
                 return true
             }
         }
@@ -714,7 +714,7 @@ final class UIKitGuest {
     private func allocateGuest(_ kind:String,initialize:Bool,zone:Int = 0) throws {
         guard let cls = classIDs[kind] else {
             cpu.x[0] = try make(kind)
-            if initialize && kind == "NSUUID" { _ = try foundation("init",cpu.x[0],kind,0) }
+            if initialize && ["NSUUID","NSData","NSMutableData","NSURLComponents"].contains(kind) { _ = try foundation("init",cpu.x[0],kind,0) }
             return
         }
         if let entry = try inheritedMethod(cls,"allocWithZone:",isClass:true) {
@@ -1010,6 +1010,41 @@ final class UIKitGuest {
                     break
                 }
             }
+        case "_swift_dynamicCast":
+            // Only reference payloads are supported. All references live
+            // until the guest session ends, including consumed source values.
+            let source = cpu.x[1], target = cpu.x[3], flags = cpu.x[4]
+            let dynamic = try image.imports[arg] == "_$sypN" ? cpu.read(source &+ 24,8) : arg
+            guard flags & ~7 == 0, dynamic != 0,
+                  image.imports[dynamic] == "_$syXlN" || classes[dynamic] != nil ||
+                  ui.bridgedClasses.values.contains(dynamic) || ui.existentialTypes.values.contains(dynamic)
+            else { throw Stop("未対応の Swift キャスト元") }
+            let object = try cpu.read(source,8)
+            guard object != 0, type(object) != "?" else { throw Stop("Swift キャスト元が無効です") }
+            let success:Bool
+            if let proto = ui.swiftProtocols[target] {
+                let metadata = try guestObjectType(object)
+                let witness = try classWitness(metadata:metadata,protocolDescriptor:proto.descriptor)
+                success = witness != 0
+                if success {
+                    if proto.classOnly { try cpu.write(id &+ 8,witness,8) }
+                    else {
+                        try cpu.write(id &+ 8,0,8)
+                        try cpu.write(id &+ 16,0,8)
+                        try cpu.write(id &+ 24,metadata,8)
+                        try cpu.write(id &+ 32,witness,8)
+                    }
+                }
+            } else if let proto = ui.existentialTypes.first(where:{ $0.value == target })?.key {
+                success = try conforms(object,to:proto)
+            } else if image.imports[target] == "_$syXlN" { success = true }
+            else if classes[target] != nil || ui.bridgedClasses.values.contains(target) ||
+                      image.imports[target]?.hasPrefix("_OBJC_CLASS_$_") == true {
+                success = try matches(object,target)
+            } else { throw Stop("未対応の Swift キャスト先") }
+            if success { try cpu.write(id,object,8) }
+            else if flags & 1 != 0 { throw Stop("Swift の強制キャストに失敗しました") }
+            cpu.x[0] = success ? 1 : 0
         case "_swift_dynamicCastObjCClass", "_swift_dynamicCastClass":
             cpu.x[0] = kind == type(cpu.x[1]) ? id : 0
         case "_swift_getObjectType":
@@ -1052,6 +1087,13 @@ final class UIKitGuest {
                 try cpu.write(cpu.x[1] &+ 8,hi,8)
                 cpu.x[0] = 1
             } else { cpu.x[0] = lo; cpu.x[1] = hi }
+        case "_$sSD10FoundationE19_bridgeToObjectiveCSo12NSDictionaryCyF":
+            guard image.imports[id] == "__swiftEmptyDictionarySingleton", try cpu.read(id &+ 16,8) == 0 else {
+                throw Stop("空の Swift 辞書以外は NSDictionary に変換できません")
+            }
+            let result = try make("NSDictionary")
+            collection.dictionaries[result] = [:]
+            cpu.x[0] = result
         case "_$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF":
             let result = try make("NSString")
             stringValues[result] = try swiftString(id,cpu.x[1])

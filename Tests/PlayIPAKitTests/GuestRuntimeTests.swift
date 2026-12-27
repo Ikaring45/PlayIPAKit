@@ -648,6 +648,16 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(try g.cpu.read(dictionary+16,8),0)
         XCTAssertEqual(try g.cpu.read(dictionary+64,8),~1)
         XCTAssertEqual(try g.cpu.read(set+56,8),~1)
+        let bridge = "_$sSD10FoundationE19_bridgeToObjectiveCSo12NSDictionaryCyF"
+        g.cpu.x[0] = dictionary
+        try g.dispatch(bridge)
+        XCTAssertEqual(g.type(g.cpu.x[0]),"NSDictionary")
+        XCTAssertEqual(g.collection.dictionaries[g.cpu.x[0]]?.count,0)
+        g.cpu.x[0] = array
+        XCTAssertThrowsError(try g.dispatch(bridge))
+        g.cpu.x[0] = dictionary
+        try g.cpu.write(dictionary+16,1,8)
+        XCTAssertThrowsError(try g.dispatch(bridge))
     }
 
     func testGuestGenericObjCClassDispatch() throws {
@@ -693,6 +703,11 @@ final class GuestRuntimeTests: XCTestCase {
             put(record+4,size)
             put(record+8,size)
         }
+        put(extra+40+40,base+656,8)
+        put(656,1,8)
+        put(664,base+576,8)
+        put(584,base+680,8)
+        string(680,"Probe")
         put(extra+40+32,base+methods,8)
         put(methods,24)
         put(methods+4,1)
@@ -738,6 +753,90 @@ final class GuestRuntimeTests: XCTestCase {
         g.cpu.continuation = nil
         try g.cpu.execute(entry,call:g.dispatch)
         XCTAssertEqual(g.cpu.x[0],42)
+
+        g.cpu.x[0] = metadata
+        g.cpu.x[1] = 16
+        try g.dispatch("_swift_allocObject")
+        let object = g.cpu.x[0]
+        XCTAssertEqual(g.objects[object],g.classes[metadata])
+        let src = try g.cpu.reserve(32), dest = try g.cpu.reserve(8)
+        try g.bridgeObject(object,into:src)
+        g.image.imports[base+536] = "_$sypN"
+        func cast(_ target:Int,flags:Int = 6) throws -> Int {
+            g.cpu.x[0] = dest
+            g.cpu.x[1] = src
+            g.cpu.x[2] = base+536
+            g.cpu.x[3] = target
+            g.cpu.x[4] = flags
+            try g.dispatch("_swift_dynamicCast")
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try cast(metadata,flags:0),1)
+        XCTAssertEqual(try g.cpu.read(dest,8),object)
+        let existential = try g.cpu.read(metadata+80,8)
+        XCTAssertEqual(try cast(existential),1)
+        XCTAssertEqual(try g.cpu.read(dest,8),object)
+        try g.cpu.write(dest,77,8)
+        g.image.imports[base+544] = "_OBJC_CLASS_$_NSString"
+        XCTAssertEqual(try cast(base+544),0)
+        XCTAssertEqual(try g.cpu.read(dest,8),77)
+        XCTAssertThrowsError(try cast(base+544,flags:1))
+        XCTAssertThrowsError(try cast(0))
+
+    }
+
+    func testSwiftProtocolCastLayouts() throws {
+        for classOnly in [true,false] {
+            let base = 4096
+            var data = Data(count:32+512)
+            func put(_ offset:Int,_ value:Int,_ size:Int = 4) {
+                for i in 0..<size { data[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+            }
+            put(32,base+128+2,8)
+            put(64,base+208,8)
+            put(256,32)
+            put(288,64+1)
+            put(292,208-292)
+            put(296,416-296)
+            put(352,base+384,8)
+            put(384,classOnly ? 3 : 0x10003)
+            put(416,base+288,8)
+            put(448,2,1)
+            put(449,352-449)
+            put(453,0x705f,2)
+            put(456,1,1)
+            put(457,384-457)
+            put(461,0x705f,2)
+            let g = try UIKitGuest(MachImage(data))
+            g.image.segments.append((base,32,512))
+            g.image.sections["__swift5_proto"] = (base+256,4)
+            g.classes[base] = "Feature"
+            g.classIDs["Feature"] = base
+            let object = try g.make("Feature")
+            let metadata = try g.guestObjectType(object)
+            let dest = try g.cpu.reserve(48), src = try g.cpu.reserve(8)
+            let size = classOnly ? 16 : 40
+            try g.cpu.write(src,object,8)
+            try g.cpu.write(dest+size,42,8)
+            g.image.imports[base+480] = "_$syXlN"
+            g.cpu.x[0] = base+448
+            g.cpu.x[1] = 7
+            try g.dispatch("_swift_getTypeByMangledNameInContext2")
+            let target = g.cpu.x[0]
+            XCTAssertEqual(try g.swiftProtocolType(reference:base+456,length:7),target)
+            XCTAssertEqual(try g.cpu.read(g.cpu.read(target-8,8)+64,8),size)
+            g.cpu.x[0] = dest
+            g.cpu.x[1] = src
+            g.cpu.x[2] = base+480
+            g.cpu.x[3] = target
+            g.cpu.x[4] = 6
+            try g.dispatch("_swift_dynamicCast")
+            XCTAssertEqual(g.cpu.x[0],1)
+            XCTAssertEqual(try g.cpu.read(dest,8),object)
+            if !classOnly { XCTAssertEqual(try g.cpu.read(dest+24,8),metadata) }
+            XCTAssertEqual(try g.cpu.read(dest+size-8,8),base+416)
+            XCTAssertEqual(try g.cpu.read(dest+size,8),42)
+        }
     }
 
     func testStaticClassConformance() throws {
@@ -940,6 +1039,24 @@ final class GuestRuntimeTests: XCTestCase {
         }
     }
 
+    func testGuestEmptyDataAndNumberStrings() throws {
+        let g = try guest()
+        for kind in ["NSData","NSMutableData"] {
+            g.cpu.x[0] = try g.make(kind)
+            try g.dispatch("_objc_alloc_init")
+            let result = g.cpu.x[0]
+            XCTAssertEqual(g.collection.data[result],Data())
+            XCTAssertTrue(try g.foundation("length",result,kind,0))
+            XCTAssertEqual(g.cpu.x[0],0)
+        }
+        for (name,input,expected) in [("numberWithInt:",0xffffffff,"-1"),("numberWithUnsignedLongLong:",-1,"18446744073709551615"),("numberWithBool:",1,"1"),("numberWithDouble:",0,"1.25")] {
+            g.cpu.fp[0] = Int(Double(1.25).bitPattern)
+            XCTAssertTrue(try g.foundation(name,0,"NSNumber",input))
+            XCTAssertTrue(try g.foundation("stringValue",g.cpu.x[0],"NSNumber",0))
+            XCTAssertEqual(try g.text(g.cpu.x[0]),expected)
+        }
+    }
+
     func testGuestURLComponentsCopyAndValidation() throws {
         let g = try guest()
         let kind = "NSURLComponents", original = "https://example.invalid/start?q=1"
@@ -962,6 +1079,12 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try g.foundation("setPercentEncodedQuery:",copy,kind,g.make("q=%ZZ")))
         XCTAssertTrue(try g.foundation("string",copy,kind,0))
         XCTAssertEqual(try g.text(g.cpu.x[0]),"https://example.invalid:8080/changed")
+        XCTAssertThrowsError(try g.foundation("setQueryItems:",copy,kind,port))
+        XCTAssertThrowsError(try g.foundation("setPercentEncodedPath:",copy,kind,g.make("/bad?x")))
+        XCTAssertTrue(try g.foundation("setPercentEncodedPath:",copy,kind,g.make("/a%20b/%2F")))
+        XCTAssertTrue(try g.foundation("setPercentEncodedQuery:",copy,kind,g.make("q=%26?")))
+        XCTAssertTrue(try g.foundation("string",copy,kind,0))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"https://example.invalid:8080/a%20b/%2F?q=%26?")
     }
 
     func testArrayKeyLookupAndSetOperations() throws {
@@ -1250,6 +1373,31 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try runtime.cpu.reserve(-1))
         XCTAssertThrowsError(try runtime.cpu.reserve(Int.max))
         XCTAssertThrowsError(try runtime.swiftCall("_$ss018_bridgeAnyObjectToB0yypyXlSgF"))
+    }
+
+    func testObjectWitnessTableIsNotTheNextImport() throws {
+        let g = try guest()
+        g.image.imports = [4096:"_$sBOWV",4104:"_OBJC_METACLASS_$_NSObject",4112:"_$sBOWV",4120:"_$sBoWV"]
+        for p in g.image.imports.keys { g.image.relocated[p] = p }
+        try g.installAnyMetadata()
+        let table = try g.cpu.read(4096,8)
+        XCTAssertNotEqual(table,4096)
+        XCTAssertEqual(try g.cpu.read(4112,8),table)
+        XCTAssertEqual(try g.cpu.read(4104,8),4104)
+        XCTAssertEqual(try g.cpu.read(table+64,8),8)
+        let native = try g.cpu.read(4120,8)
+        XCTAssertNotEqual(native,table)
+        for t in [native,table] {
+            let storage = try g.cpu.reserve(16)
+            try g.cpu.write(storage,42,8)
+            g.cpu.x[0] = storage+8
+            g.cpu.x[1] = storage
+            try g.cpu.execute(g.cpu.read(t+16,8),call:g.dispatch)
+            XCTAssertEqual(try g.cpu.read(storage+8,8),42)
+            g.cpu.x[0] = storage
+            try g.cpu.execute(g.cpu.read(t+8,8),call:g.dispatch)
+            XCTAssertEqual(try g.cpu.read(storage+8,8),42)
+        }
     }
 
     func testGuestAnyAddressPointsAndDynamicType() throws {

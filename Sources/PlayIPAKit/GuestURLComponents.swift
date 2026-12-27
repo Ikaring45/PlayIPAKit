@@ -16,6 +16,19 @@ extension UIKitGuest {
             collection.queryItems[result] = value
             return result
         }
+        // Foundation requires prevalidated input to the percentEncoded setters.
+        func validEncoding(_ value:String,query:Bool) -> Bool {
+            var digits = 0
+            for byte in value.utf8 {
+                if digits > 0 {
+                    guard (48...57).contains(byte) || (65...70).contains(byte) || (97...102).contains(byte) else { return false }
+                    digits -= 1
+                } else if byte == 37 { digits = 2 }
+                else if !(48...57).contains(byte) && !(65...90).contains(byte) && !(97...122).contains(byte)
+                            && !"-._~!$&'()*+,;=:@/".utf8.contains(byte) && !(query && byte == 63) { return false }
+            }
+            return digits == 0
+        }
         switch (kind,selector) {
         case ("NSURLQueryItem","queryItemWithName:value:"),("NSURLQueryItem","initWithName:value:"):
             let name = try text(arg), value = try second == 0 ? nil : text(second)
@@ -81,6 +94,7 @@ extension UIKitGuest {
             case "setQueryItems:":
                 if arg == 0 { parts.queryItems = nil }
                 else {
+                    guard ["NSArray","NSMutableArray","NSConstantArray"].contains(type(arg)) else { throw Stop("URL 項目には配列が必要です") }
                     if type(arg) == "NSConstantArray" { _ = try foundation("count",arg,"NSConstantArray",0) }
                     let refs = collection.arrays[arg] ?? []
                     guard refs.count <= 1024 else { throw Stop("URL 項目数の上限") }
@@ -93,7 +107,7 @@ extension UIKitGuest {
                     }
                 }
             case "setPort:":
-                let port = collection.numbers[arg]
+                let port = try numberValue(arg)
                 guard arg == 0 || (0...65535).contains(port ?? -1) else { throw Stop("不正なポート番号") }
                 parts.port = port
             case "setPath:","setQuery:","setFragment:","setHost:","setScheme:","setPercentEncodedQuery:","setPercentEncodedPath:":
@@ -113,12 +127,12 @@ extension UIKitGuest {
                     parts.scheme = value
                 case "setPercentEncodedQuery:":
                     if let value {
-                        guard URLComponents(string:"?" + value)?.percentEncodedQuery == value else { throw Stop("不正なクエリです") }
+                        guard validEncoding(value,query:true), URLComponents(string:"?" + value)?.percentEncodedQuery == value else { throw Stop("不正なクエリです") }
                     }
                     parts.percentEncodedQuery = value
                 default:
                     let path = value ?? ""
-                    guard URLComponents(string:"/" + path)?.percentEncodedPath == "/" + path else { throw Stop("不正な URL パスです") }
+                    guard validEncoding(path,query:false), URLComponents(string:"/x" + path)?.percentEncodedPath == "/x" + path else { throw Stop("不正な URL パスです") }
                     parts.percentEncodedPath = path
                 }
             default: return false

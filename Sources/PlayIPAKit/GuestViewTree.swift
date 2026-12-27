@@ -34,10 +34,41 @@ extension UIKitGuest {
     // Frames are local to the parent. This model assumes no transform or scroll offset.
     func storeViewFrame(_ id:Int,kind:String) throws {
         let rect = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+        var remaining = 4096
+        try applyFrame(id,kind,rect,0,&remaining)
+    }
+
+    private func applyFrame(_ id:Int,_ kind:String,_ rect:[Double],_ depth:Int,_ remaining:inout Int) throws {
+        guard depth <= 64, remaining > 0 else { throw Stop("自動サイズ変更の上限") }
+        remaining -= 1
         guard rect.allSatisfy({ $0.isFinite && abs($0) < 100000 }) else { throw Stop("不正なフレーム") }
+        let previous = viewFrames[id] ?? labels[id]?.rect
         viewFrames[id] = rect
         if kind == "UILabel" || kind == "UIButton" || labels[id] != nil {
             labels[id,default:GuestLabel()].rect = rect
+        }
+        guard let old = previous, rect[2] != old[2] || rect[3] != old[3],
+              attributes[id]?["autoresizesSubviews"] != 0 else { return }
+        for child in children[id] ?? [] {
+            guard let mask = attributes[child]?["autoresizingMask"], mask != 0,
+                  var next = viewFrames[child] ?? labels[child]?.rect else { continue }
+            for axis in 0...1 {
+                let bits = (mask >> (3*axis)) & 7
+                guard bits != 0 else { continue }
+                let delta = rect[axis+2] - old[axis+2]
+                // Flexible margins and extent share the change in proportion
+                // to their initial lengths. Split evenly if all are zero.
+                let lengths = [next[axis],next[axis+2],old[axis+2]-next[axis]-next[axis+2]]
+                let weights = (0...2).map { bits & (1 << $0) == 0 ? 0.0 : max(0,lengths[$0]) }
+                let sum = weights.reduce(0,+)
+                func share(_ i:Int) -> Double {
+                    guard bits & (1 << i) != 0 else { return 0 }
+                    return sum > 0 ? delta * weights[i] / sum : delta / Double(bits.nonzeroBitCount)
+                }
+                next[axis] += share(0)
+                next[axis+2] = max(0,next[axis+2] + share(1))
+            }
+            try applyFrame(child,type(child),next,depth+1,&remaining)
         }
     }
 
@@ -76,12 +107,14 @@ extension UIKitGuest {
     func displayedLabels(in root:Int) throws -> [GuestLabel] {
         var result = [GuestLabel]()
         var seen = Set<Int>()
-        func visit(_ id:Int,_ x:Double,_ y:Double,_ depth:Int,_ hidden:Bool) throws {
+        func visit(_ id:Int,_ x:Double,_ y:Double,_ depth:Int,_ hidden:Bool,_ interactive:Bool) throws {
             guard depth <= 64, seen.count < 4096, seen.insert(id).inserted else {
                 throw Stop("ビュー階層の上限または循環参照")
             }
             let isHidden = hidden || (attributes[id]?["setHidden:"] ?? 0) != 0
             if isHidden && layout == nil { return }
+            let enabled = attributes[id]?["interaction"] ?? (["UILabel","UIImageView"].contains(type(id)) ? 0 : 1)
+            let canInteract = interactive && enabled != 0
             let frame = viewFrames[id] ?? labels[id]?.rect
             let left = x + (depth == 0 ? 0 : frame?[0] ?? 0)
             let top = y + (depth == 0 ? 0 : frame?[1] ?? 0)
@@ -100,14 +133,14 @@ extension UIKitGuest {
                 if let color = attributes[id]?["titleColor"+String(state)] ?? attributes[id]?["titleColor0"] {
                     label.color = try displayColor(color)
                 }
-                if state & 2 != 0 { label.button = nil }
+                if !canInteract || state & 2 != 0 { label.button = nil }
                 result.append(label)
             }
             for child in children[id] ?? [] {
-                try visit(child,left,top,depth+1,isHidden)
+                try visit(child,left,top,depth+1,isHidden,canInteract)
             }
         }
-        try visit(root,0,0,0,false)
+        try visit(root,0,0,0,false,true)
         return result
     }
 }

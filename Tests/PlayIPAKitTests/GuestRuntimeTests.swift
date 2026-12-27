@@ -653,6 +653,12 @@ final class GuestRuntimeTests: XCTestCase {
         let parent = try g.make("UIView")
         try g.attachView(owner,to:parent)
         g.labels[owner]?.button = owner
+        for enabled in [0,1] {
+            XCTAssertTrue(try g.foundation("setUserInteractionEnabled:",parent,"UIView",enabled))
+            XCTAssertTrue(try g.foundation("isUserInteractionEnabled",parent,"UIView",0))
+            XCTAssertEqual(cpu.x[0],enabled)
+            XCTAssertEqual(try g.displayedLabels(in:parent).first?.button,enabled == 0 ? nil : owner)
+        }
         for (key,value,expected) in [("Enabled",0,2),("Selected",1,6),("Highlighted",1,7),
                                      ("Enabled",1,5),("Highlighted",0,4),("Selected",0,0)] {
             XCTAssertTrue(try g.foundation("set"+key+":",owner,"UIButton",value))
@@ -662,6 +668,31 @@ final class GuestRuntimeTests: XCTestCase {
             XCTAssertEqual(cpu.x[0],expected)
             XCTAssertEqual(try g.displayedLabels(in:parent).first?.button,expected & 2 == 0 ? owner : nil)
         }
+    }
+
+    func testNestedAutoresizing() throws {
+        let g = try guest()
+        let root = try g.make("UIView"), view = try g.make("UIView"), label = try g.make("UILabel")
+        func frame(_ id:Int,_ rect:[Double]) throws {
+            for (i,v) in rect.enumerated() { g.cpu.fp[i] = Int(truncatingIfNeeded:v.bitPattern) }
+            try g.storeViewFrame(id,kind:g.type(id))
+        }
+        try frame(root,[0,0,120,60])
+        try frame(view,[10,10,100,40])
+        try frame(label,[10,0,60,40])
+        try g.attachView(view,to:root)
+        try g.attachView(label,to:view)
+        XCTAssertTrue(try g.foundation("setAutoresizingMask:",view,"UIView",18))
+        XCTAssertTrue(try g.foundation("autoresizingMask",view,"UIView",0))
+        XCTAssertEqual(g.cpu.x[0],18)
+        XCTAssertTrue(try g.foundation("setAutoresizingMask:",label,"UILabel",5))
+        try frame(root,[0,0,160,80])
+        XCTAssertEqual(g.viewFrames[view],[10,10,140,60])
+        XCTAssertEqual(g.labels[label]?.rect,[20,0,60,40])
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.rect,[30,10,60,40])
+        XCTAssertTrue(try g.foundation("setAutoresizesSubviews:",root,"UIView",0))
+        try frame(root,[0,0,200,200])
+        XCTAssertEqual(g.viewFrames[view],[10,10,140,60])
     }
 
     func testCustomViewLayer() throws {

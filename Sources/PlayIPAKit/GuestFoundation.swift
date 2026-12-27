@@ -1161,6 +1161,32 @@ extension UIKitGuest {
                 let active = (arg & 255 != 0) != (bit == 2)
                 attributes[object,default:[:]]["controlState"] = active ? state | bit : state & ~bit
             } else { cpu.x[0] = (state & bit != 0) != (bit == 2) ? 1 : 0 }
+        case ("UIView","setAutoresizingMask:"), ("UIButton","setAutoresizingMask:"),
+             ("UILabel","setAutoresizingMask:"), ("UIControl","setAutoresizingMask:"),
+             ("UIScrollView","setAutoresizingMask:"), ("UIImageView","setAutoresizingMask:"),
+             ("UIWindow","setAutoresizingMask:"):
+            attributes[object,default:[:]]["autoresizingMask"] = arg & 63
+        case ("UIView","autoresizingMask"), ("UIButton","autoresizingMask"),
+             ("UILabel","autoresizingMask"), ("UIControl","autoresizingMask"),
+             ("UIScrollView","autoresizingMask"), ("UIImageView","autoresizingMask"),
+             ("UIWindow","autoresizingMask"):
+            cpu.x[0] = attributes[object]?["autoresizingMask"] ?? 0
+        case ("UIView","setAutoresizesSubviews:"), ("UIWindow","setAutoresizesSubviews:"),
+             ("UIButton","setAutoresizesSubviews:"), ("UIScrollView","setAutoresizesSubviews:"):
+            attributes[object,default:[:]]["autoresizesSubviews"] = arg & 1
+        case ("UIView","autoresizesSubviews"), ("UIWindow","autoresizesSubviews"),
+             ("UIButton","autoresizesSubviews"), ("UIScrollView","autoresizesSubviews"):
+            cpu.x[0] = attributes[object]?["autoresizesSubviews"] ?? 1
+        case ("UIView","setUserInteractionEnabled:"), ("UIWindow","setUserInteractionEnabled:"),
+             ("UILabel","setUserInteractionEnabled:"), ("UIButton","setUserInteractionEnabled:"),
+             ("UIControl","setUserInteractionEnabled:"), ("UIScrollView","setUserInteractionEnabled:"),
+             ("UIImageView","setUserInteractionEnabled:"):
+            attributes[object,default:[:]]["interaction"] = arg & 1
+        case ("UIView","isUserInteractionEnabled"), ("UIWindow","isUserInteractionEnabled"),
+             ("UILabel","isUserInteractionEnabled"), ("UIButton","isUserInteractionEnabled"),
+             ("UIControl","isUserInteractionEnabled"), ("UIScrollView","isUserInteractionEnabled"),
+             ("UIImageView","isUserInteractionEnabled"):
+            cpu.x[0] = attributes[object]?["interaction"] ?? (["UILabel","UIImageView"].contains(kind) ? 0 : 1)
         case ("UIView","backgroundColor"), ("UIWindow","backgroundColor"), ("UILabel","backgroundColor"),
              ("UIButton","backgroundColor"), ("UIControl","backgroundColor"), ("UIScrollView","backgroundColor"),
              ("UIImageView","backgroundColor"):

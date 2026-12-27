@@ -64,6 +64,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - Swift のクロージャについて、ネイティブ参照の保持・解放と、コピーした Objective-C ブロックの最後の解放時に呼ばれる処理を追跡します。完全な ARC は未実装です。シーン接続後は connectedScenes、openSessions とウィンドウ一覧を取得できます。
 - アプリ直下の .bundle の Info.plist と、アプリまたは各バンドル直下の言語別 .strings をメモリに読み込みます。対象は合計8 MiB、最大2048件です。Assets.car の読み込み、バンドル内の実行ファイルの起動には対応していません。
 - UIColor から受け取った RGBA 値を画面の文字色や背景色に反映します。
+- [autoresizingMask](https://developer.apple.com/documentation/uikit/uiview/autoresizingmask-swift.property) で指定した可変の余白と幅・高さに、親ビューのサイズの変化を元の長さに応じて分配します。親ビューの操作を無効にすると子ボタンもタップできません。
 - ゲストが layerClass で指定した CALayer のサブクラスを呼び出し、ビューとの間でフレームと表示状態を共有します。レイヤーの合成や影の描画は未対応です。UIButton の有効・選択・押下状態と、タイトルのシステムフォントのサイズ・太字を扱います。NSCache はセッション内の保存、参照、削除のみです。
 - UIView などの裏側にある CALayer のフレーム、非表示状態、親子関係をビューと共有します。allowsGroupOpacity と allowsEdgeAntialiasing には設定を保持します。Core Animation による合成、アニメーションや動画描画は未対応です。
 - NSNotificationCenter の既定のセンターから、同じゲスト内のセレクターやブロックへ同期通知を送れます。別キューへの同期配信には対応していません。

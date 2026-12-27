@@ -1,0 +1,21 @@
+name: UIKit
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for min in 13 16; do
+            app=Payload/Hello.app
+            mkdir -p "$app"
+            xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=$min.0 -O1 -fobjc-arc Examples/Hello.m -framework UIKit -framework Foundation -o "$app/Hello"
+            sed 's/Prism/Hello/g;s/example.prism/example.hello/g' Examples/Info.plist > "$app/Info.plist"
+            plutil -insert MinimumOSVersion -string "$min.0" "$app/Info.plist"
+            codesign --force --sign - "$app"
+            zip -r "Hello$min.ipa" Payload
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UIKit
+          path: '*.ipa'

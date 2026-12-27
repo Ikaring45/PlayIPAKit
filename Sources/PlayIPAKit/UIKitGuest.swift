@@ -5,6 +5,7 @@ import Darwin
 #endif
 
 struct GuestLabel {
+    var video:GuestVideo?
     var button: Int?
     // Keep the full content geometry separate from the intersection so that
     // clipping a label never recenters its text or changes layout equations.
@@ -396,6 +397,7 @@ final class UIKitGuest {
     var sceneRole = 0, connectedScene = 0
     var background = BackgroundState()
     var observation = GuestObservation()
+    var archives = GuestArchives()
     var applicationState = 1
     var classIDs = [String:Int]()
     var classes = [Int:String]()
@@ -805,8 +807,8 @@ final class UIKitGuest {
             guard classes[parent] != nil else { break }
             parent = try image.load(parent &+ 8)
         }
-        guard type(parent) == "CALayer" else { throw Stop("未対応のビュー用レイヤー " + type(target)) }
-        if target == parent { return try make("CALayer") }
+        guard type(parent) == "CALayer" || type(parent) == "AVPlayerLayer" else { throw Stop("未対応のビュー用レイヤー " + type(target)) }
+        if target == parent { return try make(type(parent)) }
         try initializeClass(target)
         cpu.continuation = nil
         try allocateGuest(type(target),initialize:true)

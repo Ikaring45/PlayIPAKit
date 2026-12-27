@@ -121,6 +121,7 @@ extension UIKitGuest {
     // Drawing and action validation use the same tree, including hidden ancestors.
     func displayedLabels(in root:Int) throws -> [GuestLabel] {
         var result = [GuestLabel]()
+        var videoCount = 0
         var seen = Set<Int>()
         func visit(_ id:Int,_ x:Double,_ y:Double,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?,_ opacity:Double,_ axHidden:Bool) throws {
             guard depth <= 64, seen.count < 4096, seen.insert(id).inserted else {
@@ -165,6 +166,35 @@ extension UIKitGuest {
                     label.button = nil
                 }
                 result.append(label)
+            }
+            if !isHidden, let backing = attributes[id]?["layer"] {
+                for layer in [backing] + (layerChildren[backing] ?? []) {
+                    guard attributes[layer]?["player"] != nil, attributes[layer]?["setHidden:"] != 1,
+                          let video = try videoForLayer(layer) else { continue }
+                    guard layout == nil else { throw Stop("動画レイヤーの制約レイアウトは未対応です") }
+                    var rect:[Double]
+                    if layer == backing {
+                        rect = [0,0,frame?[2] ?? 390,frame?[3] ?? 844]
+                    } else {
+                        guard let local = viewFrames[layer] else { continue }
+                        rect = local
+                    }
+                    rect[0] += left
+                    rect[1] += top
+                    var surface = GuestLabel()
+                    surface.rect = rect
+                    surface.clipRect = inherited
+                    surface.opacity = opacity * alpha
+                    if let bits = attributes[layer]?["alpha"], layer != backing {
+                        surface.opacity *= Double(bitPattern:UInt64(truncatingIfNeeded:bits))
+                    }
+                    guard surface.hasVisibleArea, surface.opacity > 0 else { continue }
+                    guard videoCount < 2 else { throw Stop("同時表示できる動画は2枚までです") }
+                    videoCount += 1
+                    surface.video = video
+                    surface.accessibilityHidden = true
+                    result.append(surface)
+                }
             }
             for child in children[id] ?? [] {
                 try visit(child,left,top,depth+1,isHidden,canInteract,inherited,opacity * alpha,accessibilityHidden)

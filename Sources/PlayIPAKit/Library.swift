@@ -128,8 +128,8 @@ struct Library: Sendable {
         }
     }
 
-    // Only metadata and localized strings of the app and its direct bundles
-    // enter the guest. Never materialize bundle paths on the host.
+    // Load metadata and strings, plus a separate bounded set of top-level MP4
+    // files. Never materialize guest-controlled paths on the host.
     static func resources(_ archive:Archive,folder:String,languages:[String]) throws -> [String:Data] {
         var choices = [String:Int]()
         for tag in languages.prefix(12) {
@@ -140,15 +140,23 @@ struct Library: Sendable {
         }
         var result = [String:Data](), selected = [String:Int]()
         var budget = 8 << 20
+        var movies = 16 << 20, movieCount = 0
         for entry in archive where entry.type == .file && entry.path.hasPrefix(folder) {
-            guard entry.path.hasSuffix(".strings") || entry.path.hasSuffix(".bundle/Info.plist") else { continue }
+            let movie = entry.path.suffix(4).lowercased() == ".mp4"
+            guard movie || entry.path.hasSuffix(".strings") || entry.path.hasSuffix(".bundle/Info.plist") else { continue }
             let relative = entry.path.dropFirst(folder.count)
             guard relative.utf8.count <= 512, !relative.contains("\\") else { continue }
             var parts = relative.split(separator:"/",omittingEmptySubsequences:false).map(String.init)
             guard parts.allSatisfy({ !$0.isEmpty && $0 != ".." && $0 != "." }) else { continue }
             let bundle = parts.first?.hasSuffix(".bundle") == true ? parts.removeFirst() : ""
             let key:String, rank:Int, limit:Int
-            if parts == ["Info.plist"] && !bundle.isEmpty {
+            if movie {
+                guard bundle.isEmpty, parts.count == 1, movieCount < 8, !parts[0].contains("\0"),
+                      parts[0].utf8.count <= 255, entry.uncompressedSize > 0 else { continue }
+                key = "/"+parts[0]
+                rank = 0
+                limit = movies
+            } else if parts == ["Info.plist"] && !bundle.isEmpty {
                 key = bundle
                 rank = 0
                 limit = 65536
@@ -160,7 +168,7 @@ struct Library: Sendable {
                 limit = 1 << 20
             }
             if let old = selected[key], old <= rank { continue }
-            guard result.count < 2048, entry.uncompressedSize <= UInt64(min(limit,budget)) else { continue }
+            guard result.count < 2048, entry.uncompressedSize <= UInt64(movie ? limit : min(limit,budget)) else { continue }
             var bytes = Data()
             let crc = try archive.extract(entry) { data in
                 guard data.count <= Int(entry.uncompressedSize)-bytes.count else { throw Stop("バンドル情報の展開サイズ超過") }
@@ -169,7 +177,8 @@ struct Library: Sendable {
             guard crc == entry.checksum, bytes.count == Int(entry.uncompressedSize) else {
                 throw Stop("バンドル情報が破損しています")
             }
-            budget -= bytes.count
+            if movie { movies -= bytes.count; movieCount += 1 }
+            else { budget -= bytes.count }
             result[key] = bytes
             selected[key] = rank
         }

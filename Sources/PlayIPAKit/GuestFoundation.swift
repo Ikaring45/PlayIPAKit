@@ -63,6 +63,13 @@ extension UIKitGuest {
         return try image.load(id+16)
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind == "NSKeyedArchiver" || kind == "NSKeyedUnarchiver" {
+            return try archiveCall(selector,object,kind,arg)
+        }
+        if kind == "AVPlayer" || kind == "AVPlayerItem" || kind == "AVAsset" || kind == "AVURLAsset" || kind == "AVPlayerLayer" {
+            if try videoCall(selector,object,kind,arg) { return true }
+            if kind == "AVPlayerLayer" { return try foundation(selector,object,"CALayer",arg) }
+        }
         if Self.observationCalls.contains(selector) {
             try observationCall(selector,object,arg)
             return true
@@ -598,6 +605,16 @@ extension UIKitGuest {
             }
             if mainBundle == 0 { mainBundle = try make(kind) }
             cpu.x[0] = mainBundle
+        case ("NSBundle","URLForResource:withExtension:"), ("NSBundle","pathForResource:ofType:"):
+            let name = try text(arg), ext = try text(second)
+            let file = ext.isEmpty ? name : name + "." + ext
+            guard object == mainBundle, file.lowercased().hasSuffix(".mp4"), !file.contains("/"),
+                  !file.contains("\\"), !file.contains("\0"), file.utf8.count <= 255,
+                  let app = info["CFBundleExecutable"] as? String, !app.contains("/"),
+                  let bytes = collection.bundles["/"+file] else { cpu.x[0] = 0; return true }
+            let path = "/App/"+app+".app/"+file
+            collection.files[path] = bytes
+            cpu.x[0] = try selector.hasPrefix("URL") ? fileURL(path) : property(path)
         case ("NSBundle","mainBundle"):
             if mainBundle == 0 { mainBundle = try make(kind) }
             cpu.x[0] = mainBundle
@@ -934,13 +951,6 @@ extension UIKitGuest {
         case ("NSString","length"): cpu.x[0] = try text(object).utf16.count
         case ("NSString","isEqualToString:"), ("NSString","isEqual:"):
             cpu.x[0] = try arg != 0 && text(object) == text(arg) ? 1 : 0
-        case ("NSKeyedUnarchiver","initForReadingWithData:"):
-            // Missing or empty data cannot supply a keyed archive. Never
-            // instantiate guest classes through the host NSKeyedUnarchiver.
-            guard arg == 0 || collection.data[arg]?.isEmpty == true else {
-                throw Stop("ゲストのキー付きアーカイブの読み込みは未対応です")
-            }
-            cpu.x[0] = 0
         case ("NSUserDefaults","initWithSuiteName:"):
             // Never use the host defaults or an actual app-group container.
             if arg == 0 {

@@ -1937,6 +1937,32 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertNil(g.objcProtocolArgument("So5Probe_So1NSObjectCXcG"))
     }
 
+    func testObjCAllocationInstallsStableSwiftClassMetadata() throws {
+        let base = 4096, meta = base+128, record = base+192
+        var bytes = Data(count:32+320)
+        func put(_ offset:Int,_ value:Int,_ width:Int = 8) {
+            for i in 0..<width { bytes[32+offset+i] = UInt8(truncatingIfNeeded:value >> (i*8)) }
+        }
+        put(0,meta)
+        put(32,record | 2)
+        put(96,base+304)
+        put(128+32,base+256)
+        put(192+4,8,4)
+        put(192+8,16,4)
+        let g = try UIKitGuest(MachImage(bytes))
+        g.image.segments.append((base,32,320))
+        g.classes[base] = "SwiftReceiver"
+        g.classIDs["SwiftReceiver"] = base
+        g.cpu.x[0] = base
+        try g.dispatch("_objc_alloc")
+        let instance = g.cpu.x[0]
+        let metadata = try g.cpu.read(instance,8)
+        XCTAssertEqual(metadata,base)
+        XCTAssertEqual(try g.cpu.read(metadata+96,8),base+304)
+        XCTAssertEqual(try g.cpu.read(instance+8,8),0)
+        XCTAssertEqual(try g.ro(metadata),record)
+    }
+
     func testGuestGenericObjCClassDispatch() throws {
         let base = 4096, descriptor = 64, module = 144, pattern = 224, extra = 272
         let methods = 464, selector = 496, implementation = 512

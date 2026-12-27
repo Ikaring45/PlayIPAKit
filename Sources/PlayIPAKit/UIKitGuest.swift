@@ -848,7 +848,13 @@ final class UIKitGuest {
 
     // ObjC++ runs each declaring class's constructor before -init.
     private func constructFields(_ object:Int,of cls:Int) throws {
-        if ui.specializations.contains(cls) { try cpu.write(object,cls,8) }
+        // Swift dispatch loads the class metadata from the instance's first word.
+        // The stable Swift ABI flag lives in bit 1 of class_data_bits_t.
+        if ui.specializations.contains(cls) {
+            try cpu.write(object,cls,8)
+        } else if classes[cls] != nil, try image.load(cls &+ 32) & 2 != 0 {
+            try cpu.write(object,cls,8)
+        }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc
         let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
         defer {

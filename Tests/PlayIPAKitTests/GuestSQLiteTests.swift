@@ -91,6 +91,49 @@ final class GuestSQLiteTests: XCTestCase {
         XCTAssertEqual(try call(g,"close",reopened),0)
     }
 
+    func testSQLiteSessionAndFileIsolation() throws {
+        let first = try UIKitGuest(MachImage(Data(count:32)))
+        let second = try UIKitGuest(MachImage(Data(count:32)))
+        let path = "/App/Library/db.sqlite"
+        let db = try open(first,path)
+        XCTAssertEqual(try call(first,"exec",db,string(first,"CREATE TABLE items (id INTEGER)")),0)
+        let result = try first.cpu.reserve(8)
+        for path in ["/tmp/outside.sqlite", "/App/../outside.sqlite", "file:other.db"] {
+            XCTAssertEqual(try call(first,"open",string(first,path),result),14)
+            XCTAssertEqual(try first.cpu.read(result,8),0)
+        }
+        for sql in ["ATTACH ':memory:' AS other","PRAGMA temp_store=FILE","PRAGMA writable_schema=ON"] {
+            XCTAssertEqual(try call(first,"exec",db,string(first,sql),0,0,result),23)
+            let message = try first.cpu.read(result,8)
+            XCTAssertNotEqual(message,0)
+            _ = try call(first,"free",message)
+        }
+        XCTAssertEqual(try call(first,"close",db),0)
+        let isolated = try open(second,path)
+        let query = try prepare(second,isolated,"SELECT count(*) FROM sqlite_master WHERE name='items'")
+        XCTAssertEqual(try call(second,"step",query),100)
+        XCTAssertEqual(try call(second,"column_int",query,0),0)
+        XCTAssertEqual(try call(second,"finalize",query),0)
+        XCTAssertEqual(try call(second,"close",isolated),0)
+    }
+
+    func testSQLitePrepareTailAndWorkBudget() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let db = try open(g)
+        let slot = try g.cpu.reserve(16)
+        let sql = try string(g,"SELECT 1;SELECT 2")
+        XCTAssertEqual(try call(g,"prepare_v3",db,sql,-1,0,slot,slot+8),0)
+        XCTAssertEqual(try g.cpu.read(slot+8,8),sql+9)
+        let stmt = try g.cpu.read(slot,8)
+        XCTAssertEqual(try call(g,"finalize",stmt),0)
+        let recursive = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000000) SELECT max(x) FROM n"
+        let limited = try prepare(g,db,recursive)
+        XCTAssertEqual(try call(g,"step",limited),9)
+        XCTAssertEqual(try call(g,"finalize",limited),9)
+        XCTAssertEqual(try call(g,"exec",db,string(g,"SELECT 1")),0)
+        XCTAssertEqual(try call(g,"close",db),0)
+    }
+
     func testSQLiteSyntaxErrorAndBusyClose() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let db = try open(g)

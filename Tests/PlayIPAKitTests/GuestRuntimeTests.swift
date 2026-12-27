@@ -419,6 +419,88 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.collection.arrays[set],[])
     }
 
+    func testGuestSortDescriptorPriorityAndMutation() throws {
+        let g = try guest()
+        func row(_ section:String,_ rank:Int) throws -> Int {
+            let item = try g.make("NSDictionary")
+            let title = try g.make("NSString"), number = try g.make("NSNumber")
+            g.stringValues[title] = section
+            g.collection.numbers[number] = rank
+            g.collection.dictionaries[item] = ["ssection":title,"srank":number]
+            return item
+        }
+        let a = try row("B",99), b = try row("A",2), c = try row("A",10), d = try row("A",10)
+        let source = try g.make("NSMutableArray")
+        g.collection.arrays[source] = [a,b,c,d]
+        let kind = "NSSortDescriptor", section = try g.make("section"), rank = try g.make("rank")
+        g.cpu.x[3] = 1
+        XCTAssertTrue(try g.foundation("sortDescriptorWithKey:ascending:",0,kind,section))
+        let first = g.cpu.x[0], second = try g.make(kind)
+        g.cpu.x[3] = 0
+        XCTAssertTrue(try g.foundation("initWithKey:ascending:",second,kind,rank))
+        XCTAssertEqual(g.cpu.x[0],second)
+        XCTAssertTrue(try g.foundation("key",second,kind,0))
+        XCTAssertEqual(g.cpu.x[0],rank)
+        XCTAssertTrue(try g.foundation("ascending",first,kind,0))
+        XCTAssertEqual(g.cpu.x[0],1)
+        let descriptors = try g.make("NSArray")
+        g.collection.arrays[descriptors] = [first,second]
+        XCTAssertTrue(try g.foundation("sortedArrayUsingDescriptors:",source,"NSMutableArray",descriptors))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[c,d,b,a])
+        XCTAssertEqual(g.collection.arrays[source],[a,b,c,d])
+        XCTAssertTrue(try g.foundation("sortUsingDescriptors:",source,"NSMutableArray",descriptors))
+        XCTAssertEqual(g.collection.arrays[source],[c,d,b,a])
+    }
+
+    func testGuestComponentsJoinedByString() throws {
+        let g = try guest()
+        let list = try g.make("NSArray"), separator = try g.make("NSString")
+        let label = try g.make("NSString"), number = try g.make("NSNumber")
+        g.stringValues[separator] = "・"
+        g.stringValues[label] = "新潟"
+        g.collection.numbers[number] = -21
+        let join = "componentsJoinedByString:"
+        g.collection.arrays[list] = []
+        XCTAssertTrue(try g.foundation(join,list,"NSArray",separator))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"")
+        g.collection.arrays[list] = [label,number]
+        let expected = "新潟・-21"
+        g.cpu.remainingTransfer = expected.utf8.count
+        XCTAssertTrue(try g.foundation(join,list,"NSArray",separator))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),expected)
+        XCTAssertEqual(g.cpu.remainingTransfer,0)
+        XCTAssertThrowsError(try g.foundation(join,list,"NSArray",separator))
+    }
+
+    func testGuestNestedDictionaryEquality() throws {
+        let g = try guest()
+        let left = try g.make("NSDictionary"), right = try g.make("NSMutableDictionary")
+        let a = try g.make("NSArray"), b = try g.make("NSMutableArray")
+        let title = try g.make("NSString"), copy = try g.make("NSString")
+        let first = try g.make("NSNumber"), second = try g.make("NSNumber")
+        g.stringValues[title] = "Station"
+        g.stringValues[copy] = "Station"
+        g.collection.numbers[first] = 7
+        g.collection.numbers[second] = 7
+        g.collection.arrays[a] = [title,first]
+        g.collection.arrays[b] = [copy,second]
+        g.collection.dictionaries[left] = ["sitems":a]
+        g.collection.dictionaries[right] = ["sitems":b]
+        func compare() throws -> Int {
+            XCTAssertTrue(try g.foundation("isEqualToDictionary:",left,"NSDictionary",right))
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try compare(),1)
+        g.collection.numbers[second] = 8
+        XCTAssertEqual(try compare(),0)
+        g.collection.numbers[second] = 7
+        g.collection.arrays[b] = [second,copy]
+        XCTAssertEqual(try compare(),0)
+        g.collection.arrays[b] = [copy,second]
+        g.collection.dictionaries[right] = ["sother":b]
+        XCTAssertEqual(try compare(),0)
+    }
+
     func testObjectiveCxxFieldConstruction() throws {
         var data = Data(count:32+256)
         func put(_ offset:Int,_ n:Int,_ width:Int = 8) {
@@ -706,6 +788,86 @@ final class GuestRuntimeTests: XCTestCase {
         g.cpu.x[1] = metadata
         try g.dispatch("_$ss27_bridgeAnythingToObjectiveCyyXlxlF")
         XCTAssertEqual(g.cpu.x[0],value)
+    }
+
+    func testBlockByrefSharingAndLastDispose() throws {
+        var data = Data(count:32)
+        // Copy helper returns. Dispose helper stores its cell address in a marker
+        // via ldr x9,[x0,#40], str x0,[x9], ret.
+        for var word:UInt32 in [0xd65f03c0,0xf9401409,0xf9000120,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,16))
+        let cpu = g.cpu
+        let stack = cpu.low+32, slots = try cpu.reserve(16), marker = try cpu.reserve(8)
+        try cpu.write(stack+8,stack,8)
+        try cpu.write(stack+16,1<<25,4)
+        try cpu.write(stack+20,56,4)
+        try cpu.write(stack+24,4096,8)
+        try cpu.write(stack+32,4100,8)
+        try cpu.write(stack+40,marker,8)
+        try cpu.write(stack+48,42,8)
+        for destination in [slots,slots+8] {
+            cpu.x[0] = destination
+            cpu.x[1] = stack
+            cpu.x[2] = 8
+            try g.dispatch("__Block_object_assign")
+        }
+        let a = try cpu.read(slots,8), b = try cpu.read(slots+8,8)
+        XCTAssertNotEqual(a,stack)
+        XCTAssertEqual(try cpu.read(stack+8,8),a)
+        XCTAssertEqual(try cpu.read(a+8,8),a)
+        XCTAssertEqual(a,b)
+        XCTAssertEqual(try cpu.read(a+48,8),42)
+        try cpu.write(b+48,73,8)
+        XCTAssertEqual(try cpu.read(a+48,8),73)
+        for field in [stack,a,b] {
+            XCTAssertEqual(try cpu.read(marker,8),0)
+            cpu.x[0] = field
+            cpu.x[1] = 8
+            try g.dispatch("__Block_object_dispose")
+        }
+        XCTAssertEqual(try cpu.read(marker,8),a)
+        XCTAssertThrowsError(try cpu.release(a))
+    }
+
+    func testMalformedBlockByrefSize() throws {
+        let g = try guest()
+        let cpu = g.cpu, stack = g.cpu.low+32, slot = try g.cpu.reserve(8)
+        try cpu.write(stack+8,stack,8)
+        try cpu.write(slot,77,8)
+        for (flags,size) in [(0,23),(1<<25,39),(0,4097)] {
+            try cpu.write(stack+16,flags,4)
+            try cpu.write(stack+20,size,4)
+            cpu.x[0] = slot
+            cpu.x[1] = stack
+            cpu.x[2] = 8
+            XCTAssertThrowsError(try g.dispatch("__Block_object_assign"))
+            XCTAssertEqual(try cpu.read(stack+8,8),stack)
+            XCTAssertEqual(try cpu.read(slot,8),77)
+        }
+    }
+
+    func testGuestNumberObjCType() throws {
+        let g = try guest()
+        let number = try g.make("NSNumber")
+        let cases:[(String,Int,Int,UInt8)] = [
+            ("numberWithInt:",0xfffffffe,0,UInt8(ascii:"i")),
+            ("numberWithUnsignedLongLong:",1<<40,0,UInt8(ascii:"Q")),
+            ("numberWithFloat:",0,Int(Float(1.5).bitPattern),UInt8(ascii:"f")),
+            ("numberWithDouble:",0,Int(Double(3.25).bitPattern),UInt8(ascii:"d"))
+        ]
+        for (selector,integer,fp,code) in cases {
+            g.cpu.x[0] = number
+            g.cpu.x[2] = integer
+            g.cpu.fp[0] = fp
+            try g.dispatch("_objc_msgSend$" + selector)
+            try g.dispatch("_objc_msgSend$objCType")
+            let name = g.cpu.x[0]
+            XCTAssertEqual(try g.cpu.read(name,1),Int(code))
+            XCTAssertEqual(try g.cpu.read(name+1,1),0)
+        }
     }
 
     func testDynamicBlockImplementation() throws {

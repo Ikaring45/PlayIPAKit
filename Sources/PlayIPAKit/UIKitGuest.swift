@@ -1,6 +1,6 @@
 import Foundation
 import Dispatch
-#if os(iOS)
+#if canImport(Darwin)
 import Darwin
 #endif
 
@@ -73,6 +73,73 @@ final class UIKitGuest {
     var queueSpecific = [Int:[Int:Int]]()
     var currentQueueLabel = "com.apple.main-thread"
     var inBackgroundBlock = false
+    private var byrefCounts = [Int:Int]()
+    private var copyDepth = 0
+
+    @discardableResult
+    func runBlockHelper(_ entry:Int,_ dest:Int,_ source:Int,_ argument:Int = 0) throws -> Int {
+        guard entry != 0, copyDepth < 16 else { throw Stop("ブロックのコピー処理上限") }
+        let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc, resume = cpu.continuation
+        let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
+        copyDepth += 1
+        defer {
+            copyDepth -= 1
+            cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high; cpu.pc = pc; cpu.continuation = resume
+            (cpu.zero,cpu.negative,cpu.carry,cpu.overflow) = flags
+        }
+        cpu.continuation = nil
+        cpu.x[0] = dest
+        cpu.x[1] = source
+        cpu.x[2] = argument
+        try cpu.execute(entry,call:dispatch)
+        return cpu.x[0]
+    }
+
+    private func assignBlockField(_ dest:Int,source:Int,flags:Int) throws {
+        // Captured objects live for the guest session. A captured __block
+        // variable instead needs one forwarding cell shared by all copies.
+        var value = source
+        if source != 0, flags & 128 == 0 {
+            switch flags & 15 {
+            case 3: break
+            case 7: value = try copyGuestBlock(source).1
+            case 8:
+                value = try cpu.read(source &+ 8,8)
+                if let count = byrefCounts[value] {
+                    byrefCounts[value] = count+1
+                } else {
+                    let size = try cpu.read(source &+ 20,4)
+                    let options = try cpu.read(source &+ 16,4)
+                    let helpers = options & (1<<25) != 0
+                    guard value == source, ((helpers ? 40 : 24)...4096).contains(size) else { throw Stop("不正な __block 変数") }
+                    value = try cpu.reserve(size)
+                    for i in stride(from:0,to:size,by:8) {
+                        let width = min(size-i,8)
+                        try cpu.write(value+i,cpu.read(source &+ i,width),width)
+                    }
+                    try cpu.write(value+8,value,8)
+                    try cpu.write(source &+ 8,value,8)
+                    byrefCounts[value] = 2
+                    if helpers { try runBlockHelper(cpu.read(value+24,8),value,source) }
+                }
+            default: throw Stop("未対応のブロックフィールド")
+            }
+        }
+        try cpu.write(dest,value,8)
+    }
+
+    private func disposeBlockField(_ field:Int,flags:Int) throws {
+        guard field != 0, flags & 15 == 8, flags & 128 == 0 else { return }
+        let cell = try cpu.read(field &+ 8,8)
+        guard let count = byrefCounts[cell] else { return } // Never escaped its stack frame.
+        if count > 1 { byrefCounts[cell] = count-1; return }
+        byrefCounts[cell] = nil
+        if try cpu.read(cell+16,4) & (1<<25) != 0 {
+            try runBlockHelper(cpu.read(cell+32,8),cell,0)
+        }
+        try cpu.release(cell)
+    }
+
     func copyGuestBlock(_ block:Int) throws -> (Int,Int) {
         let entry = try cpu.read(block &+ 16,8)
         let descriptor = try cpu.read(block &+ 24,8)
@@ -82,6 +149,9 @@ final class UIKitGuest {
         for i in stride(from:0,to:size,by:8) {
             let width = min(8,size-i)
             try cpu.write(copy+i,cpu.read(block &+ i,width),width)
+        }
+        if try cpu.read(block &+ 8,4) & (1<<25) != 0 {
+            try runBlockHelper(cpu.read(descriptor &+ 16,8),copy,block)
         }
         return (entry,copy)
     }
@@ -574,12 +644,23 @@ final class UIKitGuest {
         for selector in ["get"+suffix,key,"is"+suffix,"_"+key] {
             if let entry = try inheritedMethod(cls,selector,isClass:false) {
                 guard let record = methodHandles.first(where:{ $0.value.entry == entry && $0.value.key == cpu.x[1] }),
-                      let encoding = methodTypes[record.key], try image.cString(encoding).hasPrefix("@") else {
-                    throw Stop("KVC の戻り値がオブジェクトではありません")
-                }
+                      let encoding = methodTypes[record.key], let code = try image.cString(encoding).first,
+                      "@BcCsSiIlLqQ".contains(code) else { throw Stop("未対応の KVC 戻り値です") }
                 cpu.x[0] = object
                 try cpu.execute(entry,call:dispatch)
-                return cpu.x[0]
+                if code == "@" { return cpu.x[0] }
+                let ref = try make("NSNumber")
+                let value = cpu.x[0]
+                switch code {
+                case "B","C": collection.numbers[ref] = value & 255
+                case "c": collection.numbers[ref] = Int(Int8(truncatingIfNeeded:value))
+                case "S": collection.numbers[ref] = value & 65535
+                case "s": collection.numbers[ref] = Int(Int16(truncatingIfNeeded:value))
+                case "I": collection.numbers[ref] = value & 0xffffffff
+                case "i": collection.numbers[ref] = Int(Int32(truncatingIfNeeded:value))
+                default: collection.numbers[ref] = value
+                }
+                return ref
             }
         }
         throw Stop("KVC アクセサーがありません " + name + "." + key)
@@ -1469,6 +1550,26 @@ final class UIKitGuest {
                 try cpu.write(guestErrno,45,4) // Darwin ENOTSUP
                 cpu.x[0] = 0xffffffff
             }
+        case "_clock_gettime_nsec_np","_clock_gettime":
+            let clock = id & 0xffffffff
+            let ns:Int
+            #if canImport(Darwin)
+            let clocks:[Int:clockid_t] = [0:CLOCK_REALTIME, 4:CLOCK_MONOTONIC_RAW, 5:CLOCK_MONOTONIC_RAW_APPROX,
+                                         6:CLOCK_MONOTONIC, 8:CLOCK_UPTIME_RAW, 9:CLOCK_UPTIME_RAW_APPROX]
+            guard let selected = clocks[clock] else { throw Stop("未対応のクロック種別") }
+            ns = Int(clamping:clock_gettime_nsec_np(selected))
+            #else
+            switch clock {
+            case 0: ns = Int(Date().timeIntervalSince1970 * 1_000_000_000)
+            case 4,5,6,8,9: ns = Int(clamping:DispatchTime.now().uptimeNanoseconds)
+            default: throw Stop("未対応のクロック種別")
+            }
+            #endif
+            if symbol == "_clock_gettime" {
+                try cpu.write(cpu.x[1],ns / 1_000_000_000,8)
+                try cpu.write(cpu.x[1] &+ 8,ns % 1_000_000_000,8)
+                cpu.x[0] = 0
+            } else { cpu.x[0] = ns }
         case "_gettimeofday":
             guard cpu.x[1] == 0 else { throw Stop("タイムゾーン照会は未対応です") }
             let microseconds = Int(Date().timeIntervalSince1970 * 1_000_000)
@@ -1502,6 +1603,10 @@ final class UIKitGuest {
             if id >= cpu.low && id < cpu.low + cpu.stack.count {
                 cpu.x[0] = try copyGuestBlock(id).1
             }
+        case "__Block_object_assign":
+            try assignBlockField(id,source:cpu.x[1],flags:arg)
+        case "__Block_object_dispose":
+            try disposeBlockField(id,flags:cpu.x[1])
         case "__Block_release": break
         case "_objc_retainAutorelease", "_objc_autorelease", "_objc_autoreleasePoolPop", "_objc_release", "_objc_retain", "_objc_retainAutoreleasedReturnValue",
              "_objc_claimAutoreleasedReturnValue", "_objc_unsafeClaimAutoreleasedReturnValue", "_objc_autoreleaseReturnValue",

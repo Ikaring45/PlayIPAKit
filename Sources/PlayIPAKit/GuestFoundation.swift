@@ -7,6 +7,8 @@ extension UIKitGuest {
         var indexSets = [Int:IndexSet]()
         var characterSets = [Int:CharacterSet]()
         var dates = [Int:Double]()
+        var numberTypes = [Int:UInt8]()
+        var typeNames = [UInt8:Int]()
         var floating = [Int:Double]()
         var numbers = [Int:Int]()
         var arrays = [Int:[Int]]()
@@ -468,6 +470,38 @@ extension UIKitGuest {
             default: result = path.deletingPathExtension
             }
             cpu.x[0] = try property(result)
+        case ("NSBundle","preferredLocalizations"), ("NSBundle","localizations"),
+             ("NSBundle","developmentLocalization"), ("NSBundle","preferredLocalizationsFromArray:"),
+             ("NSBundle","preferredLocalizationsFromArray:forPreferences:"):
+            let region = info["CFBundleDevelopmentRegion"] as? String
+            if selector == "developmentLocalization" {
+                cpu.x[0] = try property(region)
+                return true
+            }
+            var languages = (info["CFBundleLocalizations"] as? [String]) ?? []
+            if selector.hasPrefix("preferredLocalizationsFromArray") {
+                languages = try elements(arg).map { try text($0) }
+            } else if let region, !languages.contains(region) { languages.append(region) }
+            guard languages.count <= 512 else { throw Stop("対応言語の上限") }
+            if selector != "localizations", !languages.isEmpty {
+                let preferences = try selector.hasSuffix("forPreferences:") && second != 0
+                    ? elements(second).map { try text($0) } : Locale.preferredLanguages
+                #if canImport(Darwin)
+                languages = Bundle.preferredLocalizations(from:languages,forPreferences:preferences)
+                #else
+                let tags = languages.map { $0.replacingOccurrences(of:"_",with:"-").lowercased() }
+                var choice = languages[0]
+                for preferred in preferences.prefix(64) {
+                    let tag = preferred.replacingOccurrences(of:"_",with:"-").lowercased()
+                    if let i = tags.firstIndex(of:tag) ?? tags.firstIndex(of:String(tag.prefix { $0 != "-" })) {
+                        choice = languages[i]
+                        break
+                    }
+                }
+                languages = [choice]
+                #endif
+            }
+            cpu.x[0] = try property(languages)
         case ("NSBundle","bundleIdentifier"): cpu.x[0] = try property(info["CFBundleIdentifier"])
         case ("NSBundle","objectForInfoDictionaryKey:"):
             let name = try text(arg)
@@ -775,6 +809,30 @@ extension UIKitGuest {
             let locale = try make("NSLocale")
             attributes[locale] = ["localeIdentifier":try property(Locale.current.identifier)]
             cpu.x[0] = locale
+        case ("NSLocale","localeWithLocaleIdentifier:"), ("NSLocale","initWithLocaleIdentifier:"):
+            let locale = try selector.hasPrefix("init") ? object : make(kind)
+            attributes[locale] = ["localeIdentifier":arg]
+            cpu.x[0] = locale
+        case ("NSLocale","objectForKey:"):
+            let key = try image.imports[arg] ?? text(arg)
+            let locale = NSLocale(localeIdentifier:try text(attributes[object]?["localeIdentifier"] ?? 0))
+            let options:[String:NSLocale.Key] = [
+                "CountryCode":.countryCode,"LanguageCode":.languageCode,"ScriptCode":.scriptCode,
+                "VariantCode":.variantCode,"Identifier":.identifier,"CurrencyCode":.currencyCode,
+                "CurrencySymbol":.currencySymbol,"UsesMetricSystem":.usesMetricSystem,
+                "DecimalSeparator":.decimalSeparator,"GroupingSeparator":.groupingSeparator,
+                "MeasurementSystem":.measurementSystem
+            ]
+            guard let option = options.first(where:{ key.hasSuffix($0.key) || key.hasSuffix($0.key+"Key") })?.value
+            else { throw Stop("未対応のロケール項目 " + key) }
+            cpu.x[0] = try property(locale.object(forKey:option))
+        case ("NSLocale","countryCode"), ("NSLocale","languageCode"), ("NSLocale","scriptCode"):
+            let locale = Locale(identifier:try text(attributes[object]?["localeIdentifier"] ?? 0))
+            switch selector {
+            case "countryCode": cpu.x[0] = try property(locale.region?.identifier)
+            case "languageCode": cpu.x[0] = try property(locale.language.languageCode?.identifier)
+            default: cpu.x[0] = try property(locale.language.script?.identifier)
+            }
         case ("NSLocale","localeIdentifier"):
             cpu.x[0] = attributes[object]?["localeIdentifier"] ?? 0
         case ("NSNotificationCenter","defaultCenter"):
@@ -817,6 +875,19 @@ extension UIKitGuest {
         case ("UISceneConnectionOptions","shortcutItem"), ("UISceneConnectionOptions","sourceApplication"),
              ("UISceneConnectionOptions","notificationResponse"), ("UISceneConnectionOptions","handoffUserActivityType"):
             cpu.x[0] = 0
+        case ("NSSet","setByAddingObject:"), ("NSMutableSet","setByAddingObject:"),
+             ("NSSet","setByAddingObjectsFromArray:"), ("NSMutableSet","setByAddingObjectsFromArray:"),
+             ("NSSet","setByAddingObjectsFromSet:"), ("NSMutableSet","setByAddingObjectsFromSet:"):
+            guard arg != 0 else { throw Stop("空の集合要素") }
+            let lhs = try elements(object)
+            let rhs = try selector == "setByAddingObject:" ? [arg] : elements(arg)
+            guard lhs.count <= 4096, rhs.count <= 4096 else { throw Stop("集合演算の上限") }
+            var seen = Set(try lhs.map(setKey))
+            let added = try rhs.filter { try seen.insert(setKey($0)).inserted }
+            try charge(lhs.count + added.count)
+            let copy = try make("NSSet")
+            collection.arrays[copy] = lhs + added
+            cpu.x[0] = copy
         case ("NSSet","intersectsSet:"), ("NSMutableSet","intersectsSet:"),
              ("NSSet","isSubsetOfSet:"), ("NSMutableSet","isSubsetOfSet:"),
              ("NSSet","isEqualToSet:"), ("NSMutableSet","isEqualToSet:"),
@@ -1087,6 +1158,7 @@ extension UIKitGuest {
             let value = try make("NSNumber")
             let number = selector.contains("Float") ? Double(Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0]))) :
                 Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            collection.numberTypes[value] = selector.contains("Float") ? 102 : 100 // f, d
             collection.floating[value] = number
             collection.numbers[value] = NSNumber(value:number).intValue
             if kind == "NSUserDefaults" {
@@ -1103,11 +1175,23 @@ extension UIKitGuest {
             let value = try collection.floating[id] ?? Double(numberValue(id) ?? 0)
             cpu.fp[0] = selector.hasPrefix("float") ? Int(Float(value).bitPattern) : Int(truncatingIfNeeded:value.bitPattern)
             cpu.fpHigh[0] = 0
+        case ("NSNumber","objCType"):
+            guard try numberValue(object) != nil else { return false }
+            let code = collection.numberTypes[object] ?? 113 // q
+            if collection.typeNames[code] == nil {
+                let name = try cpu.reserve(2)
+                try cpu.write(name,Int(code),2)
+                collection.typeNames[code] = name
+            }
+            cpu.x[0] = collection.typeNames[code]!
         case ("NSNumber","numberWithInt:"), ("NSNumber","numberWithUnsignedInt:"),
              ("NSNumber","numberWithBool:"), ("NSNumber","numberWithInteger:"),
              ("NSNumber","numberWithUnsignedInteger:"), ("NSNumber","numberWithLongLong:"),
              ("NSNumber","numberWithUnsignedLongLong:"):
             let value = try make("NSNumber")
+            let encoding:[String:UInt8] = ["numberWithBool:":99, "numberWithInt:":105, "numberWithUnsignedInt:":73,
+                "numberWithUnsignedInteger:":81, "numberWithUnsignedLongLong:":81] // c, i, I, Q
+            collection.numberTypes[value] = encoding[selector] ?? 113
             switch selector {
             case "numberWithBool:": collection.numbers[value] = arg & 1
             case "numberWithInt:": collection.numbers[value] = Int(Int32(truncatingIfNeeded:arg))
@@ -1115,7 +1199,8 @@ extension UIKitGuest {
             default: collection.numbers[value] = arg
             }
             cpu.x[0] = value
-        case ("NSNumber","intValue"), ("NSNumber","unsignedIntValue"), ("NSNumber","boolValue"),
+        case ("NSNumber","longValue"), ("NSNumber","unsignedLongValue"),
+             ("NSNumber","intValue"), ("NSNumber","unsignedIntValue"), ("NSNumber","boolValue"),
              ("NSNumber","integerValue"), ("NSNumber","unsignedIntegerValue"),
              ("NSNumber","longLongValue"), ("NSNumber","unsignedLongLongValue"):
             guard let value = try numberValue(object) else { return false }
@@ -1191,6 +1276,95 @@ extension UIKitGuest {
             try cpu.write(arg &+ 8,second,8)
             try cpu.write(arg &+ 16,object &+ 128,8)
             cpu.x[0] = count
+        case ("NSPredicate","predicateWithBlock:"):
+            let (entry,block) = try copyGuestBlock(arg)
+            let predicate = try make("NSPredicate")
+            attributes[predicate] = ["predicateEntry":entry,"predicateBlock":block]
+            cpu.x[0] = predicate
+        case ("NSPredicate","evaluateWithObject:"), ("NSPredicate","evaluateWithObject:substitutionVariables:"),
+             ("NSArray","filteredArrayUsingPredicate:"), ("NSMutableArray","filteredArrayUsingPredicate:"),
+             ("NSSet","filteredSetUsingPredicate:"), ("NSMutableSet","filteredSetUsingPredicate:"),
+             ("NSMutableSet","filterUsingPredicate:"), ("NSMutableArray","filterUsingPredicate:"):
+            let single = kind == "NSPredicate"
+            let state = attributes[single ? object : arg]
+            guard let entry = state?["predicateEntry"], let block = state?["predicateBlock"] else {
+                throw Stop("未対応の検索条件です")
+            }
+            if single {
+                let vars = selector.hasSuffix("substitutionVariables:") ? second : 0
+                cpu.x[0] = try runBlockHelper(entry,block,arg,vars) & 1
+            } else {
+                let source = try elements(object)
+                guard source.count <= 4096 else { throw Stop("絞り込み件数の上限") }
+                let matched = try source.filter { try runBlockHelper(entry,block,$0) & 1 == 1 }
+                let target = try selector == "filterUsingPredicate:" ? object : make(kind.hasSuffix("Set") ? "NSSet" : "NSArray")
+                if target != object { try charge(matched.count) }
+                collection.arrays[target] = matched
+                cpu.x[0] = target
+            }
+        case ("NSSortDescriptor","initWithKey:ascending:"), ("NSSortDescriptor","sortDescriptorWithKey:ascending:"):
+            let descriptor = try selector.hasPrefix("init") ? object : make(kind)
+            attributes[descriptor] = ["key":arg,"ascending":second & 1]
+            cpu.x[0] = descriptor
+        case ("NSSortDescriptor","key"), ("NSSortDescriptor","ascending"):
+            cpu.x[0] = attributes[object]?[selector] ?? 0
+        case ("NSArray","sortedArrayUsingDescriptors:"), ("NSMutableArray","sortedArrayUsingDescriptors:"),
+             ("NSMutableArray","sortUsingDescriptors:"),
+             ("NSArray","sortedArrayUsingSelector:"), ("NSMutableArray","sortedArrayUsingSelector:"),
+             ("NSMutableArray","sortUsingSelector:"):
+            let comparison = try selector.hasSuffix("Selector:") ? image.cString(arg) : nil
+            if let comparison, !["compare:","caseInsensitiveCompare:","localizedCompare:","localizedCaseInsensitiveCompare:"].contains(comparison) {
+                throw Stop("未対応の比較メソッド " + comparison)
+            }
+            let source = try elements(object), descriptors = try comparison == nil ? elements(arg) : [0]
+            guard source.count <= 4096, descriptors.count <= 16 else { throw Stop("ソート件数の上限") }
+            var order = Array(source.indices)
+            for descriptor in descriptors.reversed() {
+                let state = comparison == nil ? attributes[descriptor] : ["key":0,"ascending":1]
+                guard let state, let key = state["key"] else { throw Stop("ソート条件が不明です") }
+                let field = try text(key)
+                let values = try source.map { item -> Int in
+                    if field == "self" || field.isEmpty { return item }
+                    if type(item).hasSuffix("Dictionary") { return collection.dictionaries[item]?["s"+field] ?? 0 }
+                    return try objectProperty(item,key:field)
+                }
+                try order.sort { i,j in
+                    let a = values[i], b = values[j]
+                    if a == b { return false }
+                    let ascending = state["ascending"] == 1
+                    if a == 0 || b == 0 { return ascending ? a == 0 : b == 0 }
+                    if let left = try numberValue(a), let right = try numberValue(b) {
+                        return ascending ? left < right : left > right
+                    }
+                    guard type(a) == "NSString", type(b) == "NSString" else { throw Stop("未対応のソート型") }
+                    let left = try text(a), right = try text(b)
+                    switch comparison {
+                    case "caseInsensitiveCompare:": return left.caseInsensitiveCompare(right) == .orderedAscending
+                    case "localizedCaseInsensitiveCompare:": return left.localizedCaseInsensitiveCompare(right) == .orderedAscending
+                    case "localizedCompare:": return left.localizedCompare(right) == .orderedAscending
+                    default: return ascending ? left < right : left > right
+                    }
+                }
+            }
+            let target = try selector.hasPrefix("sortUsing") ? object : make("NSArray")
+            if target != object { try charge(source.count) }
+            collection.arrays[target] = order.map { source[$0] }
+            cpu.x[0] = target
+        case ("NSArray","componentsJoinedByString:"), ("NSMutableArray","componentsJoinedByString:"):
+            let separator = try text(arg), source = try elements(object)
+            var result = ""
+            for (i,item) in source.enumerated() {
+                let part:String
+                if let value = try numberValue(item) { part = String(value) }
+                else if type(item) == "NSString" || type(item) == "NSMutableString" { part = try text(item) }
+                else { throw Stop("未対応の文字列結合要素 " + type(item)) }
+                let size = result.utf8.count + part.utf8.count + (i == 0 ? 0 : separator.utf8.count)
+                guard size <= min(cpu.remainingTransfer,262144) else { throw Stop("文字列結合の上限") }
+                if i > 0 { result += separator }
+                result += part
+            }
+            cpu.remainingTransfer -= result.utf8.count
+            cpu.x[0] = try property(result)
         case ("NSArray","valueForKey:"), ("NSMutableArray","valueForKey:"):
             let key = try text(arg)
             let items = collection.arrays[object] ?? []
@@ -1260,6 +1434,24 @@ extension UIKitGuest {
             let id = try selector == "initWithDictionary:" ? object : make(destination)
             collection.dictionaries[id] = values
             cpu.x[0] = id
+        case ("NSDictionary","dictionaryWithObjectsAndKeys:"), ("NSMutableDictionary","dictionaryWithObjectsAndKeys:"),
+             ("NSDictionary","initWithObjectsAndKeys:"), ("NSMutableDictionary","initWithObjectsAndKeys:"),
+             ("NSDictionary","dictionaryWithObject:forKey:"), ("NSMutableDictionary","dictionaryWithObject:forKey:"):
+            let single = selector == "dictionaryWithObject:forKey:"
+            var values = [String:Int]()
+            var item = arg, cursor = cpu.x[31]
+            while item != 0 {
+                try charge(1)
+                let ref = try single ? second : cpu.read(cursor,8)
+                guard ref != 0, values.count < 4096 else { throw Stop("辞書のキーまたは件数が不正です") }
+                values[try key(ref)] = item
+                if single { break }
+                item = try cpu.read(cursor &+ 8,8)
+                cursor &+= 16
+            }
+            let ref = try selector.hasPrefix("init") ? object : make(kind)
+            collection.dictionaries[ref] = values
+            cpu.x[0] = ref
         case ("NSDictionary","dictionaryWithObjects:forKeys:count:"), ("NSMutableDictionary","dictionaryWithObjects:forKeys:count:"):
             let count = cpu.x[4]
             try charge(count)
@@ -1276,6 +1468,49 @@ extension UIKitGuest {
             let k = try key(second)
             if kind == "NSMutableDictionary" { originalKeys[object,default:[:]][k] = arg == 0 ? nil : second }
             collection.dictionaries[collection.domains[object] ?? object,default:[:]][k] = arg == 0 ? nil : arg
+        case ("NSDictionary","isEqualToDictionary:"), ("NSMutableDictionary","isEqualToDictionary:"),
+             ("NSDictionary","isEqual:"), ("NSMutableDictionary","isEqual:"),
+             ("NSArray","isEqualToArray:"), ("NSMutableArray","isEqualToArray:"),
+             ("NSArray","isEqual:"), ("NSMutableArray","isEqual:"),
+             ("NSNumber","isEqual:"), ("NSNumber","isEqualToNumber:"):
+            var comparisons = 16384
+            func values(_ ref:Int) throws -> [String:Int] {
+                if collection.dictionaries[ref] == nil, type(ref) == "NSConstantDictionary" {
+                    let saved = cpu.x[0]
+                    defer { cpu.x[0] = saved }
+                    _ = try foundation("count",ref,"NSConstantDictionary",0)
+                }
+                return collection.dictionaries[ref] ?? [:]
+            }
+            func equal(_ a:Int,_ b:Int,_ depth:Int = 0) throws -> Bool {
+                guard comparisons > 0, depth < 32 else { throw Stop("コレクションの比較上限") }
+                comparisons -= 1
+                if a == b { return true }
+                if a == 0 || b == 0 { return false }
+                let left = type(a), right = type(b)
+                if left == "NSString", right == "NSString" { return try text(a) == text(b) }
+                if let number = try numberValue(a) { return try numberValue(b) == number }
+                let dict = ["NSDictionary","NSMutableDictionary","NSConstantDictionary"]
+                if dict.contains(left), dict.contains(right) {
+                    let first = try values(a), second = try values(b)
+                    guard first.count == second.count else { return false }
+                    for (k,v) in first {
+                        guard let other = second[k], try equal(v,other,depth+1) else { return false }
+                    }
+                    return true
+                }
+                let list = ["NSArray","NSMutableArray","NSConstantArray"]
+                if list.contains(left), list.contains(right) {
+                    let first = try elements(a), second = try elements(b)
+                    guard first.count == second.count else { return false }
+                    for (v,w) in zip(first,second) {
+                        if try !equal(v,w,depth+1) { return false }
+                    }
+                    return true
+                }
+                return false
+            }
+            cpu.x[0] = try equal(object,arg) ? 1 : 0
         case ("NSDictionary","count"), ("NSMutableDictionary","count"):
             cpu.x[0] = collection.dictionaries[object]?.count ?? 0
         case ("NSMutableDictionary","removeObjectForKey:"):

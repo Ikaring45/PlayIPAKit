@@ -3,8 +3,8 @@ on:
   workflow_dispatch:
 jobs:
   fixtures:
-    # Intel CI failed in Metal initialization while rendering guest screens.
-    runs-on: macos-15
+    # Compile only. Rendering runs on Apple silicon.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - run: bash Examples/build-hierarchy.sh
@@ -13,4 +13,5 @@ jobs:
         with:
           name: Hierarchy
           path: '*.ipa'
+
 

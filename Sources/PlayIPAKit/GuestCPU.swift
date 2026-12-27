@@ -673,15 +673,18 @@ final class GuestCPU {
                 let value = Float(UInt32(truncatingIfNeeded:a)) / Float(1 << fraction)
                 fp[d] = Int(value.bitPattern)
                 fpHigh[d] = 0
-            case _ where op & 0x7ffffc00 == 0x1e290000:
-                let f = Float(bitPattern:UInt32(truncatingIfNeeded:fp[n])).rounded(.up)
-                if f.isNaN || f <= 0 { set(0) }
-                else if f >= (wide ? Float(UInt64.max) : Float(UInt32.max)) { set(mask) }
-                else { set(Int(truncatingIfNeeded:UInt64(f))) }
-            case _ where op & 0x7fbefc00 == 0x1e380000:
-                // FCVTZS and FCVTZU truncate and saturate at the destination width.
-                let f = op & 0x400000 != 0 ? Double(bitPattern:UInt64(truncatingIfNeeded:fp[n])) :
+            case _ where op & 0x7fa6fc00 == 0x1e200000 || op & 0x7fbefc00 == 0x1e240000:
+                // Scalar FCVT{N,A,P,M,Z}{S,U}: round first, then saturate.
+                let source = op & 0x400000 != 0 ? Double(bitPattern:UInt64(truncatingIfNeeded:fp[n])) :
                     Double(Float(bitPattern:UInt32(truncatingIfNeeded:fp[n])))
+                let f:Double
+                switch (op >> 18) & 7 {
+                case 0: f = source.rounded(.toNearestOrEven)
+                case 1: f = source.rounded(.toNearestOrAwayFromZero)
+                case 2: f = source.rounded(.up)
+                case 4: f = source.rounded(.down)
+                default: f = source.rounded(.towardZero)
+                }
                 if f.isNaN { set(0) }
                 else if op & 0x10000 != 0 {
                     if f <= 0 { set(0) }
@@ -694,10 +697,6 @@ final class GuestCPU {
                     else if f >= Double(maxValue) { set(maxValue) }
                     else { set(Int(f)) }
                 }
-            case _ where op & 0xfffffc00 == 0x1e200000:
-                let f = Float(bitPattern:UInt32(truncatingIfNeeded:fp[n])).rounded(.toNearestOrEven)
-                let clipped = f.isNaN ? 0 : max(Double(Int32.min),min(Double(Int32.max),Double(f)))
-                set(Int(clipped) & 0xffffffff)
             case _ where op & 0xfffffc00 == 0x9e670000: fp[d] = a; fpHigh[d] = 0
             case _ where op & 0xfffffc00 == 0x1e260000: set(fp[n] & 0xffffffff)
             case _ where op & 0xfffffc00 == 0x1e270000: fp[d] = a & 0xffffffff; fpHigh[d] = 0

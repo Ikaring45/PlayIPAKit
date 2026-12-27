@@ -83,6 +83,13 @@ final class UIKitGuest {
     }
     private typealias WorkItem = (entry:Int,context:Int,main:Bool,label:String,group:Int?,argument:Int?,queue:Int)
     private var pendingBlocks = [WorkItem]()
+    private var pathUpdates = [Int:Int]()
+    func enqueuePathUpdate(_ block:Int,path:Int,queue:Int,monitor:Int) throws {
+        guard pendingBlocks.count < 256 else { throw Stop("ネットワーク状態通知の上限") }
+        let entry = try cpu.read(block &+ 16,8)
+        pathUpdates[block] = monitor
+        pendingBlocks.append((entry,block,image.imports[queue] == "__dispatch_main_q",queues[queue] ?? "guest.path",nil,path,queue))
+    }
     private var notifications = [Int:[WorkItem]]()
     func enqueueCallback(_ handler:Int,argument:Int) throws {
         guard pendingBlocks.count < 256 else { throw Stop("コールバック上限") }
@@ -118,6 +125,8 @@ final class UIKitGuest {
         while index < pendingBlocks.count {
             let block = pendingBlocks[index]
             index += 1
+            if let monitor = pathUpdates.removeValue(forKey:block.context),
+               attributes[monitor]?["cancelled"] == 1 { continue }
             cpu.x[31] = argv
             currentQueue = block.queue
             currentQueueLabel = block.label
@@ -166,6 +175,7 @@ final class UIKitGuest {
     var associations = [Int:[Int:Int]]()
     var attributes = [Int:[String:Int]]()
     var children = [Int:[Int]]()
+    var viewFrames = [Int:[Double]]()
     var labels = [Int:GuestLabel]()
     var delegate = 0, visible = 0, appMain = false
     var actions = [Int:(target:Int, selector:String)]()
@@ -196,6 +206,14 @@ final class UIKitGuest {
         if let section = image.sections["__cfstring"], id >= section.address,
            id < section.address + section.size, (id-section.address) % 32 == 0 { return "NSString" }
         if let name = objects[id] ?? classes[id] { return name }
+        if let symbol = image.imports[id] {
+            switch symbol {
+            case "___NSArray0__struct": return "NSArray"
+            case "___NSDictionary0__struct": return "NSDictionary"
+            case "___NSSet0__struct": return "NSSet"
+            default: break
+            }
+        }
         if let symbol = image.imports[id], symbol.hasPrefix("_OBJC_CLASS_$_") {
             return String(symbol.dropFirst("_OBJC_CLASS_$_".count))
         }
@@ -434,6 +452,25 @@ final class UIKitGuest {
         if initialize && cpu.x[0] != 0 { cpu.continuation = try inheritedMethod(cls,"init",isClass:false) }
     }
 
+    // Darwin LP64 NXArchInfo for the interpreter's generic ARM64 CPU.
+    // The structure and both NUL-terminated strings live in guest memory.
+    private var localArchInfo = 0
+    private func arm64ArchInfo() throws -> Int {
+        if localArchInfo != 0 { return localArchInfo }
+        let p = try cpu.reserve(48)
+        try cpu.write(p,p+32,8)
+        try cpu.write(p+8,0x0100000c,4) // CPU_TYPE_ARM64
+        try cpu.write(p+12,0,4) // CPU_SUBTYPE_ARM64_ALL
+        try cpu.write(p+16,1,4) // NX_LittleEndian
+        try cpu.write(p+24,p+40,8)
+        for (offset,string) in [(32,"arm64"),(40,"ARM64")] {
+            for (index,byte) in string.utf8CString.enumerated() {
+                try cpu.write(p+offset+index,Int(byte),1)
+            }
+        }
+        localArchInfo = p
+        return p
+    }
     private func runtimeName(_ id:Int) throws -> String {
         var name = [UInt8]()
         for i in 0...4096 {
@@ -1188,6 +1225,22 @@ final class UIKitGuest {
         case "_getenv":
             // The guest starts with an empty environment. No host variables are shared.
             cpu.x[0] = 0
+        case "_UIAccessibilityIsInvertColorsEnabled", "_UIAccessibilityIsReduceMotionEnabled",
+             "_UIAccessibilityIsReduceTransparencyEnabled", "_UIAccessibilityIsGrayscaleEnabled",
+             "_UIAccessibilityIsDarkerSystemColorsEnabled", "_UIAccessibilityIsBoldTextEnabled",
+             "_UIAccessibilityIsVoiceOverRunning", "_UIAccessibilityIsSwitchControlRunning":
+            // The virtual screen has no assistive services or color filters.
+            cpu.x[0] = 0
+        case _ where symbol.hasPrefix("_nw_path_"):
+            try pathCall(symbol,id,cpu.x[1])
+        case "_NXGetLocalArchInfo": cpu.x[0] = try arm64ArchInfo()
+        case "_NXGetArchInfoFromName":
+            cpu.x[0] = try id != 0 && runtimeName(id) == "arm64" ? arm64ArchInfo() : 0
+        case "_NXGetArchInfoFromCpuType":
+            let subtype = cpu.x[1] & 0xffffffff
+            cpu.x[0] = try id & 0xffffffff == 0x0100000c && (subtype == 0 || subtype == 0xffffffff) ? arm64ArchInfo() : 0
+        case "_NXFreeArchInfo":
+            guard id == 0 || id == localArchInfo else { throw Stop("不明なアーキテクチャ情報") }
         case "_getpid": cpu.x[0] = 1 // One process within this guest.
         case "___error", "_sysctl", "_sysctlbyname":
             // Keep system queries inside the interpreter. No host sysctl access.
@@ -1219,7 +1272,7 @@ final class UIKitGuest {
             cpu.fp[0] = Int(truncatingIfNeeded:Date().timeIntervalSinceReferenceDate.bitPattern)
         case "_CACurrentMediaTime":
             cpu.fp[0] = Int(truncatingIfNeeded:ProcessInfo.processInfo.systemUptime.bitPattern)
-        case "_mach_absolute_time","_mach_continuous_time":
+        case "_mach_absolute_time","_mach_continuous_time","_mach_approximate_time","_mach_continuous_approximate_time":
             cpu.x[0] = Int(truncatingIfNeeded:DispatchTime.now().uptimeNanoseconds)
         case "_mach_timebase_info":
             try cpu.write(id,1,4)
@@ -1368,15 +1421,11 @@ final class UIKitGuest {
             case "isHidden": cpu.x[0] = attributes[id]?["setHidden:"] ?? 0
             case "rootViewController": cpu.x[0] = attributes[id]?["setRootViewController:"] ?? 0
             case "windowScene": cpu.x[0] = attributes[id]?["windowScene"] ?? 0
-            case "mainScreen": cpu.x[0] = try make("UIScreen")
-            case "bounds", "frame":
-                for (i,v) in [0.0,0.0,390.0,844.0].enumerated() { cpu.fp[i] = Int(bitPattern:UInt(v.bitPattern)) }
-            case "initWithFrame:", "setFrame:":
-                if kind == "UILabel" || kind == "UIButton" {
-                    let rect = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(bitPattern:Int64($0))) }
-                    guard rect.allSatisfy({ $0.isFinite && abs($0) < 100000 }) else { throw Stop("不正なフレーム") }
-                    labels[id,default:GuestLabel()].rect = rect
-                }
+            case "mainScreen":
+                if collection.screen == 0 { collection.screen = try make("UIScreen") }
+                cpu.x[0] = collection.screen
+            case "bounds", "frame": readViewFrame(id,bounds:selector == "bounds")
+            case "initWithFrame:", "setFrame:": try storeViewFrame(id,kind:kind)
             case "view":
                 if attributes[id]?["view"] == nil { attributes[id,default:[:]]["view"] = try make("UIView") }
                 cpu.x[0] = attributes[id]?["view"] ?? 0
@@ -1397,9 +1446,9 @@ final class UIKitGuest {
             case "setBackgroundColor:", "setRootViewController:", "setWindow:":
                 attributes[id,default:[:]][selector] = arg
             case "window": cpu.x[0] = attributes[id]?["setWindow:"] ?? 0
-            case "addSubview:":
-                guard children[id,default:[]].count < 2048 else { throw Stop("ビュー数超過") }
-                children[id,default:[]].append(arg)
+            case "addSubview:": try attachView(arg,to:id)
+            case "removeFromSuperview": detachView(id)
+            case "superview": cpu.x[0] = attributes[id]?["superview"] ?? 0
             case "makeKeyAndVisible", "makeKeyWindow": visible = id
             default:
                 let isClass = classes[id] != nil || image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") == true
@@ -1569,7 +1618,7 @@ final class UIKitGuest {
     }
     func tap(_ button: Int) throws -> Frame {
         if ui.conformance != nil { return try swiftTap(button) }
-        guard let view = attributes[navigation.current]?["view"], children[view]?.contains(button) == true,
+        guard let view = attributes[navigation.current]?["view"], try displayedLabels(in:view).contains(where:{ $0.button == button }),
               let action = actions[button] else { throw Stop("未対応のボタン操作です") }
         try invoke(action.target,action.selector,button)
         try drainBlocks()
@@ -1584,12 +1633,7 @@ final class UIKitGuest {
         guard visible != 0, let view = attributes[navigation.current]?["view"] else { throw Stop("表示可能なルートビューがありません") }
         var screen = GuestScreen(depth:navigation.depth,layout:layout)
         if let color = attributes[view]?["setBackgroundColor:"] { screen.background = type(color) }
-        for child in children[view] ?? [] {
-            if var label = labels[child] {
-                if let color = attributes[child]?["setBackgroundColor:"] { label.background = type(color) }
-                screen.labels.append(label)
-            }
-        }
+        screen.labels = try displayedLabels(in:view)
         if layout != nil {
             let rects = try screen.rectangles(width:390,height:844)
             for i in screen.labels.indices { screen.labels[i].rect = rects[i] }

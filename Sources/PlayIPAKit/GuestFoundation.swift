@@ -17,6 +17,9 @@ extension UIKitGuest {
         var files = [String:Data]()
         var uuids = [Int:UUID]()
         var device = 0
+        var screen = 0
+        var traits = 0
+        var brightness = 0.5
         var manager = 0
         var filePaths = [Int:String]()
         var directories:Set<String> = ["/App","/App/Library","/App/Documents","/App/Library/Caches","/App/tmp","/App/Library/Application Support"]
@@ -38,6 +41,7 @@ extension UIKitGuest {
         [5:"/App/Library",9:"/App/Documents",13:"/App/Library/Caches",14:"/App/Library/Application Support"][directory]
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind == "NSURLSessionConfiguration" { return try configurationCall(selector,object,arg) }
         if kind.hasPrefix("BG"), try backgroundCall(selector,object,kind,arg) { return true }
         let second = cpu.x[3]
         func numberValue(_ id:Int) throws -> Int? {
@@ -537,6 +541,23 @@ extension UIKitGuest {
             let length = selector == "substringWithRange:" ? second : (selector == "substringToIndex:" ? arg : string.length-start)
             guard (0...(string.length-start)).contains(length) else { throw Stop("部分文字列の範囲外") }
             cpu.x[0] = try property(string.substring(with:NSRange(location:start,length:length)))
+        case ("NSString","stringByReplacingOccurrencesOfString:withString:"):
+            let value = try text(object), pattern = try text(arg), replacement = try text(second)
+            guard !pattern.isEmpty else { cpu.x[0] = object; return true }
+            guard value.utf8.count <= 65536, replacement.utf8.count <= 65536 else { throw Stop("文字列上限") }
+            var result = ""
+            var start = value.startIndex
+            while let range = value.range(of:pattern,range:start..<value.endIndex) {
+                guard range.upperBound > start else { throw Stop("文字列の置換範囲が不正です") }
+                result += value[start..<range.lowerBound]
+                guard result.utf8.count + replacement.utf8.count <= 65536 else { throw Stop("文字列上限") }
+                result += replacement
+                start = range.upperBound
+            }
+            result += value[start...]
+            guard result.utf8.count <= min(65536,cpu.remainingTransfer) else { throw Stop("文字列上限") }
+            cpu.remainingTransfer -= result.utf8.count
+            cpu.x[0] = try property(result)
         case ("NSString","lowercaseString"): cpu.x[0] = try property(text(object).lowercased())
         case ("NSString","uppercaseString"): cpu.x[0] = try property(text(object).uppercased())
         case ("NSString","componentsSeparatedByString:"): cpu.x[0] = try property(text(object).components(separatedBy:text(arg)))
@@ -841,6 +862,20 @@ extension UIKitGuest {
         case ("NSOperationQueue","qualityOfService"): cpu.x[0] = attributes[object]?["qos"] ?? 17
         case ("NSOperationQueue","addOperationWithBlock:"): try enqueueOperation(arg,queue:object)
         // The guest viewport is 390 by 844 points at a fixed 3x scale.
+        case ("UIScreen","traitCollection"), ("UIWindowScene","traitCollection"),
+             ("UIView","traitCollection"), ("UIWindow","traitCollection"), ("UITraitCollection","currentTraitCollection"):
+            if collection.traits == 0 { collection.traits = try make("UITraitCollection") }
+            cpu.x[0] = collection.traits
+        case ("UITraitCollection","userInterfaceStyle"), ("UITraitCollection","userInterfaceIdiom"),
+             ("UITraitCollection","horizontalSizeClass"), ("UITraitCollection","displayGamut"): cpu.x[0] = 1
+        case ("UITraitCollection","verticalSizeClass"): cpu.x[0] = 2
+        case ("UITraitCollection","accessibilityContrast"), ("UITraitCollection","layoutDirection"): cpu.x[0] = 0
+        case ("UITraitCollection","displayScale"): cpu.fp[0] = Int(Double(3).bitPattern)
+        case ("UIScreen","brightness"): cpu.fp[0] = Int(bitPattern:UInt(collection.brightness.bitPattern))
+        case ("UIScreen","setBrightness:"):
+            let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            guard value.isFinite else { throw Stop("無効な画面輝度") }
+            collection.brightness = min(1,max(0,value))
         case ("UIScreen","nativeBounds"):
             for (i,v) in [0.0,0.0,1170.0,2532.0].enumerated() { cpu.fp[i] = Int(bitPattern:UInt(v.bitPattern)) }
         case ("UIScreen","nativeScale"), ("UIScreen","scale"): cpu.fp[0] = Int(Double(3).bitPattern)

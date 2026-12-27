@@ -1,0 +1,83 @@
+import Foundation
+
+extension UIKitGuest {
+    // Settings only. No host connection, cookies or credentials are shared.
+    func configurationCall(_ selector:String,_ object:Int,_ arg:Int) throws -> Bool {
+        switch selector {
+        case "defaultSessionConfiguration","ephemeralSessionConfiguration":
+            let config = try make("NSURLSessionConfiguration")
+            let ephemeral = selector == "ephemeralSessionConfiguration"
+            if !ephemeral && collection.urlCache == 0 { collection.urlCache = try make("NSURLCache") }
+            let cache = try ephemeral ? make("NSURLCache") : collection.urlCache
+            attributes[config] = [
+                "URLCache":cache, "HTTPShouldSetCookies":1, "HTTPMaximumConnectionsPerHost":6,
+                "allowsCellularAccess":1, "allowsExpensiveNetworkAccess":1, "allowsConstrainedNetworkAccess":1,
+                "timeoutIntervalForRequest":Int(Double(60).bitPattern),
+                "timeoutIntervalForResource":Int(Double(604800).bitPattern)
+            ]
+            cpu.x[0] = config
+        case "copy", "copyWithZone:":
+            let copy = try make("NSURLSessionConfiguration")
+            attributes[copy] = attributes[object]
+            cpu.x[0] = copy
+        case "identifier": cpu.x[0] = 0
+        case "timeoutIntervalForRequest", "timeoutIntervalForResource":
+            cpu.fp[0] = attributes[object]?[selector] ?? 0
+        case "setTimeoutIntervalForRequest:", "setTimeoutIntervalForResource:":
+            let key = selector == "setTimeoutIntervalForRequest:" ? "timeoutIntervalForRequest" : "timeoutIntervalForResource"
+            attributes[object,default:[:]][key] = cpu.fp[0]
+        default:
+            let setter = selector.hasPrefix("set") && selector.hasSuffix(":")
+            let raw = setter ? String(selector.dropFirst(3).dropLast()) : selector
+            let key = raw.hasPrefix("HTTP") || raw.hasPrefix("URL") || raw.hasPrefix("TLS") ?
+                raw : raw.prefix(1).lowercased() + raw.dropFirst()
+            switch key {
+            case "HTTPAdditionalHeaders","HTTPMaximumConnectionsPerHost","HTTPShouldSetCookies",
+                 "HTTPShouldUsePipelining","HTTPCookieStorage","HTTPCookieAcceptPolicy","URLCache",
+                 "URLCredentialStorage","requestCachePolicy","networkServiceType","protocolClasses",
+                 "allowsCellularAccess","allowsExpensiveNetworkAccess","allowsConstrainedNetworkAccess",
+                 "waitsForConnectivity","connectionProxyDictionary","multipathServiceType",
+                 "discretionary","shouldUseExtendedBackgroundIdleMode":
+                if setter { attributes[object,default:[:]][key] = arg }
+                else { cpu.x[0] = attributes[object]?[key] ?? 0 }
+            case "isDiscretionary": cpu.x[0] = attributes[object]?["discretionary"] ?? 0
+            default: return false
+            }
+        }
+        return true
+    }
+}
+
+extension UIKitGuest {
+    // The interpreter has no network transport. Deliver its initial unsatisfied
+    // path on the requested guest queue without inspecting host interfaces.
+    func pathCall(_ symbol:String,_ id:Int,_ arg:Int) throws {
+        switch symbol {
+        case "_nw_path_monitor_create", "_nw_path_monitor_create_with_type":
+            cpu.x[0] = try make("OS_nw_path_monitor")
+        case "_nw_path_monitor_set_queue", "_nw_path_monitor_set_update_handler":
+            guard type(id) == "OS_nw_path_monitor", attributes[id]?["started"] == nil,
+                  attributes[id]?["cancelled"] == nil else { throw Stop("ネットワーク監視設定が無効です") }
+            if symbol.hasSuffix("_queue") { attributes[id,default:[:]]["queue"] = arg }
+            else { attributes[id,default:[:]]["handler"] = try copyGuestBlock(arg).1 }
+        case "_nw_path_monitor_start":
+            guard type(id) == "OS_nw_path_monitor", let state = attributes[id],
+                  state["started"] == nil, state["cancelled"] == nil,
+                  let handler = state["handler"], let queue = state["queue"], queue != 0 else {
+                throw Stop("ネットワーク監視を開始できません")
+            }
+            let path = try make("OS_nw_path")
+            try enqueuePathUpdate(handler,path:path,queue:queue,monitor:id)
+            attributes[id]?["started"] = 1
+        case "_nw_path_monitor_cancel":
+            guard type(id) == "OS_nw_path_monitor" else { throw Stop("不正な監視対象") }
+            attributes[id,default:[:]]["cancelled"] = 1
+        case "_nw_path_get_status": cpu.x[0] = type(id) == "OS_nw_path" ? 2 : 0
+        case "_nw_path_is_expensive", "_nw_path_is_constrained", "_nw_path_has_ipv4",
+             "_nw_path_has_ipv6", "_nw_path_has_dns", "_nw_path_uses_interface_type",
+             "_nw_path_get_unsatisfied_reason", "_nw_path_copy_effective_local_endpoint",
+             "_nw_path_copy_effective_remote_endpoint": cpu.x[0] = 0
+        default: throw Stop("未対応の外部関数 " + symbol)
+        }
+    }
+}

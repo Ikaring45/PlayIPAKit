@@ -7,6 +7,134 @@ final class GuestRuntimeTests: XCTestCase {
         try UIKitGuest(MachImage(Data(count:32)))
     }
 
+    func testGuestArchInfo() throws {
+        let g = try guest()
+        let cpu = g.cpu
+        try g.dispatch("_NXGetLocalArchInfo")
+        let p = cpu.x[0]
+        let name = try cpu.read(p,8)
+        let description = try cpu.read(p+24,8)
+        XCTAssertEqual(p % 8,0)
+        XCTAssertEqual(try cpu.read(p+8,4),0x0100000c)
+        XCTAssertEqual(try cpu.read(p+12,4),0)
+        XCTAssertEqual(try cpu.read(p+16,4),1)
+        for (address,value) in [(name,"arm64"),(description,"ARM64")] {
+            for (i,byte) in value.utf8CString.enumerated() {
+                XCTAssertEqual(try cpu.read(address+i,1),Int(byte))
+            }
+        }
+        cpu.x[0] = name
+        try g.dispatch("_NXGetArchInfoFromName")
+        XCTAssertEqual(cpu.x[0],p)
+        try g.dispatch("_NXFreeArchInfo")
+        for subtype in [0,-1,0xffffffff] {
+            cpu.x[0] = 0x0100000c
+            cpu.x[1] = subtype
+            try g.dispatch("_NXGetArchInfoFromCpuType")
+            XCTAssertEqual(cpu.x[0],p)
+        }
+        cpu.x[0] = 0x01000007
+        try g.dispatch("_NXGetArchInfoFromCpuType")
+        XCTAssertEqual(cpu.x[0],0)
+        try g.dispatch("_NXGetLocalArchInfo")
+        XCTAssertEqual(cpu.x[0],p)
+    }
+
+    func testEmptyCollectionImportsAndScreen() throws {
+        let g = try guest()
+        for (i,name) in ["NSArray","NSSet","NSDictionary"].enumerated() {
+            let slot = 4096 + i*8
+            g.image.imports[slot] = "___" + name + "0__struct"
+            g.cpu.x[0] = slot
+            try g.dispatch("_objc_msgSend$copy")
+            XCTAssertEqual(g.type(g.cpu.x[0]),name)
+            try g.dispatch("_objc_msgSend$count")
+            XCTAssertEqual(g.cpu.x[0],0)
+        }
+        let screen = try g.make("UIScreen")
+        g.cpu.fp[0] = Int(Double(0.75).bitPattern)
+        XCTAssertTrue(try g.foundation("setBrightness:",screen,"UIScreen",0))
+        g.cpu.fp[0] = 0
+        XCTAssertTrue(try g.foundation("brightness",screen,"UIScreen",0))
+        XCTAssertEqual(g.cpu.fp[0],Int(Double(0.75).bitPattern))
+    }
+
+    func testSessionConfiguration() throws {
+        let g = try guest()
+        let type = "NSURLSessionConfiguration"
+        XCTAssertTrue(try g.foundation("defaultSessionConfiguration",0,type,0))
+        let config = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("setHTTPMaximumConnectionsPerHost:",config,type,2))
+        g.cpu.fp[0] = Int(Double(21).bitPattern)
+        XCTAssertTrue(try g.foundation("setTimeoutIntervalForRequest:",config,type,0))
+        XCTAssertTrue(try g.foundation("copy",config,type,0))
+        let clone = g.cpu.x[0]
+        XCTAssertNotEqual(clone,config)
+        XCTAssertTrue(try g.foundation("setHTTPMaximumConnectionsPerHost:",config,type,1))
+        XCTAssertTrue(try g.foundation("HTTPMaximumConnectionsPerHost",clone,type,0))
+        XCTAssertEqual(g.cpu.x[0],2)
+        g.cpu.fp[0] = 0
+        XCTAssertTrue(try g.foundation("timeoutIntervalForRequest",clone,type,0))
+        XCTAssertEqual(g.cpu.fp[0],Int(Double(21).bitPattern))
+        XCTAssertTrue(try g.foundation("ephemeralSessionConfiguration",0,type,0))
+        let isolated = g.cpu.x[0]
+        XCTAssertNotEqual(g.attributes[config]?["URLCache"],g.attributes[isolated]?["URLCache"])
+    }
+
+    func testGuestPathUpdate() throws {
+        var data = Data(count:32)
+        // Store the received path into the result slot captured by the block.
+        for var word:UInt32 in [0xf9401002,0xf9000041,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,12))
+        let cpu = g.cpu
+        g.argv = cpu.x[31]
+        let block = try cpu.reserve(80), result = block+64
+        try cpu.write(block+16,4096,8)
+        try cpu.write(block+24,block+40,8)
+        try cpu.write(block+32,result,8)
+        try cpu.write(block+48,40,8)
+        for cancel in [true,false] {
+            try g.dispatch("_nw_path_monitor_create")
+            let monitor = cpu.x[0]
+            try g.pathCall("_nw_path_monitor_set_queue",monitor,123)
+            try g.pathCall("_nw_path_monitor_set_update_handler",monitor,block)
+            try g.pathCall("_nw_path_monitor_start",monitor,0)
+            XCTAssertThrowsError(try g.pathCall("_nw_path_monitor_start",monitor,0))
+            XCTAssertEqual(try cpu.read(result,8),0)
+            if cancel { try g.pathCall("_nw_path_monitor_cancel",monitor,0) }
+            try g.drainBlocks()
+            let path = try cpu.read(result,8)
+            if cancel { XCTAssertEqual(path,0) }
+            else {
+                XCTAssertEqual(g.type(path),"OS_nw_path")
+                cpu.x[0] = path
+                try g.dispatch("_nw_path_get_status")
+                XCTAssertEqual(cpu.x[0],2)
+            }
+        }
+    }
+
+    func testFloatingPointRoundingModes() throws {
+        var data = Data(count:32)
+        for var word:UInt32 in [0x9e250008,0x1e640023,0x1e600024,0x1e700025,0x1e680026,0x1e390007,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,28))
+        let cpu = g.cpu
+        cpu.fp[0] = Int(Float(2.5).bitPattern)
+        cpu.fp[1] = Int(truncatingIfNeeded:Double(-2.5).bitPattern)
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(Array(cpu.x[3...8]),[0xfffffffd,0xfffffffe,0xfffffffd,0xfffffffe,2,3])
+        cpu.fp[0] = Int(Float.infinity.bitPattern)
+        cpu.fp[1] = Int(Double.nan.bitPattern)
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(Array(cpu.x[3...8]),[0,0,0,0,0xffffffff,-1])
+    }
+
     func testGuestStringsAndDefaults() throws {
         let runtime = try guest()
         for string in ["", "日本語", "Niigata Station", "A longer string in the guest"] {

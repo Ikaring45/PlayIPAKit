@@ -149,7 +149,7 @@ extension UIKitGuest {
                 labels[id]?.button = id
                 actions[id] = (controller,selector)
             }
-            children[view,default:[]].append(id)
+            try attachView(id,to:view)
         }
     }
 }

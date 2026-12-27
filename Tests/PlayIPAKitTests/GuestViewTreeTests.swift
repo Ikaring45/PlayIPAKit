@@ -88,6 +88,123 @@ final class GuestViewTreeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],0)
     }
 
+    func testDeferredAndExplicitLayout() throws {
+        var data = Data(count:32)
+        // Increment a counter in the ARM64 view on each pass.
+        for var op:UInt32 in [0xb9400808,0x11000508,0xb9000808,0xd65f03c0] {
+            withUnsafeBytes(of:&op) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,16))
+        let root = try g.make("UIView"), child = try g.make("DemoCard")
+        g.classes[8192] = "DemoCard"
+        g.classIDs["DemoCard"] = 8192
+        g.addedMethods["DemoCard"] = ["layoutSubviews":4096,"updateConstraints":4096]
+        try g.attachView(child,to:root)
+        for _ in 0..<3 { XCTAssertTrue(try g.foundation("setNeedsLayout",child,"UIView",0)) }
+        XCTAssertEqual(try g.cpu.read(child+8,4),0)
+        try send(g,root,"layoutIfNeeded")
+        try send(g,root,"layoutIfNeeded")
+        XCTAssertEqual(try g.cpu.read(child+8,4),1)
+        XCTAssertTrue(try g.foundation("setNeedsUpdateConstraints",child,"UIView",0))
+        try send(g,root,"updateConstraintsIfNeeded")
+        XCTAssertEqual(try g.cpu.read(child+8,4),2)
+        try send(g,root,"layoutIfNeeded")
+        XCTAssertEqual(try g.cpu.read(child+8,4),3)
+        let other = try g.make("UIView")
+        g.cpu.x[3] = child
+        try send(g,root,"insertSubview:belowSubview:",other)
+        try send(g,root,"subviews")
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[other,child])
+        try send(g,root,"bringSubviewToFront:",other)
+        XCTAssertEqual(g.children[root],[child,other])
+        g.cpu.x[3] = 8
+        XCTAssertThrowsError(try send(g,root,"insertSubview:atIndex:",child))
+        XCTAssertEqual(g.children[root],[child,other])
+    }
+
+    func testStandaloneShapeLayerHierarchy() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        g.image.imports[4096] = "_OBJC_CLASS_$_CAShapeLayer"
+        g.image.imports[4104] = "_OBJC_CLASS_$_CALayer"
+        try send(g,4096,"layer")
+        let shape = g.cpu.x[0]
+        XCTAssertEqual(g.type(shape),"CAShapeLayer")
+        try send(g,shape,"isKindOfClass:",4104)
+        XCTAssertEqual(g.cpu.x[0],1)
+        try send(g,4104,"layer")
+        let parent = g.cpu.x[0]
+        try send(g,4104,"layer")
+        let middle = g.cpu.x[0]
+        try send(g,parent,"addSublayer:",middle)
+        try send(g,middle,"addSublayer:",shape)
+        XCTAssertThrowsError(try send(g,shape,"addSublayer:",parent))
+        XCTAssertThrowsError(try send(g,shape,"addSublayer:",shape))
+        try send(g,shape,"superlayer")
+        XCTAssertEqual(g.cpu.x[0],middle)
+        try send(g,parent,"addSublayer:",shape)
+        try send(g,middle,"sublayers")
+        XCTAssertEqual(g.cpu.x[0],0)
+        try send(g,shape,"superlayer")
+        XCTAssertEqual(g.cpu.x[0],parent)
+        try send(g,parent,"sublayers")
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[middle,shape])
+        try send(g,parent,"addSublayer:",middle)
+        try send(g,parent,"sublayers")
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[shape,middle])
+        try send(g,shape,"removeFromSuperlayer")
+        try send(g,shape,"superlayer")
+        XCTAssertEqual(g.cpu.x[0],0)
+        try send(g,parent,"sublayers")
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[middle])
+        try send(g,g.make("UIView"),"layer")
+        let backing = g.cpu.x[0]
+        XCTAssertThrowsError(try send(g,parent,"addSublayer:",backing))
+        XCTAssertThrowsError(try send(g,backing,"removeFromSuperlayer"))
+    }
+
+    func testStandaloneShapeLayerStyle() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        g.image.imports[4096] = "_OBJC_CLASS_$_CAShapeLayer"
+        try send(g,4096,"layer")
+        let shape = g.cpu.x[0], color = try g.make("UIColor")
+        try send(g,shape,"fillColor")
+        XCTAssertEqual(try g.displayColor(g.cpu.x[0]),"#000000FF")
+        try send(g,shape,"strokeColor")
+        XCTAssertEqual(g.cpu.x[0],0)
+        g.collection.rgba[color] = [0,0.5,1,0.75]
+        try send(g,color,"CGColor")
+        let cg = g.cpu.x[0]
+        try send(g,shape,"setStrokeColor:",cg)
+        try send(g,shape,"setFillColor:",0)
+        try send(g,shape,"fillColor")
+        XCTAssertEqual(g.cpu.x[0],0)
+        XCTAssertThrowsError(try send(g,shape,"setStrokeColor:",color))
+        try send(g,shape,"strokeColor")
+        XCTAssertEqual(g.cpu.x[0],cg)
+        XCTAssertEqual(try g.displayColor(cg),"#0080FFBF")
+
+        // Opacity uses Float while line width uses CGFloat on ARM64.
+        try send(g,shape,"opacity")
+        XCTAssertEqual(g.cpu.fp[0],Int(Float(1).bitPattern))
+        let cases:[(Float,Float)] = [(0.375,0.375),(-1,0),(1.5,1)]
+        for (input,expected) in cases {
+            g.cpu.fp[0] = Int(input.bitPattern)
+            try send(g,shape,"setOpacity:")
+            g.cpu.fp[0] = 0
+            try send(g,shape,"opacity")
+            XCTAssertEqual(g.cpu.fp[0],Int(expected.bitPattern))
+        }
+        g.cpu.fp[0] = Int(Float.nan.bitPattern)
+        XCTAssertThrowsError(try send(g,shape,"setOpacity:"))
+        g.cpu.fp[0] = Int(Double(2.5).bitPattern)
+        try send(g,shape,"setLineWidth:")
+        g.cpu.fp[0] = Int(Double.infinity.bitPattern)
+        XCTAssertThrowsError(try send(g,shape,"setLineWidth:"))
+        try send(g,shape,"lineWidth")
+        XCTAssertEqual(g.cpu.fp[0],Int(Double(2.5).bitPattern))
+    }
+
     private func nestedButton() throws -> (UIKitGuest,Int,Int,Int,Int,Int) {
         // The guest action writes its sender to the controller's first field.
         var data = Data(count:32)

@@ -52,6 +52,7 @@ extension UIKitGuest {
         remaining -= 1
         guard rect.allSatisfy({ $0.isFinite && abs($0) < 100000 }) else { throw Stop("不正なフレーム") }
         let previous = viewFrames[id] ?? labels[id]?.rect
+        if previous?[2] != rect[2] || previous?[3] != rect[3] { attributes[id,default:[:]]["layoutDirty"] = 1 }
         viewFrames[id] = rect
         if kind == "UILabel" || kind == "UIButton" || labels[id] != nil {
             labels[id,default:GuestLabel()].rect = rect
@@ -92,6 +93,7 @@ extension UIKitGuest {
     func detachView(_ child:Int) {
         guard let parent = attributes[child]?.removeValue(forKey:"superview") else { return }
         children[parent]?.removeAll(where:{ $0 == child })
+        attributes[parent,default:[:]]["layoutDirty"] = 1
     }
 
     func attachView(_ child:Int,to parent:Int) throws {
@@ -109,6 +111,7 @@ extension UIKitGuest {
         // Re-adding an existing subview moves it to the front of the paint order.
         detachView(child)
         children[parent,default:[]].append(child)
+        attributes[parent,default:[:]]["layoutDirty"] = 1
         attributes[child,default:[:]]["superview"] = parent
     }
 
@@ -129,7 +132,7 @@ extension UIKitGuest {
             let top = y + (depth == 0 ? 0 : frame?[1] ?? 0)
             var inherited = clip
             if clipsChildren(id) {
-                let bounds = [left,top,frame?[2] ?? 390,frame?[3] ?? 844]
+                let bounds:[Double] = [left,top,frame?[2] ?? 390.0,frame?[3] ?? 844.0]
                 inherited = clip.map { GuestLabel.intersection($0,bounds) } ?? bounds
             }
             if depth > 0, var label = labels[id] {

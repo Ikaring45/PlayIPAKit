@@ -1,0 +1,109 @@
+import Foundation
+
+extension UIKitGuest {
+    static let layoutSelectors:Set<String> = [
+        "setNeedsLayout","needsLayout","layoutIfNeeded","layoutSubviews","layoutSublayers",
+        "setExclusiveTouch:","isExclusiveTouch","setMultipleTouchEnabled:","isMultipleTouchEnabled",
+        "setOpaque:","isOpaque","setTranslatesAutoresizingMaskIntoConstraints:","translatesAutoresizingMaskIntoConstraints",
+        "setContentMode:","contentMode","setTag:","tag","setTintAdjustmentMode:","tintAdjustmentMode",
+        "setAccessibilityIdentifier:","accessibilityIdentifier","setAccessibilityLabel:","accessibilityLabel",
+        "setIsAccessibilityElement:","isAccessibilityElement","setAccessibilityTraits:","accessibilityTraits",
+        "setNeedsUpdateConstraints","needsUpdateConstraints","updateConstraintsIfNeeded","updateConstraints",
+        "subviews","bringSubviewToFront:","sendSubviewToBack:","insertSubview:atIndex:",
+        "insertSubview:aboveSubview:","insertSubview:belowSubview:"
+    ]
+
+    func layoutMessage(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
+        let layer = kind == "CALayer" || kind == "CAShapeLayer"
+        guard layer || ["UIView","UIButton","UIControl","UILabel","UIScrollView","UIImageView","UIWindow",
+                        "UICollectionView","UITableView","UICollectionViewCell","UITableViewCell"].contains(kind) else { return false }
+        switch selector {
+        // The host already dispatches taps serially. Retain each view's
+        // own preferences without manufacturing simultaneous touches.
+        case "setExclusiveTouch:", "setMultipleTouchEnabled:", "setOpaque:",
+             "setTranslatesAutoresizingMaskIntoConstraints:", "setIsAccessibilityElement:":
+            attributes[id,default:[:]][selector] = arg & 1
+        case "isExclusiveTouch": cpu.x[0] = attributes[id]?["setExclusiveTouch:"] ?? 0
+        case "isMultipleTouchEnabled": cpu.x[0] = attributes[id]?["setMultipleTouchEnabled:"] ?? 0
+        case "isOpaque": cpu.x[0] = attributes[id]?["setOpaque:"] ?? (layer ? 0 : 1)
+        case "translatesAutoresizingMaskIntoConstraints":
+            cpu.x[0] = attributes[id]?["setTranslatesAutoresizingMaskIntoConstraints:"] ?? 1
+        case "isAccessibilityElement":
+            cpu.x[0] = attributes[id]?["setIsAccessibilityElement:"] ?? (["UIButton","UILabel"].contains(kind) ? 1 : 0)
+        case "setContentMode:", "setTag:", "setTintAdjustmentMode:", "setAccessibilityIdentifier:",
+             "setAccessibilityLabel:", "setAccessibilityTraits:":
+            attributes[id,default:[:]][selector] = arg
+        case "contentMode","tag","tintAdjustmentMode","accessibilityIdentifier","accessibilityLabel","accessibilityTraits":
+            let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
+            cpu.x[0] = attributes[id]?[key] ?? 0
+        case "setNeedsLayout": attributes[id,default:[:]]["layoutDirty"] = 1
+        case "needsLayout" where layer: cpu.x[0] = attributes[id]?["layoutDirty"] ?? 0
+        case "layoutIfNeeded": try performLayout(id,layer:layer)
+        case "setNeedsUpdateConstraints" where !layer:
+            attributes[id,default:[:]]["constraintsDirty"] = 1
+            attributes[id,default:[:]]["layoutDirty"] = 1
+        case "needsUpdateConstraints" where !layer: cpu.x[0] = attributes[id]?["constraintsDirty"] ?? 0
+        case "updateConstraintsIfNeeded" where !layer: try performLayout(id,constraintsOnly:true)
+        case "updateConstraints" where !layer: attributes[id]?["constraintsDirty"] = 0
+        case "layoutSubviews" where !layer, "layoutSublayers" where layer: break
+        case "subviews" where !layer:
+            let list = try make("NSArray")
+            collection.arrays[list] = children[id] ?? []
+            cpu.x[0] = list
+        case "bringSubviewToFront:","sendSubviewToBack:","insertSubview:atIndex:",
+             "insertSubview:aboveSubview:","insertSubview:belowSubview:":
+            guard !layer else { return false }
+            var items = children[id] ?? []
+            if !selector.hasPrefix("insert"), !items.contains(arg) { return true }
+            items.removeAll { $0 == arg }
+            let index:Int
+            switch selector {
+            case "bringSubviewToFront:": index = items.count
+            case "sendSubviewToBack:": index = 0
+            case "insertSubview:atIndex:": index = cpu.x[3]
+            default:
+                guard let sibling = items.firstIndex(of:cpu.x[3]) else { throw Stop("兄弟ビューがありません") }
+                index = sibling + (selector == "insertSubview:aboveSubview:" ? 1 : 0)
+            }
+            guard (0...items.count).contains(index) else { throw Stop("ビューの位置が不正です") }
+            try attachView(arg,to:id)
+            items.insert(arg,at:index)
+            children[id] = items
+        default: return false
+        }
+        return true
+    }
+
+    // Consume a request once. New requests from a callback belong to the next pass.
+    func performLayout(_ root:Int,layer:Bool = false,constraintsOnly:Bool = false) throws {
+        var remaining = 8192
+        func callback(_ id:Int,_ selector:String) throws {
+            guard let cls = classIDs[type(id)] else { return }
+            let cmd = cpu.x[1]
+            defer { cpu.x[1] = cmd }
+            if let entry = try inheritedMethod(cls,selector,isClass:false) {
+                try runBlockHelper(entry,id,cpu.x[1])
+            }
+        }
+        func visit(_ id:Int,_ isLayer:Bool,_ depth:Int) throws {
+            guard depth <= 128, remaining > 0 else { throw Stop("レイアウトの上限") }
+            guard layingOut.insert(id).inserted else { return }
+            defer { layingOut.remove(id) }
+            remaining -= 1
+            if !isLayer && attributes[id]?["constraintsDirty"] == 1 {
+                attributes[id]?["constraintsDirty"] = 0
+                try callback(id,"updateConstraints")
+            }
+            if !constraintsOnly && attributes[id]?["layoutDirty"] == 1 {
+                attributes[id]?["layoutDirty"] = 0
+                try callback(id,isLayer ? "layoutSublayers" : "layoutSubviews")
+            }
+            if !isLayer, let backing = attributes[id]?["layer"], !constraintsOnly {
+                try visit(backing,true,depth+1)
+            }
+            let items = isLayer ? layerChildren[id] : children[id]
+            for child in items ?? [] { try visit(child,isLayer,depth+1) }
+        }
+        try visit(root,layer,0)
+    }
+}

@@ -42,6 +42,8 @@ final class UIKitGuest {
     var stringValues = [Int:String]()
     var processInfo = 0, notificationCenter = 0, application = 0
     var collection = Collections()
+    var layerChildren = [Int:[Int]]()
+    var layingOut = Set<Int>()
     let sql = GuestSQLite()
     var guestTask = GuestTask()
     struct Observer {
@@ -611,7 +613,7 @@ final class UIKitGuest {
         let expected = type(target)
         guard expected != "?" else { return false }
         var actual = type(id)
-        let supers = ["UIWindowScene":"UIScene","UIButton":"UIControl","UIControl":"UIView",
+        let supers = ["CAShapeLayer":"CALayer","UIWindowScene":"UIScene","UIButton":"UIControl","UIControl":"UIView",
                       "UILabel":"UIView","UIWindow":"UIView","UIView":"UIResponder",
                       "UIViewController":"UIResponder","UINavigationController":"UIViewController"]
         for _ in 0..<64 {
@@ -2520,6 +2522,7 @@ final class UIKitGuest {
     }
     func snapshot() throws -> Frame {
         guard visible != 0, let view = attributes[navigation.current]?["view"] else { throw Stop("表示可能なルートビューがありません") }
+        try performLayout(view)
         var screen = GuestScreen(depth:navigation.depth,layout:layout)
         if let color = attributes[view]?["setBackgroundColor:"] { screen.background = try displayColor(color) }
         screen.labels = try displayedLabels(in:view)

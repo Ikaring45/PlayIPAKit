@@ -60,6 +60,11 @@ extension UIKitGuest {
         return try image.load(id+16)
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if Self.layoutSelectors.contains(selector), try layoutMessage(selector,object,kind,arg) { return true }
+        if kind == "CAShapeLayer" || kind == "CALayer" {
+            if try layerCall(selector,object,kind,arg) { return true }
+            if kind == "CAShapeLayer" { return try foundation(selector,object,"CALayer",arg) }
+        }
         if kind == "NSTimer" || kind == "NSRunLoop", try timerCall(selector,object,kind,arg) { return true }
         if kind == "NSURLRequest" || kind == "NSMutableURLRequest" || kind == "NSURLProtocol" {
             if try requestCall(selector,object,kind,arg) { return true }
@@ -1198,7 +1203,6 @@ extension UIKitGuest {
         case ("UIView","layer"), ("UIWindow","layer"), ("UILabel","layer"), ("UIButton","layer"),
              ("UIControl","layer"), ("UIScrollView","layer"), ("UIImageView","layer"):
             cpu.x[0] = try backingLayer(object)
-        case ("CALayer","layer"): cpu.x[0] = try make(kind)
         case ("CALayer","masksToBounds"), ("CALayer","setMasksToBounds:"):
             let owner = attributes[object]?["owner"] ?? object
             if selector == "masksToBounds" { cpu.x[0] = clipsChildren(owner) ? 1 : 0 }
@@ -1223,15 +1227,17 @@ extension UIKitGuest {
         case ("CALayer","superlayer"):
             if let view = attributes[object]?["owner"], let parent = attributes[view]?["superview"] {
                 cpu.x[0] = try backingLayer(parent)
-            } else { cpu.x[0] = 0 }
+            } else { cpu.x[0] = attributes[object]?["layerParent"] ?? 0 }
         case ("CALayer","sublayers"):
-            guard let owner = attributes[object]?["owner"], let subviews = children[owner], !subviews.isEmpty else {
+            let subviews = attributes[object]?["owner"].flatMap { children[$0] } ?? []
+            let extras = layerChildren[object] ?? []
+            guard !subviews.isEmpty || !extras.isEmpty else {
                 cpu.x[0] = 0
                 return true
             }
-            try charge(subviews.count)
+            try charge(subviews.count+extras.count)
             let list = try make("NSArray")
-            collection.arrays[list] = try subviews.map { try backingLayer($0) }
+            collection.arrays[list] = try subviews.map { try backingLayer($0) } + extras
             cpu.x[0] = list
         case ("CALayer","frame"), ("CALayer","bounds"):
             readViewFrame(attributes[object]?["owner"] ?? object,bounds:selector == "bounds")

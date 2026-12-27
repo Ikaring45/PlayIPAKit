@@ -199,6 +199,23 @@ extension UIKitGuest {
             cpu.x[3] = ui.textStorage
         case "___chkstk_darwin":
             guard x[9] >= 0, x[9] <= cpu.stack.count else { throw Stop("Swift スタック容量超過") }
+        // Single-word TaskLocal values in this synchronous guest context.
+        case "_$ss9TaskLocalC12wrappedValueAByxGx_tcfc":
+            guard type(x[20]) == "Swift.Context" else { throw Stop("TaskLocal 初期化エラー") }
+            taskDefaults[x[20]] = try cpu.read(x[0],8)
+            cpu.x[0] = x[20]
+        case "_swift_task_localValueGet":
+            cpu.x[0] = taskBindings.last(where:{ $0.key == x[0] })?.value ?? 0
+        case "_swift_task_localValuePush":
+            guard taskBindings.count < 256 else { throw Stop("TaskLocal の深さ上限") }
+            taskBindings.append((x[0],x[1]))
+        case "_swift_task_localValuePop":
+            guard taskBindings.popLast() != nil else { throw Stop("TaskLocal の範囲外") }
+        case "_$ss9TaskLocalC3getxyF":
+            guard let initial = taskDefaults[x[20]] else { throw Stop("未初期化の TaskLocal") }
+            let binding = taskBindings.last(where:{ $0.key == x[20] })
+            let value = try binding.map { try cpu.read($0.value,8) } ?? initial
+            try cpu.write(x[8],value,8)
         case "_swift_allocObject":
             guard (0...512).contains(x[1]) else { throw Stop("Swift オブジェクト容量超過") }
             let obj = try make("Swift.Context")

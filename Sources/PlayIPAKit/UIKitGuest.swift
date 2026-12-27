@@ -95,6 +95,8 @@ final class UIKitGuest {
     }
     var groups = [Int:Int]()
     // One interpreted thread per guest. No guest thread exit callbacks run on the host.
+    var taskDefaults = [Int:Int]()
+    var taskBindings = [(key:Int,value:Int)]()
     var threadKeys = [Int:(value:Int,destructor:Int)]()
     var anonymousRegions = [Int:Int]()
     var conditionVariables = Set<Int>()
@@ -108,7 +110,11 @@ final class UIKitGuest {
     var categories = [String:[Int]]()
     var addedMethods = [String:[String:Int]]()
     var methodTypes = [Int:Int]()
+    var protocolIDs = [String:Int]()
+    var metaOwners = [Int:Int]()
     var methodHandles = [Int:(key:Int,entry:Int)]()
+    var initializedClasses = Set<Int>()
+    var initializationDepth = 0
     var selectors = [Int:String]()
     var objects = [Int:String]()
     var associations = [Int:[Int:Int]]()
@@ -157,7 +163,31 @@ final class UIKitGuest {
         guard image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") != true else { return nil }
         return try lookupMethod(image.load(ro(id) &+ 32) & ~3,selector)
     }
+    func copyMethods(_ cls:Int,_ outCount:Int) throws -> Int {
+        let owner = metaOwners[cls] ?? cls
+        guard let name = classes[owner] else {
+            if outCount != 0 { try cpu.write(outCount,0,4) }
+            return 0
+        }
+        var lists = Array((categories[(owner == cls ? "" : "+") + name] ?? []).reversed())
+        lists.append(try image.load(ro(cls) &+ 32) & ~3)
+        var handles = [Int]()
+        for list in lists where list != 0 {
+            _ = try scanMethods(list,nil) { pointer in
+                guard handles.count < 65536 else { throw Stop("メソッド列挙上限") }
+                handles.append(pointer)
+            }
+        }
+        if outCount != 0 { try cpu.write(outCount,handles.count,4) }
+        guard !handles.isEmpty else { return 0 }
+        let result = try cpu.reserve(8*(handles.count+1))
+        for (i,h) in handles.enumerated() { try cpu.write(result+8*i,h,8) }
+        return result
+    }
     func lookupMethod(_ list:Int,_ selector:String) throws -> Int? {
+        try scanMethods(list,selector) { _ in }
+    }
+    private func scanMethods(_ list:Int,_ selector:String?,_ emit:(Int) throws -> Void) throws -> Int? {
         if list == 0 { return nil }
         let flags = try image.load(list,4), count = try image.load(list &+ 4,4)
         let relative = flags & 0x80000000 != 0, step = flags & 0xfffc
@@ -169,11 +199,13 @@ final class UIKitGuest {
             let p = list &+ 8 &+ (i*step)
             var key = try relative ? relativeAddress(p) : image.load(p)
             if relative && flags & 0x40000000 == 0 { key = try image.load(key) }
-            if try image.cString(key) == selector {
-                selectors[key] = selector
+            let name = try image.cString(key)
+            if selector == nil || name == selector {
+                selectors[key] = name
                 let imp = try relative ? relativeAddress(p &+ 8) : image.load(p &+ 16)
                 methodHandles[p] = (key,imp)
                 methodTypes[p] = try relative ? relativeAddress(p &+ 4) : image.load(p &+ 8)
+                if selector == nil { try emit(p); continue }
                 cpu.x[1] = key
                 return imp
             }
@@ -303,6 +335,10 @@ final class UIKitGuest {
     func dispatch(_ symbol: String) throws {
         let id = cpu.x[0], arg = cpu.x[2]
         let kind = type(id)
+        if symbol.hasPrefix("_objc_msgSend") || symbol.hasPrefix("_objc_alloc") ||
+           symbol == "_objc_opt_new" || symbol == "_objc_opt_class" {
+            if let cls = classIDs[kind] { try initializeClass(cls) }
+        }
         switch symbol {
         case "_objc_copyWeak","_objc_moveWeak","_swift_unknownObjectWeakCopyInit","_swift_unknownObjectWeakTakeInit":
             try cpu.write(id,cpu.read(cpu.x[1],8),8)
@@ -340,6 +376,13 @@ final class UIKitGuest {
                 guard classes[cls] != nil else { break }
                 cls = try image.load(cls &+ 8)
             }
+        case "_object_getClass":
+            if id == 0 { return }
+            if classes[id] != nil || metaOwners[id] != nil { cpu.x[0] = try image.load(id) }
+            else if let cls = classIDs[kind] { cpu.x[0] = cls }
+            else { throw Stop("未対応の object_getClass " + kind) }
+        case "_class_copyMethodList": cpu.x[0] = try copyMethods(id,cpu.x[1])
+        case "_sel_getName": break
         case "_method_getImplementation": cpu.x[0] = methodHandles[id]?.entry ?? 0
         case "_method_getTypeEncoding": cpu.x[0] = methodTypes[id] ?? 0
         case "_method_getName": cpu.x[0] = methodHandles[id]?.key ?? 0
@@ -362,8 +405,24 @@ final class UIKitGuest {
             cpu.x[0] = try guestObjectType(id)
         case "_objc_msgSendSuper2":
             let selector = try image.cString(cpu.x[1])
+            let current = try cpu.read(id &+ 8,8)
+            let object = try cpu.read(id,8)
+            if classes[current] != nil || metaOwners[current] != nil {
+                var parent = try image.load(current+8)
+                for _ in 0..<64 {
+                    guard classes[parent] != nil || metaOwners[parent] != nil else { break }
+                    if let imp = try method(parent,selector) {
+                        cpu.x[0] = object
+                        cpu.continuation = imp
+                        return
+                    }
+                    parent = try image.load(parent+8)
+                }
+                cpu.x[0] = object
+                if parent != 0, try foundation(selector,object,type(parent),arg) { return }
+            }
             guard ["init","viewDidLoad","viewWillAppear:","viewDidAppear:","viewWillDisappear:","viewDidDisappear:"].contains(selector) else { throw Stop("未対応の super 呼び出し \(selector)") }
-            cpu.x[0] = try cpu.read(id,8)
+            cpu.x[0] = object
         case "_objc_opt_respondsToSelector":
             cpu.x[0] = try responds(id,cpu.x[1]) ? 1 : 0
         case "_objc_opt_isKindOfClass":
@@ -561,6 +620,10 @@ final class UIKitGuest {
                 if symbol.contains("try_lock") { cpu.x[0] = success ? 1 : 0 }
                 else if !success { throw Stop("mutex の再入") }
             }
+        case "_os_unfair_lock_assert_owner","_os_unfair_lock_assert_not_owner":
+            guard id != 0, id & 3 == 0, locks.contains(id) == (symbol == "_os_unfair_lock_assert_owner") else {
+                throw Stop("ゲストのロック所有状態が不一致")
+            }
         case "_os_unfair_lock_lock", "_os_unfair_lock_trylock", "_os_unfair_lock_unlock":
             guard id != 0, id & 3 == 0 else { throw Stop("無効なロック") }
             if symbol == "_os_unfair_lock_unlock" {
@@ -630,6 +693,17 @@ final class UIKitGuest {
             cpu.continuation = entry
         case "_asprintf":
             try formatGuestString(id,cpu.x[1],cpu.x[31])
+        case "__ZNSt3__112__next_primeEm":
+            // libc++ hash-table bucket count, bounded by the guest allocation limit.
+            guard (0...524288).contains(id) else { throw Stop("ハッシュ表のサイズ上限") }
+            if id == 0 { return }
+            var n = max(id,2)
+            while true {
+                var divisor = 2
+                while divisor*divisor <= n && n % divisor != 0 { divisor += 1 }
+                if divisor*divisor > n { cpu.x[0] = n; return }
+                n += 1
+            }
         case "_strdup","_strndup":
             let limit = symbol == "_strdup" ? UInt.max : UInt(bitPattern:cpu.x[1])
             var length = 0
@@ -834,14 +908,63 @@ final class UIKitGuest {
             try cpu.write(id &+ 4,1,4)
             cpu.x[0] = 0
         case "_objc_autoreleasePoolPush": cpu.x[0] = 1
-        case "_objc_retainAutorelease", "_objc_autorelease", "_objc_retainBlock", "_objc_autoreleasePoolPop", "_objc_release", "_objc_retain", "_objc_retainAutoreleasedReturnValue",
+        case "_objc_retainBlock","__Block_copy":
+            if id >= cpu.low && id < cpu.low + cpu.stack.count {
+                cpu.x[0] = try copyGuestBlock(id).1
+            }
+        case "__Block_release": break
+        case "_objc_retainAutorelease", "_objc_autorelease", "_objc_autoreleasePoolPop", "_objc_release", "_objc_retain", "_objc_retainAutoreleasedReturnValue",
              "_objc_claimAutoreleasedReturnValue", "_objc_unsafeClaimAutoreleasedReturnValue", "_objc_autoreleaseReturnValue",
              "_objc_retainAutoreleaseReturnValue", "_objc_opt_class": break
         case "_objc_allocWithZone", "_objc_alloc": cpu.x[0] = try make(kind)
         case "_objc_alloc_init", "_objc_opt_new":
             cpu.x[0] = try make(kind)
             if let cls = classIDs[kind] { cpu.continuation = try method(cls,"init") }
-        case "_NSStringFromClass": cpu.x[0] = try make(kind)
+        case "_NSProtocolFromString":
+            if protocolIDs.isEmpty, let section = image.sections["__objc_protolist"] {
+                guard section.size % 8 == 0, section.size/8 <= 131072 else { throw Stop("プロトコル表上限") }
+                for i in 0..<(section.size/8) {
+                    let proto = try image.load(section.address+8*i)
+                    if proto != 0 && image.imports[proto] == nil {
+                        let name = try image.cString(image.load(proto &+ 8))
+                        protocolIDs[name] = proto
+                    }
+                }
+            }
+            let name = try text(id)
+            let parts = name.split(separator:".")
+            let swiftName = "_TtP" + parts.map { String($0.utf8.count) + $0 }.joined() + "_"
+            cpu.x[0] = protocolIDs[name] ?? (parts.count == 2 ? protocolIDs[swiftName] : nil) ?? 0
+        case "_protocol_getName": cpu.x[0] = try image.load(id &+ 8)
+        case "_NSStringFromProtocol":
+            let name = try make("NSString")
+            stringValues[name] = try image.cString(image.load(id &+ 8))
+            cpu.x[0] = name
+        case "_class_conformsToProtocol": cpu.x[0] = try conforms(id,to:cpu.x[1]) ? 1 : 0
+        case "_NSClassFromString":
+            let name = try text(id)
+            let parts = name.split(separator:".")
+            let swiftName = "_TtC" + parts.map { String($0.utf8.count) + $0 }.joined()
+            cpu.x[0] = classIDs[name] ?? (parts.count == 2 ? classIDs[swiftName] : nil) ?? 0
+        case "_objc_getClass", "_objc_lookUpClass":
+            var name = [UInt8]()
+            for i in 0...4096 {
+                let c = try cpu.read(id &+ i,1)
+                if c == 0 { break }
+                guard i < 4096 else { throw Stop("クラス名上限") }
+                name.append(UInt8(c))
+            }
+            cpu.x[0] = classIDs[String(decoding:name,as:UTF8.self)] ?? 0
+        case "_class_getName":
+            let cls = metaOwners[id] ?? id
+            guard classes[cls] != nil else { throw Stop("未対応のクラス名取得") }
+            cpu.x[0] = try image.load(ro(cls) &+ 24)
+        case "_NSStringFromClass":
+            if id != 0 {
+                let name = try make("NSString")
+                stringValues[name] = kind
+                cpu.x[0] = name
+            }
         case "_UIApplicationMain", "_$s5UIKit17UIApplicationMainys5Int32VAD_SpySpys4Int8VGGSgSSSgAJtF":
             let name = try symbol == "_UIApplicationMain" ? text(cpu.x[3]) : swiftString(cpu.x[4],cpu.x[5])
             guard let item = classes.first(where: { $0.value == name }) else { throw Stop("未対応の UIApplicationDelegate \(name)") }
@@ -862,13 +985,23 @@ final class UIKitGuest {
             guard symbol == "_objc_msgSend" || symbol.hasPrefix("_objc_msgSend$") else { throw Stop("未対応の外部関数 \(symbol)") }
             let selector = try symbol == "_objc_msgSend" ? image.cString(cpu.x[1]) : String(symbol.dropFirst(14))
             if id == 0 { return }
+            if selector == "copy" || selector == "copyWithZone:" {
+                if image.imports[id] == "__NSConcreteGlobalBlock" { return }
+                if kind == "?", let isa = try? cpu.read(id,8),
+                   let name = image.imports[isa], name.hasPrefix("__NSConcrete"), name.hasSuffix("Block") {
+                    if id >= cpu.low && id < cpu.low + cpu.stack.count {
+                        cpu.x[0] = try copyGuestBlock(id).1
+                    }
+                    return
+                }
+            }
             if try foundation(selector,id,kind,arg) { return }
             if let value = try navigation.route(id,selector,arg) { cpu.x[0] = value; return }
             switch selector {
             case "conformsToProtocol:": cpu.x[0] = try conforms(id,to:arg) ? 1 : 0
             case "instancesRespondToSelector:": cpu.x[0] = try responds(id,arg,instance:true) ? 1 : 0
             case "respondsToSelector:": cpu.x[0] = try responds(id,arg) ? 1 : 0
-            case "isKindOfClass:": cpu.x[0] = try matches(id,arg) ? 1 : 0
+            case "isKindOfClass:", "isSubclassOfClass:": cpu.x[0] = try matches(id,arg) ? 1 : 0
             case "class", "retain", "release", "autorelease": break
             case "alloc": cpu.x[0] = try make(kind)
             case "new","init":
@@ -938,6 +1071,18 @@ final class UIKitGuest {
                         return
                     }
                 }
+                if let cls = classIDs[kind] {
+                    var parent = try image.load(cls+8)
+                    for _ in 0..<64 {
+                        guard classes[parent] != nil else { break }
+                        if let imp = try method(isClass ? image.load(parent) : parent,selector) {
+                            cpu.continuation = imp
+                            return
+                        }
+                        parent = try image.load(parent+8)
+                    }
+                    if parent != 0, try foundation(selector,id,type(parent),arg) { return }
+                }
                 if kind == "UIColor" && selector.hasSuffix("Color") { cpu.x[0] = try make(selector) }
                 else { throw Stop("未対応のメソッド [\(kind) \(selector)]") }
             }
@@ -950,6 +1095,7 @@ final class UIKitGuest {
             for i in 0..<(list.size/8) {
                 let pointer = try image.load(list.address+8*i)
                 let name = try image.cString(image.load(ro(pointer) &+ 24))
+                metaOwners[try image.load(pointer)] = pointer
                 classes[pointer] = name
                 classIDs[name] = pointer
             }

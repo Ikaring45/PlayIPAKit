@@ -1,6 +1,43 @@
 import Foundation
 
 extension UIKitGuest {
+    // +initialize runs synchronously on first use. Reentrant sends to the
+    // same class must see the in-progress state and preserve the outer call.
+    func initializeClass(_ cls:Int) throws {
+        guard let name = classes[cls], !initializedClasses.contains(cls) else { return }
+        guard initializationDepth < 32 else { throw Stop("クラス初期化の深さ上限") }
+        initializationDepth += 1
+        defer { initializationDepth -= 1 }
+        let parent = try image.load(cls+8)
+        if classes[parent] != nil { try initializeClass(parent) }
+        guard initializedClasses.insert(cls).inserted else { return }
+        let saved = cpu.x, lo = cpu.fp, hi = cpu.fpHigh
+        let pc = cpu.pc, next = cpu.continuation
+        let flags = (cpu.negative,cpu.zero,cpu.carry,cpu.overflow)
+        defer {
+            cpu.x = saved; cpu.fp = lo; cpu.fpHigh = hi
+            cpu.pc = pc; cpu.continuation = next
+            (cpu.negative,cpu.zero,cpu.carry,cpu.overflow) = flags
+        }
+        var receiver = cls
+        while let owner = classes[receiver] {
+            var entry:Int?
+            for list in (categories["+" + owner] ?? []).reversed() {
+                entry = try lookupMethod(list,"initialize")
+                if entry != nil { break }
+            }
+            if entry == nil { entry = try method(image.load(receiver),"initialize") }
+            if let entry {
+                cpu.x[0] = cls
+                cpu.continuation = nil
+                do { try cpu.execute(entry,call:dispatch) }
+                catch { throw Stop("+[\(name) initialize] " + error.localizedDescription) }
+                return
+            }
+            receiver = try image.load(receiver+8)
+        }
+    }
+
     func runInitializers() throws {
         let registers = cpu.x
         cpu.startup = true

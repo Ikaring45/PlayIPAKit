@@ -599,6 +599,19 @@ final class GuestCPU {
                 }
                 fp[d] = part(0)
                 fpHigh[d] = full ? part(1) : 0
+            case _ where op & 0xbffffc00 == 0x0e205800 || op & 0xbffffc00 == 0x0e31b800:
+                let count = op & 0x40000000 == 0 ? 8 : 16
+                let reduce = op & 0x100000 != 0
+                var low = 0, high = 0
+                for i in 0..<count {
+                    let shift = (i%8)*8
+                    let byte = ((i < 8 ? fp[n] : fpHigh[n]) >> shift) & 255
+                    if reduce { low = (low+byte) & 255 }
+                    else if i < 8 { low |= byte.nonzeroBitCount << shift }
+                    else { high |= byte.nonzeroBitCount << shift }
+                }
+                fp[d] = low
+                fpHigh[d] = high
             case _ where op & 0xbffffc00 == 0x2e205800:
                 fp[d] = ~fp[n]
                 fpHigh[d] = op & 0x40000000 != 0 ? ~fpHigh[n] : 0

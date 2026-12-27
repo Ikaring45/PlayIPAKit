@@ -137,6 +137,46 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(try (0..<7).map { try cpu.read(result+$0,1) },[65,45,45,52,50,37,0])
     }
 
+    func testLazyClassInitialization() throws {
+        // Synthetic ObjC class and metaclass with a single +initialize.
+        var data = Data(count:32+512)
+        func store(_ offset:Int,_ value:Int,_ bytes:Int = 8) {
+            for i in 0..<bytes { data[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        let base = 4096
+        store(0,base+64)
+        store(64+32,base+128)
+        store(128+32,base+192)
+        store(192,24,4)
+        store(196,1,4)
+        store(200,base+256)
+        store(216,base+320)
+        for (i,c) in "initialize".utf8.enumerated() { store(256+i,Int(c),1) }
+        // ldr w8,[x0,#48]; add w8,w8,#1; str w8,[x0,#48]; ret
+        for (i,word) in [0xb9403008,0x11000508,0xb9003008,0xd65f03c0].enumerated() {
+            store(320+i*4,word,4)
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((base,32,512))
+        g.image.sections["__data"] = (base,64)
+        g.classes[base] = "Example"
+        g.classIDs["Example"] = base
+        g.metaOwners[base+64] = base
+        g.cpu.x[0] = base
+        g.cpu.x[1] = 91
+        g.cpu.x[8] = 123
+        try g.dispatch("_objc_opt_class")
+        try g.dispatch("_objc_opt_class")
+        XCTAssertEqual(try g.cpu.read(base+48,4),1)
+        XCTAssertEqual(g.cpu.x[1],91)
+        XCTAssertEqual(g.cpu.x[8],123)
+        let list = try g.copyMethods(base+64,base+56)
+        XCTAssertEqual(try g.cpu.read(base+56,4),1)
+        XCTAssertEqual(try g.cpu.read(list,8),base+200)
+        XCTAssertEqual(try g.cpu.read(list+8,8),0)
+        XCTAssertEqual(g.methodHandles[base+200]?.entry,base+320)
+    }
+
     func testGuestInstructions() throws {
         var data = Data(count:32)
         let instructions:[UInt32] = [0x9360fd28,0x4e284800,0xd65f03c0]

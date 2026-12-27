@@ -214,6 +214,19 @@ extension UIKitGuest {
         case ("NSUserDefaults","removeObjectForKey:"):
             let k = try key(arg)
             collection.dictionaries[object]?.removeValue(forKey:k)
+        case ("NSLock","lock"), ("NSLock","tryLock"), ("NSLock","unlock"),
+             ("NSRecursiveLock","lock"), ("NSRecursiveLock","tryLock"), ("NSRecursiveLock","unlock"):
+            let depth = recursiveLocks[object] ?? 0
+            if selector == "unlock" {
+                guard depth > 0 else { throw Stop("未取得の NSLock") }
+                recursiveLocks[object] = depth-1
+            } else if depth > 0 && kind == "NSLock" {
+                guard selector == "tryLock" else { throw Stop("NSLock の再入") }
+                cpu.x[0] = 0
+            } else {
+                recursiveLocks[object] = depth+1
+                if selector == "tryLock" { cpu.x[0] = 1 }
+            }
         case ("NSLocale","preferredLanguages"):
             cpu.x[0] = try property(Locale.preferredLanguages)
         case ("NSLocale","currentLocale"),("NSLocale","autoupdatingCurrentLocale"):

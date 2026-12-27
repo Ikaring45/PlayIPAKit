@@ -1,14 +1,10 @@
 name: Modern
 on:
   workflow_dispatch:
-    inputs:
-      runner:
-        type: choice
-        options: [macos-15, macos-15-intel]
-        default: macos-15
 jobs:
   fixtures:
-    runs-on: ${{ inputs.runner }}
+    # Intel CI failed in Metal initialization while rendering guest screens.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - run: bash Examples/build-modern.sh
@@ -25,3 +21,4 @@ jobs:
           name: Screens
           path: '*.png'
       - run: xcodebuild -scheme PlayIPAKit -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+

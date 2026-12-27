@@ -379,6 +379,7 @@ final class GuestRuntimeTests: XCTestCase {
         let g = try guest()
         g.image.sections["__objc_arrayobj"] = (4096,24)
         g.image.sections["__objc_intobj"] = (4608,24)
+        g.image.imports[4608] = "_OBJC_CLASS_$_NSNumber"
         g.image.relocated = [4104:1,4112:4400,4400:4608,4624:14]
         XCTAssertEqual(g.type(4096),"NSConstantArray")
         XCTAssertTrue(try g.foundation("setWithArray:",0,"NSSet",4096))

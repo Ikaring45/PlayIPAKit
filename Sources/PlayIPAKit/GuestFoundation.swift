@@ -93,7 +93,14 @@ extension UIKitGuest {
         if kind.hasPrefix("BG") || kind == "UIApplication", try backgroundCall(selector,object,kind,arg) { return true }
         let second = cpu.x[3]
         func classReference(_ item:Int) -> Bool {
-            classes[item] != nil || image.imports[item]?.hasPrefix("_OBJC_CLASS_$_") == true
+            if classes[item] != nil { return true }
+            guard image.imports[item]?.hasPrefix("_OBJC_CLASS_$_") == true else { return false }
+            // A literal's first word can be an imported class pointer (isa).
+            // The address of the literal itself still denotes an instance.
+            for name in ["__objc_intobj","__objc_arrayobj","__objc_dictobj","__cfstring"] {
+                if let s = image.sections[name], item >= s.address, item < s.address + s.size { return false }
+            }
+            return true
         }
         func key(_ id:Int) throws -> String {
             if classReference(id) { return "p" + String(id) }

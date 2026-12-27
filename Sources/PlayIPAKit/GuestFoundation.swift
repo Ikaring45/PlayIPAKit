@@ -3,6 +3,7 @@ import Foundation
 extension UIKitGuest {
     // Values and object references stay in the guest. Numeric keys use value equality.
     struct Collections {
+        var rgba = [Int:[Double]]()
         var expressions = [Int:NSRegularExpression]()
         var indexSets = [Int:IndexSet]()
         var characterSets = [Int:CharacterSet]()
@@ -28,6 +29,10 @@ extension UIKitGuest {
         var filePaths = [Int:String]()
         var urls = [Int:URL]()
         var requests = [Int:GuestRequest]()
+        var bundles = [String:Data]()
+        var bundleIDs = [String:Int]()
+        var tables = [String:[String:String]]()
+        var bundleInfo = [Int:[String:Any]]()
         var components = [Int:URLComponents]()
         var queryItems = [Int:URLQueryItem]()
         var directories:Set<String> = ["/App","/App/Library","/App/Documents","/App/Library/Caches","/App/tmp","/App/Library/Application Support"]
@@ -489,13 +494,55 @@ extension UIKitGuest {
             cpu.x[0] = attributes[object]?[selector] ?? 0
         case ("NSURLCache","setMemoryCapacity:"): attributes[object,default:[:]]["memoryCapacity"] = arg
         case ("NSURLCache","setDiskCapacity:"): attributes[object,default:[:]]["diskCapacity"] = arg
+        case ("NSBundle","localizedStringForKey:value:table:"):
+            let key = try text(arg), tableRef = cpu.x[4]
+            let name = try tableRef == 0 ? "" : text(tableRef)
+            guard !name.contains("/"), name.utf8.count <= 255 else { throw Stop("文字列テーブル名が不正です") }
+            let bundle = collection.filePaths[object]?.split(separator:"/").last.map(String.init) ?? ""
+            let table = bundle + "/" + (name.isEmpty ? "Localizable" : name) + ".strings"
+            if collection.tables[table] == nil, let bytes = collection.bundles[table] {
+                guard let dict = try? PropertyListSerialization.propertyList(from:bytes,format:nil) as? [String:String],
+                      dict.count <= 16384 else { throw Stop("未対応の文字列テーブル") }
+                guard collection.entries + dict.count <= cpu.objectLimit*8 else { throw Stop("文字列テーブルの上限") }
+                collection.entries += dict.count
+                collection.tables[table] = dict
+            }
+            if let value = collection.tables[table]?[key] { cpu.x[0] = try property(value) }
+            else if second != 0, try !text(second).isEmpty { cpu.x[0] = second }
+            else { cpu.x[0] = arg }
+        case ("NSBundle","bundleWithPath:"), ("NSBundle","bundleWithURL:"):
+            let path = try selector.hasSuffix("URL:") ? collection.filePaths[arg] : text(arg)
+            guard let path, let app = info["CFBundleExecutable"] as? String, !app.contains("/"),
+                  path.hasPrefix("/App/"+app+".app/") else { cpu.x[0] = 0; return true }
+            let name = String(path.dropFirst(("/App/"+app+".app/").count))
+            guard !name.contains("/"), let bytes = collection.bundles[name] else { cpu.x[0] = 0; return true }
+            if let ref = collection.bundleIDs[path] { cpu.x[0] = ref; return true }
+            guard let metadata = try? PropertyListSerialization.propertyList(from:bytes,format:nil) as? [String:Any] else {
+                cpu.x[0] = 0
+                return true
+            }
+            let ref = try make("NSBundle")
+            collection.bundleIDs[path] = ref
+            collection.bundleInfo[ref] = metadata
+            collection.filePaths[ref] = path
+            cpu.x[0] = ref
+        case ("NSBundle","bundleForClass:"):
+            let name = type(arg)
+            let cls = ui.bridgedClasses[name] == arg ? (classIDs[name] ?? arg) : arg
+            guard classes[cls] != nil else { throw Stop("NSBundle.bundleForClass: クラスの所属先を特定できません") }
+            guard ui.specializations.contains(cls) || ((try? image.offset(cls)) ?? Int.max) < image.bytes.count else {
+                throw Stop("外部 Framework のバンドルは未対応です")
+            }
+            if mainBundle == 0 { mainBundle = try make(kind) }
+            cpu.x[0] = mainBundle
         case ("NSBundle","mainBundle"):
             if mainBundle == 0 { mainBundle = try make(kind) }
             cpu.x[0] = mainBundle
         case ("NSBundle","bundlePath"), ("NSBundle","resourcePath"), ("NSBundle","executablePath"),
              ("NSBundle","bundleURL"), ("NSBundle","resourceURL"), ("NSBundle","executableURL"):
             guard let executable = info["CFBundleExecutable"] as? String, !executable.contains("/") else { throw Stop("実行ファイル名がありません") }
-            let path = "/App/" + executable + ".app" + (selector.hasPrefix("executable") ? "/" + executable : "")
+            if collection.bundleInfo[object] != nil && selector.hasPrefix("executable") { cpu.x[0] = 0; return true }
+            let path = collection.filePaths[object] ?? ("/App/" + executable + ".app" + (selector.hasPrefix("executable") ? "/" + executable : ""))
             cpu.x[0] = try selector.hasSuffix("URL") ? fileURL(path) : property(path)
         case ("NSString","lastPathComponent"), ("NSString","pathExtension"),
              ("NSString","stringByDeletingLastPathComponent"), ("NSString","stringByDeletingPathExtension"):
@@ -511,6 +558,7 @@ extension UIKitGuest {
         case ("NSBundle","preferredLocalizations"), ("NSBundle","localizations"),
              ("NSBundle","developmentLocalization"), ("NSBundle","preferredLocalizationsFromArray:"),
              ("NSBundle","preferredLocalizationsFromArray:forPreferences:"):
+            let info = collection.bundleInfo[object] ?? self.info
             let region = info["CFBundleDevelopmentRegion"] as? String
             if selector == "developmentLocalization" {
                 cpu.x[0] = try property(region)
@@ -540,14 +588,17 @@ extension UIKitGuest {
                 #endif
             }
             cpu.x[0] = try property(languages)
-        case ("NSBundle","bundleIdentifier"): cpu.x[0] = try property(info["CFBundleIdentifier"])
+        case ("NSBundle","bundleIdentifier"): cpu.x[0] = try property((collection.bundleInfo[object] ?? info)["CFBundleIdentifier"])
         case ("NSBundle","objectForInfoDictionaryKey:"):
             let name = try text(arg)
-            cpu.x[0] = try property(localized?[name] ?? info[name])
+            if let metadata = collection.bundleInfo[object] { cpu.x[0] = try property(metadata[name]) }
+            else { cpu.x[0] = try property(localized?[name] ?? info[name]) }
         case ("NSBundle","localizedInfoDictionary"):
+            if collection.bundleInfo[object] != nil { cpu.x[0] = 0; return true }
             if localizedInfo == 0 { localizedInfo = try property(localized) }
             cpu.x[0] = localizedInfo
         case ("NSBundle","infoDictionary"):
+            if let metadata = collection.bundleInfo[object] { cpu.x[0] = try property(metadata); return true }
             if infoDictionary == 0 { infoDictionary = try property(info) }
             cpu.x[0] = infoDictionary
         case ("NSMutableString","stringWithString:"), ("NSMutableString","initWithString:"),
@@ -959,9 +1010,32 @@ extension UIKitGuest {
             attributes[token] = ["block":copy,"queue":cpu.x[4]]
             collection.observers.append((token,entry,name,second))
             cpu.x[0] = token
+        case ("NSNotificationCenter","postNotificationName:object:userInfo:"), ("NSNotificationCenter","postNotificationName:object:"):
+            guard object == collection.center, arg != 0 else { throw Stop("通知の送信先または名前が不正です") }
+            let name = try image.imports[arg] ?? text(arg)
+            let notification = try make("NSNotification")
+            attributes[notification] = ["name":arg,"object":second,"userInfo":selector.hasSuffix("userInfo:") ? cpu.x[4] : 0]
+            for observer in collection.observers where (observer.name == nil || observer.name == name)
+                    && (observer.sender == 0 || observer.sender == second) {
+                if let copy = attributes[observer.target]?["block"] {
+                    let queue = attributes[observer.target]?["queue"] ?? 0
+                    guard queue == 0 || (queue == mainOperationQueue && !inBackgroundBlock) else {
+                        throw Stop("別キューへの同期通知は未対応です")
+                    }
+                    try runBlockHelper(observer.action,copy,notification)
+                } else if let cls = classIDs[type(observer.target)] {
+                    let action = try selectorName(observer.action)
+                    guard let method = try inheritedMethod(cls,action,isClass:classes[observer.target] != nil) else {
+                        throw Stop("通知の受信メソッドが見つかりません")
+                    }
+                    try runBlockHelper(method,observer.target,observer.action,notification)
+                } else { throw Stop("通知の受信クラスが見つかりません") }
+            }
+        case ("NSNotification","name"), ("NSNotification","object"), ("NSNotification","userInfo"):
+            cpu.x[0] = attributes[object]?[selector] ?? 0
         case ("NSNotificationCenter","removeObserver:"):
             if let copy = attributes[arg]?["block"], collection.observers.contains(where:{ $0.target == arg }) {
-                try cpu.release(copy)
+                try releaseCopiedBlock(copy)
                 attributes[arg] = nil
             }
             collection.observers.removeAll { $0.target == arg }
@@ -974,6 +1048,71 @@ extension UIKitGuest {
             cpu.x[0] = attributes[object]?["delegate"] ?? 0
         case ("UIApplication","applicationState"), ("UIWindowScene","activationState"):
             cpu.x[0] = applicationState
+        case ("UIColor","colorWithDynamicProvider:"), ("UIColor","initWithDynamicProvider:"):
+            let value = try selector.hasPrefix("init") ? object : make(kind)
+            let (entry,copy) = try copyGuestBlock(arg)
+            attributes[value,default:[:]]["provider"] = entry
+            attributes[value,default:[:]]["context"] = copy
+            cpu.x[0] = value
+        case ("UIColor","resolvedColorWithTraitCollection:"):
+            cpu.x[0] = try resolvedColor(object,traits:arg)
+        case ("UIColor","colorWithRed:green:blue:alpha:"), ("UIColor","initWithRed:green:blue:alpha:"),
+             ("UIColor","colorWithWhite:alpha:"), ("UIColor","initWithWhite:alpha:"),
+             ("UIColor","colorWithAlphaComponent:"):
+            let fp = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+            let components:[Double]
+            if selector.contains("White:") { components = [fp[0],fp[0],fp[0],fp[1]] }
+            else if selector == "colorWithAlphaComponent:" {
+                guard var original = collection.rgba[try resolvedColor(object)] else { throw Stop("未対応のカラー形式です") }
+                original[3] = fp[0]
+                components = original
+            } else { components = fp }
+            guard components.allSatisfy({ $0.isFinite }) else { throw Stop("カラー値が不正です") }
+            let ref = try selector.hasPrefix("init") ? object : make("UIColor")
+            collection.rgba[ref] = components
+            cpu.x[0] = ref
+        case ("UIColor","getRed:green:blue:alpha:"):
+            guard let values = collection.rgba[try resolvedColor(object)] else { cpu.x[0] = 0; return true }
+            for i in 0..<4 where cpu.x[2+i] != 0 {
+                try cpu.write(cpu.x[2+i],Int(truncatingIfNeeded:values[i].bitPattern),8)
+            }
+            cpu.x[0] = 1
+        case ("UIColor","copy"), ("UIColor","copyWithZone:"): cpu.x[0] = object
+        case ("UIView","layer"), ("UIWindow","layer"), ("UILabel","layer"), ("UIButton","layer"),
+             ("UIControl","layer"), ("UIScrollView","layer"), ("UIImageView","layer"):
+            cpu.x[0] = try backingLayer(object)
+        case ("CALayer","layer"): cpu.x[0] = try make(kind)
+        case ("CALayer","setAllowsGroupOpacity:"), ("CALayer","setAllowsEdgeAntialiasing:"):
+            let key = selector == "setAllowsGroupOpacity:" ? "allowsGroupOpacity" : "allowsEdgeAntialiasing"
+            attributes[object,default:[:]][key] = arg & 1
+        case ("CALayer","allowsGroupOpacity"), ("CALayer","allowsEdgeAntialiasing"):
+            let group = selector == "allowsGroupOpacity"
+            let setting = info[group ? "UIViewGroupOpacity" : "UIViewEdgeAntialiasing"] as? Bool
+            cpu.x[0] = attributes[object]?[selector] ?? ((setting ?? group) ? 1 : 0)
+        case ("CALayer","delegate"): cpu.x[0] = attributes[object]?["delegate"] ?? 0
+        case ("CALayer","setDelegate:"): attributes[object,default:[:]]["delegate"] = arg
+        case ("CALayer","superlayer"):
+            if let view = attributes[object]?["owner"], let parent = attributes[view]?["superview"] {
+                cpu.x[0] = try backingLayer(parent)
+            } else { cpu.x[0] = 0 }
+        case ("CALayer","sublayers"):
+            guard let owner = attributes[object]?["owner"], let subviews = children[owner], !subviews.isEmpty else {
+                cpu.x[0] = 0
+                return true
+            }
+            try charge(subviews.count)
+            let list = try make("NSArray")
+            collection.arrays[list] = try subviews.map { try backingLayer($0) }
+            cpu.x[0] = list
+        case ("CALayer","frame"), ("CALayer","bounds"):
+            readViewFrame(attributes[object]?["owner"] ?? object,bounds:selector == "bounds")
+        case ("CALayer","setFrame:"):
+            let view = attributes[object]?["owner"] ?? object
+            try storeViewFrame(view,kind:type(view))
+        case ("CALayer","isHidden"), ("CALayer","setHidden:"):
+            let view = attributes[object]?["owner"] ?? object
+            if selector == "isHidden" { cpu.x[0] = attributes[view]?["setHidden:"] ?? 0 }
+            else { attributes[view,default:[:]]["setHidden:"] = arg }
         case ("UIViewController","initWithNibName:bundle:"), ("UINavigationController","initWithNibName:bundle:"),
              ("UITabBarController","initWithNibName:bundle:"), ("UICollectionViewController","initWithNibName:bundle:"),
              ("UITableViewController","initWithNibName:bundle:"):
@@ -1258,7 +1397,13 @@ extension UIKitGuest {
              ("UIView","traitCollection"), ("UIWindow","traitCollection"), ("UITraitCollection","currentTraitCollection"):
             if collection.traits == 0 { collection.traits = try make("UITraitCollection") }
             cpu.x[0] = collection.traits
-        case ("UITraitCollection","userInterfaceStyle"), ("UITraitCollection","userInterfaceIdiom"),
+        case ("UITraitCollection","traitCollectionWithUserInterfaceStyle:"):
+            guard (0...2).contains(arg) else { throw Stop("未対応の表示スタイル") }
+            let traits = try make("UITraitCollection")
+            attributes[traits,default:[:]]["userInterfaceStyle"] = arg
+            cpu.x[0] = traits
+        case ("UITraitCollection","userInterfaceStyle"): cpu.x[0] = attributes[object]?["userInterfaceStyle"] ?? 1
+        case ("UITraitCollection","userInterfaceIdiom"),
              ("UITraitCollection","horizontalSizeClass"), ("UITraitCollection","displayGamut"): cpu.x[0] = 1
         case ("UIApplication","preferredContentSizeCategory"), ("UITraitCollection","preferredContentSizeCategory"):
             // The virtual display uses the default Dynamic Type size.
@@ -1268,7 +1413,9 @@ extension UIKitGuest {
             }
             cpu.x[0] = attributes[object]?["preferredContentSizeCategory"] ?? 0
         case ("UITraitCollection","verticalSizeClass"): cpu.x[0] = 2
-        case ("UITraitCollection","accessibilityContrast"), ("UITraitCollection","layoutDirection"): cpu.x[0] = 0
+        case ("UIApplication","userInterfaceLayoutDirection"), ("UIView","effectiveUserInterfaceLayoutDirection"),
+             ("UIWindow","effectiveUserInterfaceLayoutDirection"), ("UITraitCollection","layoutDirection"),
+             ("UITraitCollection","accessibilityContrast"): cpu.x[0] = 0
         case ("UITraitCollection","displayScale"): cpu.fp[0] = Int(Double(3).bitPattern)
         case ("UIScreen","brightness"): cpu.fp[0] = Int(bitPattern:UInt(collection.brightness.bitPattern))
         case ("UIScreen","setBrightness:"):

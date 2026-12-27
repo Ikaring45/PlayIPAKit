@@ -94,6 +94,14 @@ final class GuestRequestTests: XCTestCase {
         g.cpu.continuation = nil
         try g.cpu.execute(base+80,call:g.dispatch)
         XCTAssertEqual(g.cpu.x[0],42)
+        g.classes[8192] = "Child"
+        g.image.relocated[8192] = 8224
+        g.image.relocated[8224+32] = 8304
+        g.image.relocated[8304+32] = 0
+        g.image.relocated[8192+8] = 9000
+        g.image.imports[9000] = "_OBJC_CLASS_$_NSURLRequest"
+        g.categories["+NSURLRequest"] = [base]
+        XCTAssertEqual(try g.inheritedMethod(8192,"sampleValue",isClass:true),base+80)
     }
 
     func testGuestRequestProtocolProperties() throws {

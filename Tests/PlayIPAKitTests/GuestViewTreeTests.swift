@@ -14,6 +14,80 @@ final class GuestViewTreeTests: XCTestCase {
         try send(g,view,"setFrame:")
     }
 
+    func testDynamicColorInvokesGuestProvider() throws {
+        var image = Data(count:32)
+        // The guest closure returns a captured color.
+        for var op:UInt32 in [0xf9401000,0xd65f03c0] {
+            withUnsafeBytes(of:&op) { image.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(image)), cpu = g.cpu
+        g.image.segments.append((4096,32,8))
+        let factory = try g.make("UIColor"), base = try g.make("UIColor")
+        g.collection.rgba[base] = [0,0.5,1,1]
+        let block = try cpu.reserve(80)
+        try cpu.write(block+16,4096,8)
+        try cpu.write(block+24,block+40,8)
+        try cpu.write(block+32,base,8)
+        try cpu.write(block+48,40,8)
+        try send(g,factory,"colorWithDynamicProvider:",block)
+        let dynamic = cpu.x[0]
+        try cpu.write(block+32,0,8)
+        XCTAssertEqual(try g.displayColor(dynamic),"#0080FFFF")
+        XCTAssertThrowsError(try g.resolvedColor(dynamic,traits:base))
+        try send(g,g.make("UITraitCollection"),"traitCollectionWithUserInterfaceStyle:",2)
+        let dark = cpu.x[0]
+        try send(g,dark,"userInterfaceStyle")
+        XCTAssertEqual(cpu.x[0],2)
+        try send(g,dynamic,"resolvedColorWithTraitCollection:",dark)
+        XCTAssertEqual(cpu.x[0],base)
+    }
+
+    func testGuestRGBAInSnapshot() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let root = try g.make("UIView"), label = try g.make("UILabel"), factory = try g.make("UIColor")
+        try send(g,root,"addSubview:",label)
+        for (i,v) in [1.0,0.5,0.0,0.75].enumerated() { g.cpu.fp[i] = Int(truncatingIfNeeded:v.bitPattern) }
+        try send(g,factory,"colorWithRed:green:blue:alpha:")
+        let color = g.cpu.x[0]
+        try send(g,label,"setTextColor:",color)
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.color,"#FF8000BF")
+        g.cpu.fp[0] = 0
+        try send(g,color,"colorWithAlphaComponent:")
+        try send(g,label,"setBackgroundColor:",g.cpu.x[0])
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.background,"#FF800000")
+        XCTAssertEqual(try g.displayColor(color),"#FF8000BF")
+    }
+
+    func testBackingLayerUsesVisibleViewTree() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let root = try g.make("UIView"), label = try g.make("UILabel")
+        try send(g,root,"addSubview:",label)
+        try send(g,label,"layer")
+        let layer = g.cpu.x[0]
+        XCTAssertEqual(g.type(layer),"CALayer")
+        try send(g,label,"layer")
+        XCTAssertEqual(g.cpu.x[0],layer)
+        try send(g,layer,"allowsGroupOpacity")
+        XCTAssertEqual(g.cpu.x[0],1)
+        try send(g,layer,"setAllowsGroupOpacity:",0)
+        try send(g,layer,"allowsGroupOpacity")
+        XCTAssertEqual(g.cpu.x[0],0)
+        try send(g,layer,"delegate")
+        XCTAssertEqual(g.cpu.x[0],label)
+        try send(g,layer,"superlayer")
+        let parent = g.cpu.x[0]
+        XCTAssertEqual(parent,try g.backingLayer(root))
+        try send(g,parent,"sublayers")
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[layer])
+        try setFrame(g,layer,[7,11,160,20])
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.rect,[7,11,160,20])
+        try send(g,layer,"setHidden:",1)
+        XCTAssertTrue(try g.displayedLabels(in:root).isEmpty)
+        try send(g,label,"removeFromSuperview")
+        try send(g,layer,"superlayer")
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
     func testNestedButtonAndHiddenAncestor() throws {
         // The guest action writes its sender to the controller's first field.
         var data = Data(count:32)

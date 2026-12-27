@@ -120,11 +120,59 @@ struct Library: Sendable {
                 return try read(archive,dir+file,limit:8<<20)
             }
         }
-        return try Interpreter.run(read(archive,item.executable,limit:256<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate,info:info ?? [:],localized:localized) { relative in
+        let bundles = try Self.resources(archive,folder:folder,languages:languages)
+        return try Interpreter.run(read(archive,item.executable,limit:256<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate,info:info ?? [:],bundles:bundles,localized:localized) { relative in
             let path = folder+"Frameworks/"+relative
             guard archive[path] != nil else { return nil }
             return try read(archive,path,limit:64<<20)
         }
     }
-}
 
+    // Only metadata and localized strings of the app and its direct bundles
+    // enter the guest. Never materialize bundle paths on the host.
+    static func resources(_ archive:Archive,folder:String,languages:[String]) throws -> [String:Data] {
+        var choices = [String:Int]()
+        for tag in languages.prefix(12) {
+            for name in [tag,String(tag.prefix { $0 != "-" })] where !name.isEmpty && name.utf8.count <= 64 {
+                let key = name.lowercased()+".lproj"
+                if choices[key] == nil { choices[key] = choices.count }
+            }
+        }
+        var result = [String:Data](), selected = [String:Int]()
+        var budget = 8 << 20
+        for entry in archive where entry.type == .file && entry.path.hasPrefix(folder) {
+            guard entry.path.hasSuffix(".strings") || entry.path.hasSuffix(".bundle/Info.plist") else { continue }
+            let relative = entry.path.dropFirst(folder.count)
+            guard relative.utf8.count <= 512, !relative.contains("\\") else { continue }
+            var parts = relative.split(separator:"/",omittingEmptySubsequences:false).map(String.init)
+            guard parts.allSatisfy({ !$0.isEmpty && $0 != ".." && $0 != "." }) else { continue }
+            let bundle = parts.first?.hasSuffix(".bundle") == true ? parts.removeFirst() : ""
+            let key:String, rank:Int, limit:Int
+            if parts == ["Info.plist"] && !bundle.isEmpty {
+                key = bundle
+                rank = 0
+                limit = 65536
+            } else {
+                guard parts.count == 2, let preference = choices[parts[0].lowercased()],
+                      parts[1].hasSuffix(".strings") else { continue }
+                key = bundle+"/"+parts[1]
+                rank = preference
+                limit = 1 << 20
+            }
+            if let old = selected[key], old <= rank { continue }
+            guard result.count < 2048, entry.uncompressedSize <= UInt64(min(limit,budget)) else { continue }
+            var bytes = Data()
+            let crc = try archive.extract(entry) { data in
+                guard data.count <= Int(entry.uncompressedSize)-bytes.count else { throw Stop("バンドル情報の展開サイズ超過") }
+                bytes.append(data)
+            }
+            guard crc == entry.checksum, bytes.count == Int(entry.uncompressedSize) else {
+                throw Stop("バンドル情報が破損しています")
+            }
+            budget -= bytes.count
+            result[key] = bytes
+            selected[key] = rank
+        }
+        return result
+    }
+}

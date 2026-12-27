@@ -521,6 +521,104 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try escaping(42))
     }
 
+    func testGuestResourceBundleMetadata() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)),info:["CFBundleExecutable":"Probe","CFBundleIdentifier":"org.example.probe"])
+        g.collection.bundles["Text.bundle"] = try PropertyListSerialization.data(
+            fromPropertyList:["CFBundleIdentifier":"org.example.text"],format:.binary,options:0)
+        for path in ["/App/Probe.app/Missing.bundle","/App/Probe.app/../Text.bundle","/App/Other.app/Text.bundle"] {
+            XCTAssertTrue(try g.foundation("bundleWithPath:",0,"NSBundle",g.make(path)))
+            XCTAssertEqual(g.cpu.x[0],0)
+        }
+        let path = "/App/Probe.app/Text.bundle"
+        XCTAssertTrue(try g.foundation("bundleWithPath:",0,"NSBundle",g.make(path)))
+        let bundle = g.cpu.x[0]
+        XCTAssertNotEqual(bundle,0)
+        XCTAssertTrue(try g.foundation("bundleURL",bundle,"NSBundle",0))
+        XCTAssertTrue(try g.foundation("bundleWithURL:",0,"NSBundle",g.cpu.x[0]))
+        XCTAssertEqual(g.cpu.x[0],bundle)
+        XCTAssertTrue(try g.foundation("bundleIdentifier",bundle,"NSBundle",0))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"org.example.text")
+        g.collection.bundles["Text.bundle/Localizable.strings"] = try PropertyListSerialization.data(
+            fromPropertyList:["hello":"こんにちは"],format:.binary,options:0)
+        let localized = "localizedStringForKey:value:table:"
+        g.cpu.x[4] = 0
+        g.cpu.x[3] = 0
+        XCTAssertTrue(try g.foundation(localized,bundle,"NSBundle",g.make("hello")))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"こんにちは")
+        let missing = try g.make("missing")
+        XCTAssertTrue(try g.foundation(localized,bundle,"NSBundle",missing))
+        XCTAssertEqual(g.cpu.x[0],missing)
+        let fallback = try g.make("fallback")
+        g.cpu.x[3] = fallback
+        XCTAssertTrue(try g.foundation(localized,bundle,"NSBundle",missing))
+        XCTAssertEqual(g.cpu.x[0],fallback)
+        XCTAssertTrue(try g.foundation("mainBundle",0,"NSBundle",0))
+        XCTAssertTrue(try g.foundation("bundleIdentifier",g.cpu.x[0],"NSBundle",0))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"org.example.probe")
+    }
+
+    func testGuestMainBundleForClass() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32+64)))
+        g.image.segments.append((4096,32,64))
+        g.classes[4096] = "Controller"
+        g.classIDs["Controller"] = 4096
+        XCTAssertTrue(try g.foundation("mainBundle",0,"NSBundle",0))
+        let main = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("bundleForClass:",0,"NSBundle",4096))
+        XCTAssertEqual(g.cpu.x[0],main)
+        XCTAssertThrowsError(try g.foundation("bundleForClass:",0,"NSBundle",4112))
+    }
+
+    func testGuestMainThreadQuery() throws {
+        let g = try guest()
+        for background in [false,true] {
+            g.inBackgroundBlock = background
+            try g.dispatch("_pthread_main_np")
+            XCTAssertEqual(g.cpu.x[0],background ? 0 : 1)
+        }
+    }
+
+    func testPostingNotificationToGuestBlock() throws {
+        var image = Data(count:32)
+        // Store the notification through a captured pointer.
+        for var op:UInt32 in [0xf9401008,0xf9000101,0xd65f03c0] {
+            withUnsafeBytes(of:&op) { image.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(image)), cpu = g.cpu
+        g.image.segments.append((4096,32,12))
+        let result = try cpu.reserve(8), block = try cpu.reserve(72)
+        try cpu.write(block+16,4096,8)
+        try cpu.write(block+24,block+40,8)
+        try cpu.write(block+32,result,8)
+        try cpu.write(block+48,40,8)
+        let name = try g.make("NSString"), sender = try g.make("NSObject"), info = try g.make("NSDictionary")
+        g.stringValues[name] = "changed"
+        let kind = "NSNotificationCenter"
+        XCTAssertTrue(try g.foundation("defaultCenter",0,kind,0))
+        let center = cpu.x[0]
+        cpu.x[3] = sender
+        cpu.x[4] = 0
+        cpu.x[5] = block
+        XCTAssertTrue(try g.foundation("addObserverForName:object:queue:usingBlock:",center,kind,name))
+        let token = cpu.x[0]
+        cpu.x[3] = 0
+        let post = "postNotificationName:object:userInfo:"
+        XCTAssertTrue(try g.foundation(post,center,kind,name))
+        XCTAssertEqual(try cpu.read(result,8),0)
+        cpu.x[3] = sender
+        cpu.x[4] = info
+        XCTAssertTrue(try g.foundation(post,center,kind,name))
+        let note = try cpu.read(result,8)
+        XCTAssertEqual(g.type(note),"NSNotification")
+        for (key,value) in [("name",name),("object",sender),("userInfo",info)] {
+            XCTAssertTrue(try g.foundation(key,note,"NSNotification",0))
+            XCTAssertEqual(cpu.x[0],value)
+        }
+        XCTAssertTrue(try g.foundation("removeObserver:",center,kind,token))
+        XCTAssertTrue(try g.foundation(post,center,kind,name))
+        XCTAssertEqual(try cpu.read(result,8),note)
+    }
+
     func testSuperCallFromSwiftMetadata() throws {
         let g = try guest(), cpu = g.cpu
         let owner = try g.make("Controller")
@@ -561,6 +659,8 @@ final class GuestRuntimeTests: XCTestCase {
         let session = try g.make("UISceneSession"), window = try g.make("UIWindow")
         XCTAssertTrue(try g.foundation("connectedScenes",app,"UIApplication",0))
         let original = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("userInterfaceLayoutDirection",app,"UIApplication",0))
+        XCTAssertEqual(g.cpu.x[0],0)
         XCTAssertTrue(try g.foundation("statusBarOrientation",app,"UIApplication",0))
         XCTAssertEqual(g.cpu.x[0],1)
         XCTAssertTrue(try g.foundation("interfaceOrientation",scene,"UIWindowScene",0))

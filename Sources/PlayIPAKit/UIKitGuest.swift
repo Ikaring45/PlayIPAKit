@@ -77,7 +77,7 @@ final class UIKitGuest {
     private var byrefCounts = [Int:Int]()
     private var blockCounts = [Int:Int]()
 
-    private func releaseCopiedBlock(_ block:Int) throws {
+    func releaseCopiedBlock(_ block:Int) throws {
         guard let count = blockCounts[block] else { return }
         if count > 1 { blockCounts[block] = count-1; return }
         blockCounts[block] = nil
@@ -661,9 +661,16 @@ final class UIKitGuest {
         return (max(8,size)+7) & ~7
     }
 
-    private func inheritedMethod(_ cls:Int,_ name:String,isClass:Bool) throws -> Int? {
+    func inheritedMethod(_ cls:Int,_ name:String,isClass:Bool) throws -> Int? {
         var cur = cls
         for _ in 0..<64 {
+            let owner = type(cur)
+            if cur != cls {
+                let key = (isClass ? "+" : "") + owner
+                for list in (categories[key] ?? []).reversed() {
+                    if let entry = try lookupMethod(list,name) { return entry }
+                }
+            }
             guard classes[cur] != nil else { return nil }
             if let entry = try method(isClass ? image.load(cur) : cur,name) { return entry }
             cur = try image.load(cur+8)
@@ -1480,6 +1487,7 @@ final class UIKitGuest {
                 mutexDepth[id] = depth+1
             }
             cpu.x[0] = 0
+        case "_pthread_main_np": cpu.x[0] = inBackgroundBlock ? 0 : 1
         case "_pthread_self":
             cpu.x[0] = 1
         case "_pthread_threadid_np":
@@ -2227,11 +2235,11 @@ final class UIKitGuest {
                     labels[id]?.alignment = 1
                     labels[id]?.color = "whiteColor"
                 }
-            case "setTitleColor:forState:": labels[id,default:GuestLabel()].color = type(arg)
+            case "setTitleColor:forState:": labels[id,default:GuestLabel()].color = try displayColor(arg)
             case "addTarget:action:forControlEvents:":
                 if cpu.x[4] & 64 != 0 { actions[id] = (arg,try selectorName(cpu.x[3])) }
             case "setText:": labels[id,default:GuestLabel()].text = try text(arg)
-            case "setTextColor:": labels[id,default:GuestLabel()].color = type(arg)
+            case "setTextColor:": labels[id,default:GuestLabel()].color = try displayColor(arg)
             case "setTextAlignment:": labels[id,default:GuestLabel()].alignment = arg
             case "setBackgroundColor:", "setRootViewController:", "setWindow:":
                 attributes[id,default:[:]][selector] = arg
@@ -2430,7 +2438,7 @@ final class UIKitGuest {
     func snapshot() throws -> Frame {
         guard visible != 0, let view = attributes[navigation.current]?["view"] else { throw Stop("表示可能なルートビューがありません") }
         var screen = GuestScreen(depth:navigation.depth,layout:layout)
-        if let color = attributes[view]?["setBackgroundColor:"] { screen.background = type(color) }
+        if let color = attributes[view]?["setBackgroundColor:"] { screen.background = try displayColor(color) }
         screen.labels = try displayedLabels(in:view)
         if layout != nil {
             let rects = try screen.rectangles(width:390,height:844)

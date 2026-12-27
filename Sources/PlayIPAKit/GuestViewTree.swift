@@ -1,6 +1,35 @@
 import Foundation
 
 extension UIKitGuest {
+    func resolvedColor(_ ref:Int,traits:Int = 0) throws -> Int {
+        var current = ref
+        for _ in 0..<8 {
+            guard let entry = attributes[current]?["provider"], let block = attributes[current]?["context"] else { return current }
+            if traits == 0, collection.traits == 0 { collection.traits = try make("UITraitCollection") }
+            let target = traits == 0 ? collection.traits : traits
+            guard type(target) == "UITraitCollection" else { throw Stop("不明なカラー特性") }
+            current = try runBlockHelper(entry,block,target)
+            guard current != 0 else { throw Stop("動的カラーが空です") }
+        }
+        throw Stop("動的カラーの参照上限")
+    }
+
+    func displayColor(_ value:Int) throws -> String {
+        let ref = try resolvedColor(value)
+        guard let values = collection.rgba[ref] else { return type(ref) }
+        return "#" + values.map { String(format:"%02X",Int((min(1,max(0,$0))*255).rounded())) }.joined()
+    }
+
+    // A view owns one layer. Geometry, visibility and hierarchy are shared
+    // with the same view tree used by the renderer and hit testing.
+    func backingLayer(_ view:Int) throws -> Int {
+        if let layer = attributes[view]?["layer"] { return layer }
+        let layer = try make("CALayer")
+        attributes[layer] = ["owner":view,"delegate":view]
+        attributes[view,default:[:]]["layer"] = layer
+        return layer
+    }
+
     // Frames are local to the parent. This model assumes no transform or scroll offset.
     func storeViewFrame(_ id:Int,kind:String) throws {
         let rect = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
@@ -64,7 +93,7 @@ extension UIKitGuest {
                     label.background = "clearColor"
                     label.button = nil
                 } else if let color = attributes[id]?["setBackgroundColor:"] {
-                    label.background = type(color)
+                    label.background = try displayColor(color)
                 }
                 result.append(label)
             }

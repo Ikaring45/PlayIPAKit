@@ -177,6 +177,66 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.methodHandles[base+200]?.entry,base+320)
     }
 
+    func testDefaultsDomains() throws {
+        let g = try guest()
+        let key = try g.make("sample-key")
+        func defaults(_ name:String) throws -> Int {
+            let object = try g.make("NSUserDefaults")
+            let suite = try g.make(name)
+            XCTAssertTrue(try g.foundation("initWithSuiteName:",object,"NSUserDefaults",suite))
+            return object
+        }
+        let a = try defaults("example.one")
+        let b = try defaults("example.one")
+        let c = try defaults("example.two")
+        g.cpu.x[3] = key
+        XCTAssertTrue(try g.foundation("setInteger:forKey:",a,"NSUserDefaults",7))
+        XCTAssertTrue(try g.foundation("integerForKey:",b,"NSUserDefaults",key))
+        XCTAssertEqual(g.cpu.x[0],7)
+        XCTAssertTrue(try g.foundation("integerForKey:",c,"NSUserDefaults",key))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testImageClassBridgeRoundTrip() throws {
+        let g = try guest()
+        g.classIDs["SampleProvider"] = 4096
+        g.classes[4096] = "SampleProvider"
+        let value = try g.make("SampleProvider")
+        let dest = try g.cpu.reserve(32)
+        try g.bridgeObject(value,into:dest)
+        let metadata = try g.cpu.read(dest+24,8)
+        XCTAssertNotEqual(metadata,4096)
+        XCTAssertEqual(g.type(metadata),"SampleProvider")
+        let table = try g.cpu.read(metadata-8,8)
+        XCTAssertEqual(try g.cpu.read(table+64,8),8)
+        g.cpu.x[0] = dest
+        g.cpu.x[1] = metadata
+        try g.dispatch("_$ss27_bridgeAnythingToObjectiveCyyXlxlF")
+        XCTAssertEqual(g.cpu.x[0],value)
+    }
+
+    func testDynamicBlockImplementation() throws {
+        var data = Data(count:32)
+        // Return the method receiver passed as the first block parameter.
+        for var word:UInt32 in [0xaa0103e0,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,8))
+        let cpu = g.cpu
+        let block = try cpu.reserve(64)
+        try cpu.write(block+16,4096,8)
+        try cpu.write(block+24,block+32,8)
+        try cpu.write(block+40,32,8)
+        cpu.x[0] = block
+        try g.dispatch("_imp_implementationWithBlock")
+        let imp = cpu.x[0]
+        cpu.x[0] = 1234
+        cpu.x[1] = 5678
+        try cpu.execute(imp,call:g.dispatch)
+        XCTAssertEqual(cpu.x[0],1234)
+    }
+
     func testGuestInstructions() throws {
         var data = Data(count:32)
         let instructions:[UInt32] = [0x9360fd28,0x4e284800,0xd65f03c0]

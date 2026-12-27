@@ -115,6 +115,8 @@ final class UIKitGuest {
     var methodHandles = [Int:(key:Int,entry:Int)]()
     var initializedClasses = Set<Int>()
     var initializationDepth = 0
+    var blockMethods = [Int:(entry:Int,block:Int)]()
+    var resolving = Set<String>()
     var selectors = [Int:String]()
     var objects = [Int:String]()
     var associations = [Int:[Int:Int]]()
@@ -332,6 +334,44 @@ final class UIKitGuest {
         throw Stop("クラス継承の上限")
     }
 
+    private func inheritedMethod(_ cls:Int,_ name:String,isClass:Bool) throws -> Int? {
+        var cur = cls
+        for _ in 0..<64 {
+            guard classes[cur] != nil else { return nil }
+            if let entry = try method(isClass ? image.load(cur) : cur,name) { return entry }
+            cur = try image.load(cur+8)
+        }
+        throw Stop("メソッドの継承上限")
+    }
+
+    private func allocateGuest(_ kind:String,initialize:Bool) throws {
+        guard let cls = classIDs[kind] else { cpu.x[0] = try make(kind); return }
+        if let entry = try inheritedMethod(cls,"allocWithZone:",isClass:true) {
+            guard initializationDepth < 32 else { throw Stop("オブジェクト確保の深さ上限") }
+            initializationDepth += 1
+            defer { initializationDepth -= 1 }
+            let saved = cpu.x, pc = cpu.pc
+            cpu.x[0] = cls
+            cpu.x[2] = 0
+            try cpu.execute(entry,call:dispatch)
+            let object = cpu.x[0]
+            cpu.x = saved
+            cpu.pc = pc
+            cpu.x[0] = object
+        } else { cpu.x[0] = try make(kind) }
+        if initialize && cpu.x[0] != 0 { cpu.continuation = try inheritedMethod(cls,"init",isClass:false) }
+    }
+
+    private func runtimeName(_ id:Int) throws -> String {
+        var name = [UInt8]()
+        for i in 0...4096 {
+            let c = try cpu.read(id &+ i,1)
+            if c == 0 { break }
+            guard i < 4096 else { throw Stop("クラス名上限") }
+            name.append(UInt8(c))
+        }
+        return String(decoding:name,as:UTF8.self)
+    }
     func dispatch(_ symbol: String) throws {
         let id = cpu.x[0], arg = cpu.x[2]
         let kind = type(id)
@@ -355,6 +395,18 @@ final class UIKitGuest {
         case "_objc_getProperty":
             guard objects[id] != nil, (0...504).contains(arg) else { throw Stop("オブジェクトの参照範囲外") }
             cpu.x[0] = try cpu.read(id &+ arg,8)
+        case "_imp_implementationWithBlock":
+            guard blockMethods.count < 4096 else { throw Stop("ブロックメソッドの上限") }
+            let (entry,block) = try copyGuestBlock(id)
+            let thunk = 0x500010000 + blockMethods.count*8
+            image.imports[thunk] = "PlayIPA.blockMethod"
+            blockMethods[thunk] = (entry,block)
+            cpu.x[0] = thunk
+        case "PlayIPA.blockMethod":
+            guard let method = blockMethods[cpu.pc] else { throw Stop("ブロックメソッドがありません") }
+            cpu.x[1] = id
+            cpu.x[0] = method.block
+            cpu.continuation = method.entry
         case "_class_addMethod","_class_replaceMethod":
             let name = try image.cString(cpu.x[1])
             guard id != 0, kind != "?", arg != 0 else { cpu.x[0] = 0; return }
@@ -376,6 +428,65 @@ final class UIKitGuest {
                 guard classes[cls] != nil else { break }
                 cls = try image.load(cls &+ 8)
             }
+        case "_CFDictionaryCreateMutable":
+            guard (0...65536).contains(cpu.x[1]) else { throw Stop("CFDictionary 容量上限") }
+            let dictionary = try make("NSMutableDictionary")
+            attributes[dictionary] = ["keyCallbacks":arg,"valueCallbacks":cpu.x[3]]
+            collection.dictionaries[dictionary] = [:]
+            cpu.x[0] = dictionary
+        case "_CFDictionarySetValue","_CFDictionaryAddValue","_CFDictionaryReplaceValue",
+             "_CFDictionaryRemoveValue","_CFDictionaryGetValue","_CFDictionaryGetValueIfPresent",
+             "_CFDictionaryContainsKey","_CFDictionaryGetCount","_CFDictionaryRemoveAllValues":
+            guard kind == "NSMutableDictionary" || kind == "NSDictionary" else { throw Stop("不明な CFDictionary") }
+            if symbol == "_CFDictionaryGetCount" { cpu.x[0] = collection.dictionaries[id]?.count ?? 0; return }
+            if symbol == "_CFDictionaryRemoveAllValues" { collection.dictionaries[id] = [:]; return }
+            let k = cpu.x[1]
+            let key:String
+            if attributes[id]?["keyCallbacks"] == 0 { key = "p" + String(k) }
+            else if type(k) == "NSString" { key = try "s" + text(k) }
+            else if let n = collection.numbers[k] { key = "n" + String(n) }
+            else { key = "p" + String(k) }
+            let existing = collection.dictionaries[id]?[key]
+            switch symbol {
+            case "_CFDictionaryGetValue": cpu.x[0] = existing ?? 0
+            case "_CFDictionaryGetValueIfPresent":
+                if let existing, arg != 0 { try cpu.write(arg,existing,8) }
+                cpu.x[0] = existing == nil ? 0 : 1
+            case "_CFDictionaryContainsKey": cpu.x[0] = existing == nil ? 0 : 1
+            case "_CFDictionaryRemoveValue": collection.dictionaries[id]?[key] = nil
+            default:
+                if symbol == "_CFDictionaryAddValue", existing != nil { return }
+                if symbol == "_CFDictionaryReplaceValue", existing == nil { return }
+                guard collection.entries < 65536 else { throw Stop("CFDictionary の上限") }
+                collection.entries += 1
+                collection.dictionaries[id,default:[:]][key] = arg
+            }
+        case "_CFHash":
+            if kind == "NSString" { cpu.x[0] = try text(id).hashValue }
+            else if let number = collection.numbers[id] { cpu.x[0] = number.hashValue }
+            else { cpu.x[0] = id }
+        case "_CFEqual":
+            let other = cpu.x[1]
+            if id == other { cpu.x[0] = 1 }
+            else if kind == "NSString", type(other) == kind { cpu.x[0] = try text(id) == text(other) ? 1 : 0 }
+            else if let number = collection.numbers[id] { cpu.x[0] = collection.numbers[other] == number ? 1 : 0 }
+            else { cpu.x[0] = 0 }
+        case "_class_getInstanceSize","_NSAllocateObject","_class_createInstance":
+            guard classes[id] != nil else { throw Stop("不明なクラスのサイズ") }
+            let size = try image.load(ro(id) &+ 8,4)
+            guard (8...1048576).contains(size) else { throw Stop("インスタンスサイズ上限") }
+            let aligned = (size+7) & ~7
+            if symbol == "_class_getInstanceSize" { cpu.x[0] = aligned; return }
+            let extra = cpu.x[1]
+            guard (0...1048576).contains(extra), objects.count < 8192 else { throw Stop("追加領域の上限") }
+            let instance = try cpu.reserve(max(512,aligned+extra))
+            objects[instance] = kind
+            try cpu.write(instance,id,8)
+            cpu.x[0] = instance
+        case "_class_getSuperclass":
+            if classes[id] != nil || metaOwners[id] != nil { cpu.x[0] = try image.load(id+8) }
+            else if id == 0 || kind == "NSObject" { cpu.x[0] = 0 }
+            else { throw Stop("未対応の親クラス " + kind) }
         case "_object_getClass":
             if id == 0 { return }
             if classes[id] != nil || metaOwners[id] != nil { cpu.x[0] = try image.load(id) }
@@ -915,12 +1026,11 @@ final class UIKitGuest {
         case "__Block_release": break
         case "_objc_retainAutorelease", "_objc_autorelease", "_objc_autoreleasePoolPop", "_objc_release", "_objc_retain", "_objc_retainAutoreleasedReturnValue",
              "_objc_claimAutoreleasedReturnValue", "_objc_unsafeClaimAutoreleasedReturnValue", "_objc_autoreleaseReturnValue",
-             "_objc_retainAutoreleaseReturnValue", "_objc_opt_class": break
-        case "_objc_allocWithZone", "_objc_alloc": cpu.x[0] = try make(kind)
-        case "_objc_alloc_init", "_objc_opt_new":
-            cpu.x[0] = try make(kind)
-            if let cls = classIDs[kind] { cpu.continuation = try method(cls,"init") }
-        case "_NSProtocolFromString":
+             "_objc_retainAutoreleaseReturnValue": break
+        case "_objc_opt_class": cpu.x[0] = classIDs[kind] ?? id
+        case "_objc_allocWithZone", "_objc_alloc","_objc_alloc_init", "_objc_opt_new":
+            try allocateGuest(kind,initialize:symbol == "_objc_alloc_init" || symbol == "_objc_opt_new")
+        case "_NSProtocolFromString","_objc_getProtocol":
             if protocolIDs.isEmpty, let section = image.sections["__objc_protolist"] {
                 guard section.size % 8 == 0, section.size/8 <= 131072 else { throw Stop("プロトコル表上限") }
                 for i in 0..<(section.size/8) {
@@ -931,10 +1041,39 @@ final class UIKitGuest {
                     }
                 }
             }
-            let name = try text(id)
+            let name = try symbol == "_objc_getProtocol" ? runtimeName(id) : text(id)
             let parts = name.split(separator:".")
             let swiftName = "_TtP" + parts.map { String($0.utf8.count) + $0 }.joined() + "_"
             cpu.x[0] = protocolIDs[name] ?? (parts.count == 2 ? protocolIDs[swiftName] : nil) ?? 0
+        case "_protocol_getMethodDescription":
+            let key = try image.cString(cpu.x[1])
+            let offset = 24 + (arg == 0 ? 16 : 0) + (cpu.x[3] == 0 ? 8 : 0)
+            cpu.x[0] = 0
+            cpu.x[1] = 0
+            if id != 0 {
+                let list = try image.load(id &+ offset)
+                if list != 0 {
+                    let flags = try image.load(list,4), count = try image.load(list &+ 4,4)
+                    let relative = flags & 0x80000000 != 0
+                    let stride = flags & 0xfffc
+                    guard stride >= (relative ? 12 : 16), stride <= 256, count <= 16384 else {
+                        throw Stop("未対応のプロトコル記述")
+                    }
+                    for index in 0..<count {
+                        let address = list &+ 8 &+ (stride*index)
+                        func resolve(_ p:Int) throws -> Int {
+                            p &+ Int(Int32(truncatingIfNeeded:try image.load(p,4)))
+                        }
+                        var sel = try relative ? resolve(address) : image.load(address)
+                        if relative && flags & 0x40000000 == 0 { sel = try image.load(sel) }
+                        if try image.cString(sel) == key {
+                            cpu.x[0] = sel
+                            cpu.x[1] = try relative ? resolve(address &+ 4) : image.load(address &+ 8)
+                            break
+                        }
+                    }
+                }
+            }
         case "_protocol_getName": cpu.x[0] = try image.load(id &+ 8)
         case "_NSStringFromProtocol":
             let name = try make("NSString")
@@ -947,14 +1086,7 @@ final class UIKitGuest {
             let swiftName = "_TtC" + parts.map { String($0.utf8.count) + $0 }.joined()
             cpu.x[0] = classIDs[name] ?? (parts.count == 2 ? classIDs[swiftName] : nil) ?? 0
         case "_objc_getClass", "_objc_lookUpClass":
-            var name = [UInt8]()
-            for i in 0...4096 {
-                let c = try cpu.read(id &+ i,1)
-                if c == 0 { break }
-                guard i < 4096 else { throw Stop("クラス名上限") }
-                name.append(UInt8(c))
-            }
-            cpu.x[0] = classIDs[String(decoding:name,as:UTF8.self)] ?? 0
+            cpu.x[0] = try classIDs[runtimeName(id)] ?? 0
         case "_class_getName":
             let cls = metaOwners[id] ?? id
             guard classes[cls] != nil else { throw Stop("未対応のクラス名取得") }
@@ -1002,11 +1134,15 @@ final class UIKitGuest {
             case "instancesRespondToSelector:": cpu.x[0] = try responds(id,arg,instance:true) ? 1 : 0
             case "respondsToSelector:": cpu.x[0] = try responds(id,arg) ? 1 : 0
             case "isKindOfClass:", "isSubclassOfClass:": cpu.x[0] = try matches(id,arg) ? 1 : 0
-            case "class", "retain", "release", "autorelease": break
-            case "alloc": cpu.x[0] = try make(kind)
-            case "new","init":
-                if selector == "new" { cpu.x[0] = try make(kind) }
-                if let cls = classIDs[kind] { cpu.continuation = try method(cls,"init") }
+            case "superclass":
+                if let cls = classIDs[kind] { cpu.x[0] = try image.load(cls+8) }
+                else if kind == "NSObject" { cpu.x[0] = 0 }
+                else { throw Stop("未対応の親クラス " + kind) }
+            case "class": cpu.x[0] = classIDs[kind] ?? id
+            case "retain", "release", "autorelease": break
+            case "alloc","new": try allocateGuest(kind,initialize:selector == "new")
+            case "init":
+                if let cls = classIDs[kind] { cpu.continuation = try inheritedMethod(cls,"init",isClass:false) }
             case "initWithWindowScene:":
                 guard type(arg) == "UIWindowScene" else { throw Stop("UIWindowScene が必要です") }
                 attributes[id,default:[:]]["windowScene"] = arg
@@ -1083,6 +1219,10 @@ final class UIKitGuest {
                     }
                     if parent != 0, try foundation(selector,id,type(parent),arg) { return }
                 }
+                if !isClass, let cls = classIDs[kind], let imp = try resolveInstance(cls,selector) {
+                    cpu.continuation = imp
+                    return
+                }
                 if kind == "UIColor" && selector.hasSuffix("Color") { cpu.x[0] = try make(selector) }
                 else { throw Stop("未対応のメソッド [\(kind) \(selector)]") }
             }
@@ -1116,6 +1256,7 @@ final class UIKitGuest {
         if ui.conformance != nil { return try swiftFrame(tapped:false) }
         if !appMain { return Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data()) }
         cpu.x[31] = sp
+        try initializeClass(delegate)
         cpu.x[0] = try make(type(delegate))
         if let initialize = try method(delegate,"init") {
             try initializeGuest(initialize,object:cpu.x[0])
@@ -1143,6 +1284,7 @@ final class UIKitGuest {
             guard let name = classes.values.first(where:{ $0 == sceneDelegate || $0 == mangled }) else {
                 throw Stop("SceneDelegate が見つかりません " + sceneDelegate)
             }
+            if let cls = classIDs[name] { try initializeClass(cls) }
             var owner = try make(name)
             if let cls = classIDs[name], let initialize = try method(cls,"init") {
                 cpu.x[0] = owner

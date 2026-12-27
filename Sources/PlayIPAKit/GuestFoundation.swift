@@ -5,12 +5,21 @@ extension UIKitGuest {
     struct Collections {
         var characterSets = [Int:CharacterSet]()
         var dates = [Int:Double]()
+        var floating = [Int:Double]()
         var numbers = [Int:Int]()
         var arrays = [Int:[Int]]()
         var dictionaries = [Int:[String:Int]]()
         var center = 0
         var observers = [(target:Int,action:Int,name:String?,sender:Int)]()
+        var data = [Int:Data]()
+        var files = [String:Data]()
+        var manager = 0
+        var filePaths = [Int:String]()
+        var directories:Set<String> = ["/App","/App/Library","/App/Documents","/App/Library/Caches","/App/tmp","/App/Library/Application Support"]
         var urlCache = 0
+        var suites = [String:Int]()
+        var registration = [String:Int]()
+        var domains = [Int:Int]()
         var entries = 0, defaults = 0
     }
 
@@ -63,7 +72,80 @@ extension UIKitGuest {
             }
             throw Stop("未対応の Info.plist 値")
         }
+        func fileURL(_ path:String) throws -> Int {
+            guard path.hasPrefix("/App/") || path == "/App", path.utf8.count <= 4096,
+                  !path.split(separator:"/").contains("..") else { throw Stop("ゲスト領域外のパス") }
+            let url = try make("NSURL")
+            collection.filePaths[url] = path
+            return url
+        }
         switch (kind,selector) {
+        case ("NSData","initWithContentsOfFile:"), ("NSData","dataWithContentsOfFile:"),
+             ("NSData","initWithContentsOfURL:"), ("NSData","dataWithContentsOfURL:"):
+            let path = try selector.hasSuffix("URL:") ? collection.filePaths[arg] : text(arg)
+            guard let path, path.hasPrefix("/App/") else { throw Stop("ゲスト領域外の読み込み") }
+            guard let bytes = collection.files[path] else { cpu.x[0] = 0; return true }
+            let result = try selector.hasPrefix("init") ? object : make("NSData")
+            collection.data[result] = bytes
+            cpu.x[0] = result
+        case ("NSData","dataWithBytes:length:"), ("NSData","initWithBytes:length:"):
+            guard (0...1048576).contains(second), second <= cpu.remainingTransfer else { throw Stop("NSData 上限") }
+            cpu.remainingTransfer -= second
+            let result = try selector.hasPrefix("init") ? object : make("NSData")
+            collection.data[result] = try Data((0..<second).map { UInt8(try cpu.read(arg &+ $0,1)) })
+            cpu.x[0] = result
+        case ("NSData","bytes"):
+            guard let bytes = collection.data[object] else { throw Stop("未知の NSData") }
+            if let address = attributes[object]?["bytes"] { cpu.x[0] = address; return true }
+            let address = try cpu.reserve(bytes.count)
+            for (i,c) in bytes.enumerated() { try cpu.write(address+i,Int(c),1) }
+            attributes[object,default:[:]]["bytes"] = address
+            cpu.x[0] = address
+        case ("NSData","length"):
+            guard let bytes = collection.data[object] else { throw Stop("未知の NSData") }
+            cpu.x[0] = bytes.count
+        case ("NSData","writeToFile:atomically:"), ("NSData","writeToURL:atomically:"):
+            let path = try selector.hasPrefix("writeToURL") ? collection.filePaths[arg] : text(arg)
+            guard let path, let bytes = collection.data[object], path.hasPrefix("/App/"),
+                  !path.split(separator:"/").contains(".."), collection.files.count < 4096,
+                  collection.directories.contains((path as NSString).deletingLastPathComponent) else {
+                cpu.x[0] = 0
+                return true
+            }
+            collection.files[path] = bytes
+            cpu.x[0] = 1
+        case ("NSFileManager","defaultManager"):
+            if collection.manager == 0 { collection.manager = try make(kind) }
+            cpu.x[0] = collection.manager
+        case ("NSFileManager","URLsForDirectory:inDomains:"), ("NSFileManager","URLForDirectory:inDomain:appropriateForURL:create:error:"):
+            guard second == 1, let path = [5:"/App/Library",9:"/App/Documents",13:"/App/Library/Caches",14:"/App/Library/Application Support"][arg] else {
+                throw Stop("未対応の検索ディレクトリ")
+            }
+            let url = try fileURL(path)
+            if selector.hasPrefix("URLs") {
+                let array = try make("NSArray")
+                collection.arrays[array] = [url]
+                cpu.x[0] = array
+            } else { cpu.x[0] = url }
+        case ("NSFileManager","temporaryDirectory"): cpu.x[0] = try fileURL("/App/tmp")
+        case ("NSFileManager","fileExistsAtPath:"), ("NSFileManager","fileExistsAtPath:isDirectory:"):
+            let path = try text(arg)
+            let found = collection.directories.contains(path)
+            if selector.hasSuffix("isDirectory:"), second != 0 { try cpu.write(second,found ? 1 : 0,1) }
+            cpu.x[0] = found || collection.files[path] != nil ? 1 : 0
+        case ("NSURL","fileURLWithPath:"), ("NSURL","fileURLWithPath:isDirectory:"):
+            cpu.x[0] = try fileURL(text(arg))
+        case ("NSURL","isFileURL"): cpu.x[0] = collection.filePaths[object] == nil ? 0 : 1
+        case ("NSURL","lastPathComponent"):
+            guard let path = collection.filePaths[object] else { throw Stop("ゲストのファイル URL がありません") }
+            cpu.x[0] = try property((path as NSString).lastPathComponent)
+        case ("NSURL","path"):
+            cpu.x[0] = try property(collection.filePaths[object])
+        case ("NSURL","URLByAppendingPathComponent:"), ("NSURL","URLByAppendingPathComponent:isDirectory:"):
+            guard let base = collection.filePaths[object] else { throw Stop("ゲストのファイル URL がありません") }
+            cpu.x[0] = try fileURL(base + "/" + text(arg))
+        case ("NSString","stringByAppendingPathComponent:"):
+            cpu.x[0] = try property((text(object) as NSString).appendingPathComponent(text(arg)))
         case ("NSMapTable","mapTableWithKeyOptions:valueOptions:"),
              ("NSMapTable","weakToStrongObjectsMapTable"), ("NSMapTable","strongToWeakObjectsMapTable"):
             let ref = try make(kind)
@@ -179,6 +261,29 @@ extension UIKitGuest {
             let id = try selector == "stringWithFormat:" ? make(kind) : object
             stringValues[id] = value
             cpu.x[0] = id
+        case ("NSString","rangeOfString:"), ("NSString","rangeOfString:options:"),
+             ("NSString","rangeOfString:options:range:"):
+            let string = try text(object) as NSString
+            let query = try text(arg)
+            let options = NSString.CompareOptions(rawValue:selector == "rangeOfString:" ? 0 : UInt(bitPattern:second))
+            let range = selector.hasSuffix("range:") ? NSRange(location:cpu.x[4],length:cpu.x[5]) : NSRange(location:0,length:string.length)
+            guard range.location >= 0, range.length >= 0, range.location <= string.length-range.length,
+                  !options.contains(.regularExpression) || (range.length <= 256 && query.utf8.count <= 256) else {
+                throw Stop("文字列の検索範囲外")
+            }
+            let result = string.range(of:query,options:options,range:range)
+            cpu.x[0] = result.location
+            cpu.x[1] = result.length
+        case ("NSString","substringFromIndex:"), ("NSString","substringToIndex:"), ("NSString","substringWithRange:"):
+            let string = try text(object) as NSString
+            guard (0...string.length).contains(arg) else { throw Stop("部分文字列の範囲外") }
+            let start = selector == "substringToIndex:" ? 0 : arg
+            let length = selector == "substringWithRange:" ? second : (selector == "substringToIndex:" ? arg : string.length-start)
+            guard (0...(string.length-start)).contains(length) else { throw Stop("部分文字列の範囲外") }
+            cpu.x[0] = try property(string.substring(with:NSRange(location:start,length:length)))
+        case ("NSString","lowercaseString"): cpu.x[0] = try property(text(object).lowercased())
+        case ("NSString","uppercaseString"): cpu.x[0] = try property(text(object).uppercased())
+        case ("NSString","componentsSeparatedByString:"): cpu.x[0] = try property(text(object).components(separatedBy:text(arg)))
         case ("NSString","hasPrefix:"): cpu.x[0] = try text(object).hasPrefix(text(arg)) ? 1 : 0
         case ("NSString","hasSuffix:"): cpu.x[0] = try text(object).hasSuffix(text(arg)) ? 1 : 0
         case ("NSString","containsString:"): cpu.x[0] = try text(object).contains(text(arg)) ? 1 : 0
@@ -191,13 +296,38 @@ extension UIKitGuest {
         case ("NSString","length"): cpu.x[0] = try text(object).utf16.count
         case ("NSString","isEqualToString:"), ("NSString","isEqual:"):
             cpu.x[0] = try arg != 0 && text(object) == text(arg) ? 1 : 0
+        case ("NSUserDefaults","initWithSuiteName:"):
+            // Never use the host defaults or an actual app-group container.
+            if arg == 0 {
+                if collection.defaults == 0 { collection.defaults = object }
+                collection.domains[object] = collection.defaults
+            } else {
+                let name = try text(arg)
+                if collection.suites[name] == nil { collection.suites[name] = object }
+                collection.domains[object] = collection.suites[name]
+            }
+            cpu.x[0] = object
+        case ("NSUserDefaults","registerDefaults:"):
+            let values = collection.dictionaries[arg] ?? [:]
+            try charge(values.count)
+            collection.registration.merge(values) { _,new in new }
+        case ("NSMutableDictionary","addEntriesFromDictionary:"):
+            let values = collection.dictionaries[arg] ?? [:]
+            try charge(values.count)
+            collection.dictionaries[object,default:[:]].merge(values) { _,new in new }
+        case ("NSUserDefaults","dictionaryRepresentation"):
+            let dictionary = try make("NSDictionary")
+            let values = collection.dictionaries[collection.domains[object] ?? object] ?? [:]
+            collection.dictionaries[dictionary] = collection.registration.merging(values) { _,new in new }
+            cpu.x[0] = dictionary
         case ("NSUserDefaults","standardUserDefaults"):
             if collection.defaults == 0 { collection.defaults = try make(kind) }
             cpu.x[0] = collection.defaults
         case ("NSUserDefaults","objectForKey:"), ("NSUserDefaults","stringForKey:"),
              ("NSUserDefaults","integerForKey:"), ("NSUserDefaults","boolForKey:"),
              ("NSUserDefaults","arrayForKey:"), ("NSUserDefaults","dictionaryForKey:"):
-            let stored = try collection.dictionaries[object]?[key(arg)] ?? 0
+            let k = try key(arg)
+            let stored = collection.dictionaries[collection.domains[object] ?? object]?[k] ?? collection.registration[k] ?? 0
             switch selector {
             case "integerForKey:": cpu.x[0] = collection.numbers[stored] ?? 0
             case "boolForKey:": cpu.x[0] = (collection.numbers[stored] ?? 0) == 0 ? 0 : 1
@@ -210,10 +340,10 @@ extension UIKitGuest {
             let number = try make("NSNumber")
             collection.numbers[number] = selector == "setBool:forKey:" ? arg & 1 : arg
             let k = try key(second)
-            collection.dictionaries[object,default:[:]][k] = number
+            collection.dictionaries[collection.domains[object] ?? object,default:[:]][k] = number
         case ("NSUserDefaults","removeObjectForKey:"):
             let k = try key(arg)
-            collection.dictionaries[object]?.removeValue(forKey:k)
+            collection.dictionaries[collection.domains[object] ?? object]?.removeValue(forKey:k)
         case ("NSLock","lock"), ("NSLock","tryLock"), ("NSLock","unlock"),
              ("NSRecursiveLock","lock"), ("NSRecursiveLock","tryLock"), ("NSRecursiveLock","unlock"):
             let depth = recursiveLocks[object] ?? 0
@@ -296,14 +426,18 @@ extension UIKitGuest {
              ("NSMutableOrderedSet","orderedSetWithCapacity:"):
             cpu.x[0] = try make(kind)
             collection.arrays[cpu.x[0]] = []
-        case ("NSMutableOrderedSet","count"), ("NSOrderedSet","count"):
+        case ("NSHashTable","count"), ("NSMutableOrderedSet","count"), ("NSOrderedSet","count"):
             cpu.x[0] = collection.arrays[object]?.count ?? 0
         case ("NSMutableOrderedSet","objectAtIndex:"), ("NSOrderedSet","objectAtIndex:"),
              ("NSMutableOrderedSet","objectAtIndexedSubscript:"), ("NSOrderedSet","objectAtIndexedSubscript:"):
             guard let items = collection.arrays[object], items.indices.contains(arg) else { throw Stop("コレクションの範囲外") }
             cpu.x[0] = items[arg]
-        case ("NSMutableSet","set"), ("NSSet","set"): cpu.x[0] = try make(kind)
-        case ("NSMutableOrderedSet","addObject:"), ("NSMutableOrderedSet","removeObject:"),
+        case ("NSHashTable","weakObjectsHashTable"), ("NSHashTable","hashTableWithOptions:"),
+             ("NSMutableSet","setWithCapacity:"), ("NSMutableSet","set"), ("NSSet","set"): cpu.x[0] = try make(kind)
+        case ("NSArray","containsObject:"), ("NSMutableArray","containsObject:"),
+             ("NSArray","indexOfObject:"), ("NSMutableArray","indexOfObject:"),
+             ("NSHashTable","addObject:"), ("NSHashTable","removeObject:"), ("NSHashTable","containsObject:"),
+             ("NSMutableOrderedSet","addObject:"), ("NSMutableOrderedSet","removeObject:"),
              ("NSMutableOrderedSet","containsObject:"), ("NSOrderedSet","containsObject:"),
              ("NSMutableSet","addObject:"), ("NSMutableSet","removeObject:"),
              ("NSMutableSet","containsObject:"), ("NSSet","containsObject:"):
@@ -313,16 +447,24 @@ extension UIKitGuest {
                 if let number = collection.numbers[value] { return number == collection.numbers[arg] }
                 return false
             }
-            if selector == "addObject:", index == nil {
+            if selector == "indexOfObject:" { cpu.x[0] = index ?? NSNotFound }
+            else if selector == "addObject:", index == nil {
                 try charge(1)
                 collection.arrays[object,default:[]].append(arg)
             } else if selector == "removeObject:", let index {
                 collection.arrays[object]?.remove(at:index)
             } else if selector == "containsObject:" { cpu.x[0] = index == nil ? 0 : 1 }
-        case ("NSMutableOrderedSet","array"), ("NSOrderedSet","array"),
+        case ("NSHashTable","allObjects"), ("NSMutableOrderedSet","array"), ("NSOrderedSet","array"),
              ("NSMutableSet","allObjects"), ("NSSet","allObjects"):
             cpu.x[0] = try make("NSArray")
             collection.arrays[cpu.x[0]] = collection.arrays[object]
+        case ("NSCharacterSet","characterSetWithCharactersInString:"), ("NSMutableCharacterSet","characterSetWithCharactersInString:"):
+            let id = try make(kind)
+            collection.characterSets[id] = try CharacterSet(charactersIn:text(arg))
+            cpu.x[0] = id
+        case ("NSString","stringByAddingPercentEncodingWithAllowedCharacters:"):
+            guard let set = collection.characterSets[arg] else { throw Stop("文字集合がありません") }
+            cpu.x[0] = try property(text(object).addingPercentEncoding(withAllowedCharacters:set))
         case ("NSMutableCharacterSet","alphanumericCharacterSet"), ("NSCharacterSet","alphanumericCharacterSet"):
             let id = try make(kind)
             collection.characterSets[id] = .alphanumerics
@@ -349,6 +491,10 @@ extension UIKitGuest {
             let id = try make(kind)
             stringValues[id] = try text(object).trimmingCharacters(in:set)
             cpu.x[0] = id
+        case ("NSDate","distantPast"), ("NSDate","distantFuture"):
+            let date = try make(kind)
+            collection.dates[date] = (selector == "distantPast" ? Date.distantPast : Date.distantFuture).timeIntervalSinceReferenceDate
+            cpu.x[0] = date
         case ("NSDate","date"), ("NSDate","dateWithTimeIntervalSince1970:"),
              ("NSDate","dateWithTimeIntervalSinceReferenceDate:"), ("NSDate","dateWithTimeIntervalSinceNow:"):
             let time = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
@@ -395,6 +541,27 @@ extension UIKitGuest {
         case ("NSProcessInfo","processName"): cpu.x[0] = try make("app")
         case ("NSProcessInfo","systemUptime"):
             cpu.fp[0] = Int(truncatingIfNeeded:ProcessInfo.processInfo.systemUptime.bitPattern)
+        case ("NSNumber","numberWithDouble:"), ("NSNumber","numberWithFloat:"),
+             ("NSUserDefaults","setDouble:forKey:"), ("NSUserDefaults","setFloat:forKey:"):
+            let value = try make("NSNumber")
+            let number = selector.contains("Float") ? Double(Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0]))) :
+                Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            collection.floating[value] = number
+            collection.numbers[value] = NSNumber(value:number).intValue
+            if kind == "NSUserDefaults" {
+                let k = try key(arg)
+                collection.dictionaries[collection.domains[object] ?? object,default:[:]][k] = value
+            } else { cpu.x[0] = value }
+        case ("NSNumber","doubleValue"), ("NSNumber","floatValue"),
+             ("NSUserDefaults","doubleForKey:"), ("NSUserDefaults","floatForKey:"):
+            var id = object
+            if kind == "NSUserDefaults" {
+                let k = try key(arg)
+                id = collection.dictionaries[collection.domains[object] ?? object]?[k] ?? collection.registration[k] ?? 0
+            }
+            let value = try collection.floating[id] ?? Double(numberValue(id) ?? 0)
+            cpu.fp[0] = selector.hasPrefix("float") ? Int(Float(value).bitPattern) : Int(truncatingIfNeeded:value.bitPattern)
+            cpu.fpHigh[0] = 0
         case ("NSNumber","numberWithInt:"), ("NSNumber","numberWithUnsignedInt:"),
              ("NSNumber","numberWithBool:"), ("NSNumber","numberWithInteger:"),
              ("NSNumber","numberWithUnsignedInteger:"), ("NSNumber","numberWithLongLong:"),
@@ -421,10 +588,22 @@ extension UIKitGuest {
             let id = try make(kind)
             collection.arrays[id] = try (0..<second).map { try cpu.read(arg &+ ($0*8),8) }
             cpu.x[0] = id
+        case ("NSMutableArray","initWithCapacity:"), ("NSMutableSet","initWithCapacity:"),
+             ("NSMutableOrderedSet","initWithCapacity:"), ("NSMutableDictionary","initWithCapacity:"):
+            guard (0...65536).contains(arg) else { throw Stop("コレクションの容量超過") }
+            if kind == "NSMutableDictionary" { collection.dictionaries[object] = [:] }
+            else { collection.arrays[object] = [] }
+            cpu.x[0] = object
+        case ("NSMutableArray","copy"), ("NSMutableArray","copyWithZone:"),
+             ("NSArray","mutableCopy"), ("NSMutableArray","mutableCopy"):
+            let array = try make(selector == "mutableCopy" ? "NSMutableArray" : "NSArray")
+            collection.arrays[array] = collection.arrays[object] ?? []
+            cpu.x[0] = array
         case ("NSArray","array"), ("NSMutableArray","array"), ("NSMutableArray","arrayWithCapacity:"),
              ("NSDictionary","dictionary"), ("NSMutableDictionary","dictionary"), ("NSMutableDictionary","dictionaryWithCapacity:"):
             cpu.x[0] = try make(kind)
-        case ("NSMutableSet","countByEnumeratingWithState:objects:count:"), ("NSSet","countByEnumeratingWithState:objects:count:"), ("NSMutableArray","countByEnumeratingWithState:objects:count:"),
+        case ("NSHashTable","countByEnumeratingWithState:objects:count:"), ("NSMutableOrderedSet","countByEnumeratingWithState:objects:count:"),
+             ("NSOrderedSet","countByEnumeratingWithState:objects:count:"), ("NSMutableSet","countByEnumeratingWithState:objects:count:"), ("NSSet","countByEnumeratingWithState:objects:count:"), ("NSMutableArray","countByEnumeratingWithState:objects:count:"),
              ("NSArray","countByEnumeratingWithState:objects:count:"):
             let items = collection.arrays[object] ?? []
             let start = try cpu.read(arg,8)
@@ -439,7 +618,8 @@ extension UIKitGuest {
             cpu.x[0] = collection.arrays[object]?.first ?? 0
         case ("NSArray","lastObject"), ("NSMutableArray","lastObject"):
             cpu.x[0] = collection.arrays[object]?.last ?? 0
-        case ("NSMutableArray","removeAllObjects"):
+        case ("NSHashTable","removeAllObjects"), ("NSMutableSet","removeAllObjects"),
+             ("NSMutableOrderedSet","removeAllObjects"), ("NSMutableArray","removeAllObjects"):
             collection.arrays[object] = []
             try cpu.write(object &+ 128,0,8)
         case ("NSMutableArray","addObject:"):
@@ -474,9 +654,23 @@ extension UIKitGuest {
         case ("NSUserDefaults","setObject:forKey:"), ("NSMutableDictionary","setObject:forKey:"), ("NSMutableDictionary","setObject:forKeyedSubscript:"):
             try charge(1)
             let k = try key(second)
-            collection.dictionaries[object,default:[:]][k] = arg == 0 ? nil : arg
+            collection.dictionaries[collection.domains[object] ?? object,default:[:]][k] = arg == 0 ? nil : arg
         case ("NSDictionary","count"), ("NSMutableDictionary","count"):
             cpu.x[0] = collection.dictionaries[object]?.count ?? 0
+        case ("NSMutableDictionary","removeObjectForKey:"):
+            let k = try key(arg)
+            collection.dictionaries[object]?.removeValue(forKey:k)
+        case ("NSMutableDictionary","removeAllObjects"):
+            collection.dictionaries[object] = [:]
+        case ("NSDictionary","mutableCopy"), ("NSMutableDictionary","mutableCopy"),
+             ("NSMutableDictionary","copy"), ("NSMutableDictionary","copyWithZone:"):
+            let copy = try make(selector == "mutableCopy" ? "NSMutableDictionary" : "NSDictionary")
+            collection.dictionaries[copy] = collection.dictionaries[object] ?? [:]
+            cpu.x[0] = copy
+        case ("NSDictionary","valueForKey:"), ("NSMutableDictionary","valueForKey:"):
+            let name = try text(arg)
+            guard !name.hasPrefix("@") else { throw Stop("未対応の KVC キー") }
+            cpu.x[0] = collection.dictionaries[object]?["s" + name] ?? 0
         case ("NSDictionary","objectForKey:"), ("NSMutableDictionary","objectForKey:"),
              ("NSDictionary","objectForKeyedSubscript:"), ("NSMutableDictionary","objectForKeyedSubscript:"):
             cpu.x[0] = try collection.dictionaries[object]?[key(arg)] ?? 0

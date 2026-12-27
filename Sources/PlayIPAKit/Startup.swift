@@ -38,6 +38,42 @@ extension UIKitGuest {
         }
     }
 
+    func resolveInstance(_ cls:Int,_ selector:String) throws -> Int? {
+        let key = String(cls) + ":" + selector
+        guard resolving.count < 16, resolving.insert(key).inserted else { throw Stop("メソッド解決の再帰") }
+        defer { resolving.remove(key) }
+        let saved = cpu.x, lo = cpu.fp, hi = cpu.fpHigh
+        let pc = cpu.pc, next = cpu.continuation
+        let flags = (cpu.negative,cpu.zero,cpu.carry,cpu.overflow)
+        defer {
+            cpu.x = saved; cpu.fp = lo; cpu.fpHigh = hi
+            cpu.pc = pc; cpu.continuation = next
+            (cpu.negative,cpu.zero,cpu.carry,cpu.overflow) = flags
+        }
+        var parent = cls
+        for _ in 0..<64 {
+            guard classes[parent] != nil else { break }
+            if let entry = try method(image.load(parent),"resolveInstanceMethod:") {
+                var sel = saved[1]
+                if (try? image.cString(sel)) != selector {
+                    guard let section = image.sections["__objc_methname"] else { return nil }
+                    let offset = try image.offset(section.address)
+                    guard section.size <= image.bytes.count-offset,
+                          let range = image.bytes.range(of:Data((selector+"\0").utf8),in:offset..<(offset+section.size)) else { return nil }
+                    sel = section.address + (range.lowerBound-offset)
+                }
+                cpu.x[0] = cls
+                cpu.x[2] = sel
+                cpu.continuation = nil
+                do { try cpu.execute(entry,call:dispatch) }
+                catch { throw Stop("resolveInstanceMethod: " + selector + "・" + error.localizedDescription) }
+                return addedMethods[type(cls)]?[selector]
+            }
+            parent = try image.load(parent+8)
+        }
+        return nil
+    }
+
     func runInitializers() throws {
         let registers = cpu.x
         cpu.startup = true

@@ -3,8 +3,10 @@ import Foundation
 extension UIKitGuest {
     func guestObjectType(_ object:Int) throws -> Int {
         let kind = type(object)
-        if let cls = classIDs[kind] ?? ui.bridgedClasses[kind] { return cls }
-        guard ["NSNull","NSString","NSNumber","NSArray","NSDictionary","NSSet"].contains(kind)
+        // Objective-C class records do not have a Swift value witness pointer
+        // at offset -8. Use guest metadata even for image-defined classes.
+        if let metadata = ui.bridgedClasses[kind] { return metadata }
+        guard classIDs[kind] != nil || ["NSNull","NSString","NSNumber","NSArray","NSDictionary","NSSet"].contains(kind)
         else { throw Stop("未対応のゲスト型 " + kind) }
         let storage = try make("Swift.ObjectMetadata")
         let metadata = storage + 8

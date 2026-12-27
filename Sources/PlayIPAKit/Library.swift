@@ -39,6 +39,12 @@ struct Library: Sendable {
         defer { try? fm.removeItem(at: temp) }
         let copy = temp.appendingPathComponent("app.ipa")
         try fm.copyItem(at: url, to: copy)
+        let item = try inspect(copy, id: id)
+        try JSONEncoder().encode(item).write(to: temp.appendingPathComponent("item.json"))
+        try fm.moveItem(at: temp, to: folder(id))
+        return item
+    }
+    private func inspect(_ copy: URL, id: UUID) throws -> Item {
         let archive = try Archive(url: copy, accessMode: .read)
         guard let path = archive.first(where: {
             let parts = $0.path.split(separator: "/", omittingEmptySubsequences: false)
@@ -52,8 +58,6 @@ struct Library: Sendable {
         guard archive[file]?.type == .file else { throw Stop("実行ファイルがありません") }
         let item = Item(id: id, name: info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? executable,
                         version: info["CFBundleShortVersionString"] as? String ?? "–", bundle: bundle, executable: file, date: Date())
-        try JSONEncoder().encode(item).write(to: temp.appendingPathComponent("item.json"))
-        try fm.moveItem(at: temp, to: folder(id))
         return item
     }
     func run(_ item: Item, input: UInt32) throws -> Frame {
@@ -61,3 +65,4 @@ struct Library: Sendable {
         return try Interpreter.run(read(archive, item.executable, limit: 128 << 20), input: input)
     }
 }
+

@@ -2,8 +2,9 @@ name: Check
 on: [push, workflow_dispatch]
 jobs:
   verify:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: swift test
       - run: xcodebuild -scheme PlayIPAKit -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+

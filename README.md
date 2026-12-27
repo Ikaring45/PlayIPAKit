@@ -1,4 +1,4 @@
-# PlayIPAKit 0.12
+# PlayIPAKit 0.13
 
 Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命令を解釈して、対応するアプリの画面を表示します。ボタンを押すとゲスト側の処理を実行します。外部ランチャーやゲスト専用の SDK は不要です。汎用の iOS 実行環境としては開発途中です。
 
@@ -11,7 +11,7 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.12.0 以降を選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.13.0 以降を選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 
@@ -24,6 +24,7 @@ MyApp.swift が ContentView() を呼んでいる場合は、ContentView.swift �
 
 | IPA | 使用する機能 | 期待する結果 |
 | --- | --- | --- |
+| Clip | UIKit、親ビューの clipsToBounds と CALayer.masksToBounds | 青いボタンの中央を押すたびに表示幅が198→326→198ポイントに変わります |
 | Trail | SwiftUI の4画面、入れ子の VStack、RailKit → RateKit | 運賃 JPY 210、予約・取消と3階層の往復 |
 | Travel | SwiftUI の NavigationStack、VStack、NavigationLink | Open trip → Niigata Station → 戻る |
 | Styled | @State、タイトルのフォントと文字色、ボタン | オレンジの Offline → 緑の Connected → Offline |
@@ -55,6 +56,15 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - 完全な Swift ランタイム、一般的な SwiftUI 修飾子、任意のフレームワーク、システムコール、暗号化された実行ファイルには対応していません。未対応の命令や API では停止するか、実機と異なる動作をする場合があります。
 
 ゲストの端末名とモデルは iPad 固定です。画面寸法は仮想的に390×844ポイント、3倍スケールとし、実機の寸法とは異なります。端末識別子は渡しません。ファイルと設定はセッション内で管理し、App Group は共有しません。Dispatch キューは逐次処理で、実際の並列動作や端末のメモリ状況は再現しません。ゲストのネットワーク通信と動画再生は未対応です。
+
+## 0.13 の描画と通信処理
+
+- [CALayer.masksToBounds](https://developer.apple.com/documentation/quartzcore/calayer/maskstobounds) と [UIView.clipsToBounds](https://developer.apple.com/documentation/uikit/uiview/clipstobounds) の設定を共有します。ビューの初期化中に独自レイヤーから指定した場合も対象です。親の矩形を順に重ね、表示範囲だけを切り取ります。テキストの位置と元の幅は維持します。表示範囲のないボタンはタップできません。角丸マスク、任意のパス、回転やスクロールによる座標変換、独立した CAShapeLayer の描画は未対応です。
+- [Clip](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/clip.yml) は自作の Examples/Clip.m を iPhoneOS SDK でビルドします。取り込み後の IPA と元のバイト列を比較し、2回タップして状態を検証します。macOS の ImageRenderer で2枚を描画し、ボタン両端のピクセルを比較します。
+- setNeedsLayout で要求されたゲストの layoutSubviews をレイアウト時に呼びます。ビュー階層の並べ替え、透明度とラベルの行数・縮小率、一部のアクセシビリティ設定、ナビゲーション項目の保持に対応しました。独立したレイヤーの親子関係、色、線幅、不透明度はゲスト内に保持します。
+- ARM64 の FABD は単精度・倍精度のスカラーとベクトルに対応します。NSTimer でターゲットとセレクターを指定できるようになりました。Darwin 通知はゲスト内に閉じ、端末のシステム通知は扱いません。
+- NSPredicate はゲスト内のキーを最大8階層までたどる単一比較に対応しました。任意の検索式は評価しません。[UIApplication の継続タスク](https://developer.apple.com/documentation/uikit/uiapplication/beginbackgroundtask%28withname%3Aexpirationhandler%3A%29) はゲスト内の識別子とブロックの保持、終了時の解放までに対応します。実機のバックグラウンド実行時間の延長と期限切れの通知は行いません。
+- NSURLSession のデータタスクはゲスト内ファイルの読み込み、完了ブロック、一部のデリゲート、停止・再開・取り消しに対応しました。通信状態はオフラインです。HTTP と HTTPS は外部へ送信せず、NSURLErrorDomain の -1009 を返します。ホストのファイル、Cookie、認証情報は共有しません。インターネット上のフィード取得や動画の再生には対応していません。
 
 ## 0.12 の起動処理とリクエストの組み立て
 

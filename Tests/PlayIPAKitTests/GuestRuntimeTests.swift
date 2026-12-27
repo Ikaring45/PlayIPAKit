@@ -214,6 +214,60 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try g.guestSHA256(input:input,count:3,output:0))
     }
 
+    func testApplicationBackgroundTaskLifetime() throws {
+        let g = try guest()
+        let app = try g.make("UIApplication")
+        let block = try g.cpu.reserve(64)
+        try g.cpu.write(block+16,4096,8)
+        try g.cpu.write(block+24,block+32,8)
+        try g.cpu.write(block+40,32,8)
+        g.cpu.x[3] = block
+        XCTAssertTrue(try g.foundation("beginBackgroundTaskWithName:expirationHandler:",app,"UIApplication",0))
+        let named = g.cpu.x[0]
+        let copied = g.background.assertions[named] ?? 0
+        XCTAssertTrue(copied != 0 && copied != block && named > 0)
+        XCTAssertTrue(try g.foundation("beginBackgroundTaskWithExpirationHandler:",app,"UIApplication",0))
+        let other = g.cpu.x[0]
+        XCTAssertTrue(other != named && other > 0)
+        XCTAssertEqual(g.background.assertions[other],0)
+        XCTAssertTrue(try g.foundation("endBackgroundTask:",app,"UIApplication",named))
+        XCTAssertThrowsError(try g.foundation("endBackgroundTask:",app,"UIApplication",named))
+        XCTAssertTrue(try g.foundation("endBackgroundTask:",app,"UIApplication",other))
+        XCTAssertTrue(g.background.assertions.isEmpty)
+        XCTAssertTrue(g.background.pending.isEmpty)
+    }
+
+    func testTimerTargetSelector() throws {
+        var data = Data(count:32)
+        for var op:UInt32 in [0xf9000402,0xd65f03c0] { withUnsafeBytes(of:&op) { data.append(contentsOf:$0) } }
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        g.argv = cpu.x[31]
+        g.image.segments.append((4096,32,8))
+        let owner = try g.make("Example"), arg = try g.make("NSObject")
+        g.classes[8192] = "Example"
+        g.classIDs["Example"] = 8192
+        g.addedMethods["Example"] = ["tick:":4096]
+        let selector = try g.registerSelector("tick:")
+        cpu.x[2] = owner
+        cpu.x[3] = selector
+        cpu.x[4] = arg
+        cpu.x[5] = 0
+        cpu.fp[0] = Int(3.0.bitPattern)
+        XCTAssertTrue(try g.timerCall("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:",0,"NSTimer",owner))
+        let timer = cpu.x[0]
+        XCTAssertTrue(try g.timerCall("userInfo",timer,"NSTimer",0))
+        XCTAssertEqual(cpu.x[0],arg)
+        let deadline = g.timers[timer]!.deadline
+        try g.runTimers(now:deadline-1)
+        XCTAssertEqual(try cpu.read(owner+8,8),0)
+        try g.runTimers(now:deadline)
+        XCTAssertEqual(try cpu.read(owner+8,8),timer)
+        XCTAssertTrue(g.timers[timer] == nil)
+        try cpu.write(owner+8,0,8)
+        XCTAssertTrue(try g.timerCall("fire",timer,"NSTimer",0))
+        XCTAssertEqual(try cpu.read(owner+8,8),0)
+    }
+
     func testGuestTimerAndDelayedWork() throws {
         var data = Data(count:32)
         for var word:UInt32 in [0xf9401002,0xf9000041,0xd65f03c0,0xf9401002,0xf9000040,0xd65f03c0] {
@@ -859,6 +913,44 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertTrue(try g.foundation("removeAllObjects",cache,"NSCache",0))
         XCTAssertTrue(try g.foundation("objectForKey:",cache,"NSCache",key))
         XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testSimpleGuestComparison() throws {
+        let g = try guest()
+        let format = try g.make("NSString"), key = try g.make("NSString")
+        let list = try g.make("NSArray"), a = try g.make("NSDictionary"), b = try g.make("NSDictionary")
+        g.stringValues[format] = "%K != %d"
+        g.stringValues[key] = "level"
+        let stack = try g.cpu.reserve(16)
+        g.cpu.x[31] = stack
+        try g.cpu.write(stack,key,8)
+        try g.cpu.write(stack+8,0xffffffff,8)
+        XCTAssertTrue(try g.foundation("predicateWithFormat:",0,"NSPredicate",format))
+        let p = g.cpu.x[0]
+        for (item,value) in [(a,-1),(b,2)] {
+            let number = try g.make("NSNumber")
+            g.collection.numbers[number] = value
+            g.collection.dictionaries[item] = ["slevel":number]
+        }
+        g.collection.arrays[list] = [a,b]
+        XCTAssertTrue(try g.foundation("filteredArrayUsingPredicate:",list,"NSArray",p))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[b])
+        let parent = try g.make("NSDictionary")
+        g.stringValues[key] = "sub-item.level"
+        let nested = try g.parseGuestPredicate(format)
+        g.collection.dictionaries[parent] = ["ssub-item":a]
+        XCTAssertTrue(try !g.compareGuest(parent,nested))
+        g.collection.dictionaries[parent] = ["ssub-item":b]
+        XCTAssertTrue(try g.compareGuest(parent,nested))
+        for invalid in ["item..value","@count","item.@count","item:","a.b.c.d.e.f.g.h.i",""] {
+            g.stringValues[key] = invalid
+            XCTAssertThrowsError(try g.parseGuestPredicate(format))
+        }
+        g.stringValues[format] = "SELF == %@"
+        try g.cpu.write(stack,key,8)
+        let check = try g.parseGuestPredicate(format)
+        XCTAssertTrue(try g.compareGuest(key,check))
+        XCTAssertTrue(try !g.compareGuest(format,check))
     }
 
     func testGuestCollectionBlockEnumeration() throws {

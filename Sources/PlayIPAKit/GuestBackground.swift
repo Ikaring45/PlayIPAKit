@@ -12,6 +12,10 @@ extension UIKitGuest {
             var network = false
             var power = false
         }
+        // These completion assertions live only for the lifetime of the guest.
+        // They neither schedule work nor extend the host process's runtime.
+        var nextAssertion = 1
+        var assertions = [Int:Int]()
         var scheduler = 0
         var handlers = [String:(queue:Int,entry:Int,block:Int)]()
         var requests = [Int:Request]()
@@ -24,6 +28,22 @@ extension UIKitGuest {
         let second = cpu.x[3]
         let allowed = info["BGTaskSchedulerPermittedIdentifiers"] as? [String] ?? []
         switch (kind,selector) {
+        case ("UIApplication","beginBackgroundTaskWithName:expirationHandler:"),
+             ("UIApplication","beginBackgroundTaskWithExpirationHandler:"):
+            guard background.assertions.count < 128, background.nextAssertion < Int.max else {
+                throw Stop("ゲストの継続タスク数の上限")
+            }
+            let handler = selector == "beginBackgroundTaskWithExpirationHandler:" ? arg : second
+            let copy = try handler == 0 ? 0 : copyGuestBlock(handler).1
+            let token = background.nextAssertion
+            background.nextAssertion += 1
+            background.assertions[token] = copy
+            cpu.x[0] = token
+        case ("UIApplication","endBackgroundTask:"):
+            guard let block = background.assertions.removeValue(forKey:arg) else {
+                throw Stop("継続タスクの識別子が無効です")
+            }
+            if block != 0 { try releaseCopiedBlock(block) }
         case ("BGTaskScheduler","sharedScheduler"):
             if background.scheduler == 0 { background.scheduler = try make(kind) }
             cpu.x[0] = background.scheduler

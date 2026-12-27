@@ -41,6 +41,7 @@ extension UIKitGuest {
         var registration = [String:Int]()
         var domains = [Int:Int]()
         var sharedSession = 0
+        var predicates = [Int:GuestComparison]()
         var formatOperations = 0
         var entries = 0, defaults = 0
     }
@@ -85,7 +86,7 @@ extension UIKitGuest {
             if try urlSessionCall(selector,object,kind,arg) { return true }
         }
         if kind == "NSURLSessionConfiguration" { return try configurationCall(selector,object,arg) }
-        if kind.hasPrefix("BG"), try backgroundCall(selector,object,kind,arg) { return true }
+        if kind.hasPrefix("BG") || kind == "UIApplication", try backgroundCall(selector,object,kind,arg) { return true }
         let second = cpu.x[3]
         func key(_ id:Int) throws -> String {
             if let number = try numberValue(id) { return "n" + String(number) }
@@ -1979,6 +1980,11 @@ extension UIKitGuest {
             try cpu.write(arg &+ 8,second,8)
             try cpu.write(arg &+ 16,object &+ 128,8)
             cpu.x[0] = count
+        case ("NSPredicate","predicateWithFormat:"):
+            let predicate = try make("NSPredicate")
+            collection.predicates[predicate] = try parseGuestPredicate(arg)
+            cpu.x[0] = predicate
+        case ("NSPredicate","copy"), ("NSPredicate","copyWithZone:"): cpu.x[0] = object
         case ("NSPredicate","predicateWithBlock:"):
             let (entry,block) = try copyGuestBlock(arg)
             let predicate = try make("NSPredicate")
@@ -1989,17 +1995,21 @@ extension UIKitGuest {
              ("NSSet","filteredSetUsingPredicate:"), ("NSMutableSet","filteredSetUsingPredicate:"),
              ("NSMutableSet","filterUsingPredicate:"), ("NSMutableArray","filterUsingPredicate:"):
             let single = kind == "NSPredicate"
-            let state = attributes[single ? object : arg]
-            guard let entry = state?["predicateEntry"], let block = state?["predicateBlock"] else {
-                throw Stop("未対応の検索条件です")
+            let predicate = single ? object : arg
+            func matches(_ item:Int,_ variables:Int) throws -> Bool {
+                if let comparison = collection.predicates[predicate] { return try compareGuest(item,comparison) }
+                guard let entry = attributes[predicate]?["predicateEntry"], let block = attributes[predicate]?["predicateBlock"] else {
+                    throw Stop("未対応の検索条件です")
+                }
+                return try runBlockHelper(entry,block,item,variables) & 1 == 1
             }
             if single {
                 let vars = selector.hasSuffix("substitutionVariables:") ? second : 0
-                cpu.x[0] = try runBlockHelper(entry,block,arg,vars) & 1
+                cpu.x[0] = try matches(arg,vars) ? 1 : 0
             } else {
                 let source = try elements(object)
                 guard source.count <= 4096 else { throw Stop("絞り込み件数の上限") }
-                let matched = try source.filter { try runBlockHelper(entry,block,$0) & 1 == 1 }
+                let matched = try source.filter { try matches($0,0) }
                 let target = try selector == "filterUsingPredicate:" ? object : make(kind.hasSuffix("Set") ? "NSSet" : "NSArray")
                 if target != object { try charge(matched.count) }
                 collection.arrays[target] = matched

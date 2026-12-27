@@ -4,7 +4,9 @@ extension UIKitGuest {
     struct GuestTimer {
         var deadline:Double
         let interval:Double, repeats:Bool, block:Int
+        var target = 0, action = 0, userInfo = 0
         var loop:Int?
+        var firing = false
         var tolerance = 0.0
     }
 
@@ -21,16 +23,30 @@ extension UIKitGuest {
         case ("NSRunLoop","addTimer:forMode:"):
             guard runLoopObjects[true] == object, timers[arg] != nil else { throw Stop("メインループのタイマーが必要です") }
             timers[arg]?.loop = object
-        case ("NSTimer","initWithFireDate:interval:repeats:block:"),
+        case ("NSTimer","initWithFireDate:interval:target:selector:userInfo:repeats:"),
+             ("NSTimer","scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"),
+             ("NSTimer","timerWithTimeInterval:target:selector:userInfo:repeats:"),
+             ("NSTimer","initWithFireDate:interval:repeats:block:"),
              ("NSTimer","timerWithTimeInterval:repeats:block:"), ("NSTimer","scheduledTimerWithTimeInterval:repeats:block:"):
             let explicit = selector.hasPrefix("init")
             let interval = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
             guard interval.isFinite, timers.count < 256 else { throw Stop("タイマーの上限または無効な間隔") }
             let date = explicit ? collection.dates[arg] : Date().timeIntervalSinceReferenceDate + max(0,interval)
             guard let date, date.isFinite else { throw Stop("タイマーの開始日時が不正です") }
-            let (_,block) = try copyGuestBlock(cpu.x[explicit ? 4 : 3])
+            let first = explicit ? 3 : 2
             let id = try explicit ? object : make("NSTimer")
-            var timer = GuestTimer(deadline:date,interval:max(0.0001,interval),repeats:cpu.x[explicit ? 3 : 2] != 0,block:block)
+            let duration = max(0.0001,interval)
+            var timer:GuestTimer
+            if selector.hasSuffix("block:") {
+                let repeats = cpu.x[first] & 1 != 0
+                let (_,block) = try copyGuestBlock(cpu.x[first+1])
+                timer = GuestTimer(deadline:date,interval:duration,repeats:repeats,block:block)
+            } else {
+                let target = cpu.x[first], action = cpu.x[first+1]
+                guard target != 0, action != 0 else { throw Stop("タイマーの呼び出し先がありません") }
+                timer = GuestTimer(deadline:date,interval:duration,repeats:cpu.x[first+3] & 1 != 0,
+                                   block:0,target:target,action:action,userInfo:cpu.x[first+2])
+            }
             if selector.hasPrefix("scheduled") {
                 guard !inBackgroundBlock else { throw Stop("メインループのタイマーが必要です") }
                 _ = try timerCall("mainRunLoop",0,"NSRunLoop",0)
@@ -38,7 +54,9 @@ extension UIKitGuest {
             }
             timers[id] = timer
             cpu.x[0] = id
-        case ("NSTimer","invalidate"): timers.removeValue(forKey:object)
+        case ("NSTimer","userInfo"): cpu.x[0] = timers[object]?.userInfo ?? 0
+        case ("NSTimer","fire"): try fireGuestTimer(object)
+        case ("NSTimer","invalidate"): try invalidateGuestTimer(object)
         case ("NSTimer","isValid"): cpu.x[0] = timers[object] == nil ? 0 : 1
         case ("NSTimer","timeInterval"):
             let value = timers[object].flatMap { $0.repeats ? $0.interval : nil } ?? 0
@@ -61,6 +79,29 @@ extension UIKitGuest {
         return true
     }
 
+    private func invalidateGuestTimer(_ id:Int) throws {
+        if let timer = timers.removeValue(forKey:id), timer.block != 0 { try releaseCopiedBlock(timer.block) }
+    }
+
+    private func fireGuestTimer(_ id:Int) throws {
+        guard let timer = timers[id], !timer.firing else { return }
+        timers[id]?.firing = true
+        defer { timers[id]?.firing = false }
+        if timer.block != 0 {
+            try runBlockHelper(cpu.read(timer.block+16,8),timer.block,id)
+        } else {
+            let cmd = cpu.x[1]
+            defer { cpu.x[1] = cmd }
+            let selector = try selectorName(timer.action)
+            guard let cls = classIDs[type(timer.target)],
+                  let entry = try inheritedMethod(cls,selector,isClass:classes[timer.target] != nil) else {
+                throw Stop("未対応のタイマー処理 " + selector)
+            }
+            try runBlockHelper(entry,timer.target,timer.action,id)
+        }
+        if !timer.repeats { try invalidateGuestTimer(id) }
+    }
+
     // Poll once per guest run loop turn. Missed intervals do not cause bursts.
     func runTimers(now:Double) throws {
         let due = timers.filter { $0.value.loop != nil && $0.value.deadline <= now }
@@ -75,10 +116,7 @@ extension UIKitGuest {
                 timers[id]?.deadline = now + (timer.interval-elapsed)
             }
             cpu.x[31] = argv
-            cpu.x[0] = timer.block
-            cpu.x[1] = id
-            try cpu.execute(cpu.read(timer.block+16,8),call:dispatch)
-            if !timer.repeats { timers.removeValue(forKey:id) }
+            try fireGuestTimer(id)
         }
     }
 }

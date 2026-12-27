@@ -36,7 +36,7 @@ extension UIKitGuest {
             return "s" + (try text(id))
         }
         func charge(_ n:Int) throws {
-            guard (0...4096).contains(n), collection.entries + n <= 65536 else {
+            guard (0...4096).contains(n), collection.entries + n <= cpu.objectLimit*8 else {
                 throw Stop("コレクションの容量超過")
             }
             collection.entries += n
@@ -541,6 +541,14 @@ extension UIKitGuest {
         case ("NSProcessInfo","processName"): cpu.x[0] = try make("app")
         case ("NSProcessInfo","systemUptime"):
             cpu.fp[0] = Int(truncatingIfNeeded:ProcessInfo.processInfo.systemUptime.bitPattern)
+        case ("NSValue","valueWithPointer:"), ("NSValue","valueWithNonretainedObject:"):
+            let value = try make(kind)
+            attributes[value] = ["guestPointer":arg]
+            cpu.x[0] = value
+        case ("NSValue","pointerValue"), ("NSValue","nonretainedObjectValue"):
+            guard let raw = attributes[object]?["guestPointer"] else { throw Stop("NSValue 型不一致") }
+            cpu.x[0] = raw
+        case ("NSValue","copy"), ("NSValue","copyWithZone:"): cpu.x[0] = object
         case ("NSNumber","numberWithDouble:"), ("NSNumber","numberWithFloat:"),
              ("NSUserDefaults","setDouble:forKey:"), ("NSUserDefaults","setFloat:forKey:"):
             let value = try make("NSNumber")
@@ -594,6 +602,16 @@ extension UIKitGuest {
             if kind == "NSMutableDictionary" { collection.dictionaries[object] = [:] }
             else { collection.arrays[object] = [] }
             cpu.x[0] = object
+        case ("NSMutableSet","copy"), ("NSMutableSet","copyWithZone:"), ("NSSet","copy"), ("NSSet","copyWithZone:"),
+             ("NSMutableSet","mutableCopy"), ("NSSet","mutableCopy"),
+             ("NSMutableOrderedSet","copy"), ("NSMutableOrderedSet","copyWithZone:"), ("NSOrderedSet","copy"),
+             ("NSOrderedSet","mutableCopy"), ("NSMutableOrderedSet","mutableCopy"):
+            let prefix = selector == "mutableCopy" ? "NSMutable" : "NS"
+            let set = try make(prefix + (kind.hasSuffix("OrderedSet") ? "OrderedSet" : "Set"))
+            collection.arrays[set] = collection.arrays[object] ?? []
+            cpu.x[0] = set
+        case ("NSSet","anyObject"), ("NSMutableSet","anyObject"):
+            cpu.x[0] = collection.arrays[object]?.first ?? 0
         case ("NSMutableArray","copy"), ("NSMutableArray","copyWithZone:"),
              ("NSArray","mutableCopy"), ("NSMutableArray","mutableCopy"):
             let array = try make(selector == "mutableCopy" ? "NSMutableArray" : "NSArray")

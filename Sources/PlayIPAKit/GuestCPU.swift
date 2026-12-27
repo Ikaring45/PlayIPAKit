@@ -19,7 +19,7 @@ final class GuestCPU {
     func reserve(_ size:Int,alignment:Int = 16) throws -> Int {
         guard alignment > 0, alignment <= 65536, alignment.nonzeroBitCount == 1 else { throw Stop("不正なアラインメント") }
         let padding = (-heap.count) & (alignment-1)
-        guard size >= 0, size <= 4<<20, heap.count + padding + max(16,size) <= 16<<20,
+        guard size >= 0, size <= 4<<20, heap.count + padding + max(16,size) <= heapLimit,
               allocations.count < 65536 else { throw Stop("ゲストヒープ上限") }
         heap.append(Data(count:padding))
         let address = heapBase + heap.count
@@ -43,12 +43,19 @@ final class GuestCPU {
         guard address == 0 || allocations.removeValue(forKey:address) != nil else { throw Stop("無効なメモリ解放") }
     }
     let low = 0x700000000
+    let executionLimit:Int
+    let objectLimit:Int
+    let heapLimit:Int
     var pc = 0, steps = 0
     var startup = false, startupSteps = 0
     var frameworkCalls = [String:Int]()
     var zero = false, negative = false, carry = false, overflow = false
     init(_ image: MachImage) {
         self.image = image
+        let large = image.bytes.count >= 32<<20
+        executionLimit = large ? 8_000_000 : 500_000
+        objectLimit = large ? 32768 : 8192
+        heapLimit = large ? 32<<20 : 16<<20
         x[31] = low + stack.count - 256
     }
     var reservation:(address:Int,size:Int)?
@@ -120,7 +127,7 @@ final class GuestCPU {
             steps += 1
             if startup {
                 guard steps <= 32_000_000 else { throw Stop("初期化の3200万命令上限") }
-            } else if steps-startupSteps > 500_000 { throw Stop("50万命令の上限に達しました") }
+            } else if steps-startupSteps > executionLimit { throw Stop("実行上限 \(executionLimit) 命令に達しました") }
             if let address = image.links[pc], let name = image.imports[pc] {
                 frameworkCalls[name,default:0] += 1
                 pc = address

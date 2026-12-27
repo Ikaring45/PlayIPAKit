@@ -44,7 +44,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 ## 互換範囲
 
 - 取り込んだ IPA はアプリの Application Support に保存します。IPA を外部に送信する機能はありません。信頼できる自作アプリなどで試してください。
-- ARM64 の単一 Mach-O と一部の FAT 形式を読み、LC_MAIN の前にメインイメージの Objective-C の +load、__init_offsets、__mod_init_func を順に解釈します。初期化中に未対応の処理がある場合は、0.6 で到達した箇所より前に止まることがあります。実行ファイルの上限は 256 MiB、仮想スタックは 512 KiB、初期化は3,200万ステップ、以降は1セッション累計50万ステップが上限です。
+- ARM64 の単一 Mach-O と一部の FAT 形式を読み、LC_MAIN の前にメインイメージの Objective-C の +load、__init_offsets、__mod_init_func を順に解釈します。初期化中に未対応の処理がある場合は、0.6 で到達した箇所より前に止まることがあります。実行ファイルの上限は 256 MiB、仮想スタックは 512 KiB、初期化は3,200万ステップ、以降は1セッション累計50万ステップが上限です。32 MiB 以上のメインイメージは初期化後の上限が800万ステップ、ヒープが32 MiB、オブジェクト数が32,768です。
 - SwiftUI は App の初期化と body、単一の WindowGroup、直接の Text、Bool の State、Text をラベルにした Button、中央揃えの Text と Button を持つVStack とその先頭に入れ子になった VStack に限定した実験実装です。ラベルの文字列は IPA 内の実行結果から取得します。文字列キーは元のリテラルを使います。Swift の型情報とメモリ管理を簡略化しており、コンパイラや最適化設定で互換性が変わります。
 - Text の .font(.title) と .foregroundColor(.orange / .green) を見出しで扱います。NavigationStack では1画面1リンクを扱います。Text または対応する独自 View に遷移し、独自 View の場合は遷移時にゲストの body を実行します。戻ると直前の画面を復元します。深さの上限は32で、サンプルでは3階層を検証しています。任意の View 階層や NavigationPath には未対応です。
 - UIKit は push / pop と present / dismiss による前面コントローラーの切り替えと viewDidLoad、表示・非表示通知の一部に対応します。標準ナビゲーションバー、完了ブロック、シートの形状は再現しません。

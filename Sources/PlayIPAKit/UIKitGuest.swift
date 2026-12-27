@@ -115,6 +115,7 @@ final class UIKitGuest {
     var methodHandles = [Int:(key:Int,entry:Int)]()
     var initializedClasses = Set<Int>()
     var initializationDepth = 0
+    var originalKeys = [Int:[String:Int]]()
     var blockMethods = [Int:(entry:Int,block:Int)]()
     var resolving = Set<String>()
     var selectors = [Int:String]()
@@ -139,7 +140,7 @@ final class UIKitGuest {
     }
 
     func make(_ type: String) throws -> Int {
-        guard objects.count < 8192 else { throw Stop("オブジェクト数超過") }
+        guard objects.count < cpu.objectLimit, cpu.heap.count <= cpu.heapLimit-512 else { throw Stop("オブジェクト数超過") }
         let next = cpu.allocate()
         objects[next] = type
         return next
@@ -428,6 +429,30 @@ final class UIKitGuest {
                 guard classes[cls] != nil else { break }
                 cls = try image.load(cls &+ 8)
             }
+        case "_CFDictionaryApplyFunction":
+            guard let values = collection.dictionaries[id], cpu.x[1] != 0, initializationDepth < 32 else {
+                throw Stop("CFDictionary の列挙範囲外")
+            }
+            let caller = cpu.x, pc = cpu.pc, callback = cpu.x[1]
+            initializationDepth += 1
+            defer { initializationDepth -= 1; cpu.x = caller; cpu.pc = pc }
+            for (key,value) in values.sorted(by:{ $0.key < $1.key }) {
+                guard let original = originalKeys[id]?[key] else { throw Stop("CFDictionary のキー参照がありません") }
+                cpu.x[0] = original
+                cpu.x[1] = value
+                cpu.x[2] = arg
+                try cpu.execute(callback,call:dispatch)
+            }
+        case "_CFDictionaryCreateMutableCopy","_CFDictionaryCreateCopy":
+            let mutable = symbol == "_CFDictionaryCreateMutableCopy"
+            let source = mutable ? arg : cpu.x[1]
+            guard let values = collection.dictionaries[source], values.count <= cpu.objectLimit*8-collection.entries else { throw Stop("CFDictionary コピー上限") }
+            collection.entries += values.count
+            let dest = try make(mutable ? "NSMutableDictionary" : "NSDictionary")
+            collection.dictionaries[dest] = values
+            attributes[dest] = attributes[source]
+            originalKeys[dest] = originalKeys[source]
+            cpu.x[0] = dest
         case "_CFDictionaryCreateMutable":
             guard (0...65536).contains(cpu.x[1]) else { throw Stop("CFDictionary 容量上限") }
             let dictionary = try make("NSMutableDictionary")
@@ -439,7 +464,7 @@ final class UIKitGuest {
              "_CFDictionaryContainsKey","_CFDictionaryGetCount","_CFDictionaryRemoveAllValues":
             guard kind == "NSMutableDictionary" || kind == "NSDictionary" else { throw Stop("不明な CFDictionary") }
             if symbol == "_CFDictionaryGetCount" { cpu.x[0] = collection.dictionaries[id]?.count ?? 0; return }
-            if symbol == "_CFDictionaryRemoveAllValues" { collection.dictionaries[id] = [:]; return }
+            if symbol == "_CFDictionaryRemoveAllValues" { collection.dictionaries[id] = [:]; originalKeys[id] = nil; return }
             let k = cpu.x[1]
             let key:String
             if attributes[id]?["keyCallbacks"] == 0 { key = "p" + String(k) }
@@ -453,12 +478,15 @@ final class UIKitGuest {
                 if let existing, arg != 0 { try cpu.write(arg,existing,8) }
                 cpu.x[0] = existing == nil ? 0 : 1
             case "_CFDictionaryContainsKey": cpu.x[0] = existing == nil ? 0 : 1
-            case "_CFDictionaryRemoveValue": collection.dictionaries[id]?[key] = nil
+            case "_CFDictionaryRemoveValue": collection.dictionaries[id]?[key] = nil; originalKeys[id]?[key] = nil
             default:
                 if symbol == "_CFDictionaryAddValue", existing != nil { return }
                 if symbol == "_CFDictionaryReplaceValue", existing == nil { return }
-                guard collection.entries < 65536 else { throw Stop("CFDictionary の上限") }
-                collection.entries += 1
+                if existing == nil {
+                    guard collection.entries < cpu.objectLimit*8 else { throw Stop("CFDictionary の上限") }
+                    collection.entries += 1
+                }
+                originalKeys[id,default:[:]][key] = k
                 collection.dictionaries[id,default:[:]][key] = arg
             }
         case "_CFHash":
@@ -478,7 +506,7 @@ final class UIKitGuest {
             let aligned = (size+7) & ~7
             if symbol == "_class_getInstanceSize" { cpu.x[0] = aligned; return }
             let extra = cpu.x[1]
-            guard (0...1048576).contains(extra), objects.count < 8192 else { throw Stop("追加領域の上限") }
+            guard (0...1048576).contains(extra), objects.count < cpu.objectLimit else { throw Stop("追加領域の上限") }
             let instance = try cpu.reserve(max(512,aligned+extra))
             objects[instance] = kind
             try cpu.write(instance,id,8)
@@ -654,7 +682,7 @@ final class UIKitGuest {
             case 3: cpu.x[0] = 100
             case 29: cpu.x[0] = 16384
             case 57,58: cpu.x[0] = 1
-            case 200: cpu.x[0] = (16<<20)/16384
+            case 200: cpu.x[0] = cpu.heapLimit/16384
             default: throw Stop("未対応の sysconf 項目 " + String(id))
             }
         case "_pthread_cond_init":
@@ -1134,6 +1162,13 @@ final class UIKitGuest {
             case "instancesRespondToSelector:": cpu.x[0] = try responds(id,arg,instance:true) ? 1 : 0
             case "respondsToSelector:": cpu.x[0] = try responds(id,arg) ? 1 : 0
             case "isKindOfClass:", "isSubclassOfClass:": cpu.x[0] = try matches(id,arg) ? 1 : 0
+            case "performSelector:", "performSelector:withObject:", "performSelector:withObject:withObject:":
+                let target = try image.cString(arg)
+                guard !target.hasPrefix("performSelector:") else { throw Stop("セレクタの再帰") }
+                cpu.x[1] = arg
+                cpu.x[2] = selector == "performSelector:" ? 0 : cpu.x[3]
+                cpu.x[3] = selector == "performSelector:withObject:withObject:" ? cpu.x[4] : 0
+                try dispatch("_objc_msgSend")
             case "superclass":
                 if let cls = classIDs[kind] { cpu.x[0] = try image.load(cls+8) }
                 else if kind == "NSObject" { cpu.x[0] = 0 }

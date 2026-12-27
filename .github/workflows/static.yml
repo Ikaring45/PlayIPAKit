@@ -1,0 +1,37 @@
+name: Static
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-15-intel]
+permissions:
+  contents: read
+jobs:
+  static:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and ad hoc sign the optimized Swift array sample
+        run: |
+          set -euo pipefail
+          app=Payload/Static.app
+          mkdir -p "$app"
+          sed 's/Prism/Static/g;s/example.prism/example.static/g' Examples/Info.plist > "$app/Info.plist"
+          plutil -insert MinimumOSVersion -string 16.0 "$app/Info.plist"
+          plutil -insert CFBundleVersion -string 1 "$app/Info.plist"
+          xcrun --sdk iphoneos swiftc -parse-as-library -O -module-name Static \
+            -target arm64-apple-ios16.0 Examples/Static.swift -o "$app/Static"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          zip -qr Static.ipa "$app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Static
+          path: Static.ipa
+          if-no-files-found: error
+      - name: Confirm the Swift runtime import
+        run: xcrun nm -u Payload/Static.app/Static | grep -w '_swift_initStaticObject'
+      - name: Verify initializer execution and guest label
+        run: STATIC_IPA="$PWD/Static.ipa" swift test --filter GuestStaticSampleTests

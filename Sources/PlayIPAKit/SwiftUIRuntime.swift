@@ -8,6 +8,8 @@ final class SwiftUIRuntime {
     }
     // Direct native retain counts for closure lifetime queries. Storage is
     // still arena-backed and reclaimed with the rest of the guest.
+    static let immortalRefCounts = Int(bitPattern:0x80000004ffffffff)
+    var staticObjects = [Int:Int]()
     var nativeCounts = [Int:Int]()
     func updateNativeCount(_ ref:Int,by amount:Int) {
         guard let count = nativeCounts[ref] else { return }
@@ -331,6 +333,9 @@ extension UIKitGuest {
             let binding = taskBindings.last(where:{ $0.key == x[20] })
             let value = try binding.map { try cpu.read($0.value,8) } ?? initial
             try cpu.write(x[8],value,8)
+        case "_swift_initStaticObject":
+            cpu.x[0] = try initializeStaticObject(metadata:x[0],at:x[1])
+            cpu.frameworkCalls[symbol,default:0] += 1
         case "_swift_allocObject":
             guard (0...512).contains(x[1]) else { throw Stop("Swift オブジェクト容量超過") }
             // Swift allocates both closure contexts and ordinary class instances
@@ -636,6 +641,38 @@ extension UIKitGuest {
 }
 
 extension UIKitGuest {
+    // ARM64 swift_initStaticObject takes metadata, then a preallocated
+    // object. The preceding word is the once token. No guest callbacks or
+    // suspension occur between validation and publication of the header.
+    private func initializeStaticObject(metadata:Int,at object:Int) throws -> Int {
+        guard metadata >= 8, metadata & 7 == 0,
+              objects[metadata-8] == "Swift.Type" || classes[metadata] != nil,
+              object >= 8, object & 7 == 0, object <= Int.max-16 else {
+            throw Stop("Swift 静的オブジェクトの型またはアドレスが不正です")
+        }
+        let token = object-8
+        if let installed = ui.staticObjects[object] {
+            guard installed == metadata, try cpu.read(token,8) == -1,
+                  try cpu.read(object,8) == installed,
+                  try cpu.read(object+8,8) == SwiftUIRuntime.immortalRefCounts else {
+                throw Stop("Swift 静的オブジェクトの再初期化が不正です")
+            }
+            return object
+        }
+        guard ui.staticObjects.count < cpu.objectLimit, objects.count < cpu.objectLimit,
+              objects[object] == nil, try cpu.read(token,8) == 0,
+              try cpu.read(object,8) == 0, try cpu.read(object+8,8) == 0 else {
+            throw Stop("Swift 静的オブジェクトを初期化できません")
+        }
+        try cpu.prepareGlobalWrite(token,size:24)
+        try cpu.write(object,metadata,8)
+        try cpu.write(object+8,SwiftUIRuntime.immortalRefCounts,8)
+        try cpu.write(token,-1,8)
+        ui.staticObjects[object] = metadata
+        objects[object] = classes[metadata] ?? "Swift.StaticObject"
+        return object
+    }
+
     // Imported globals are addresses of objects. Reading count at +16 must
     // never read the next two entries in the image's pointer table.
     func installEmptyCollections() throws {
@@ -652,7 +689,7 @@ extension UIKitGuest {
                 let ref = try cpu.reserve(bytes)
                 let metadata = try make("Swift.EmptyCollection.Type")
                 try cpu.write(ref,metadata,8)
-                try cpu.write(ref+8,Int(bitPattern:0x80000004ffffffff),8)
+                try cpu.write(ref+8,SwiftUIRuntime.immortalRefCounts,8)
                 if bytes == 32 {
                     try cpu.write(ref+24,1,8)
                 } else {

@@ -73,6 +73,17 @@ final class GuestCPU {
         }
         return false
     }
+    // Reserve every page before a multiword initializer changes any bytes.
+    // Only the guest's writable section overlay is ever modified.
+    func prepareGlobalWrite(_ address:Int, size:Int) throws {
+        guard (1...4096).contains(size), address > 0, address <= Int.max - size,
+              isGlobal(address,size) else { throw Stop("ゲストの静的領域外への書き込み") }
+        let pages = (address>>12)...((address+size-1)>>12)
+        let needed = pages.filter { globals[$0] == nil }
+        guard globals.count + needed.count <= 2048 else { throw Stop("ゲスト変数の容量超過") }
+        for key in needed { globals[key] = GlobalPage() }
+    }
+
     func read(_ a: Int, _ size: Int) throws -> Int {
         if a >= heapBase && a <= heapBase+heap.count-size {
             var v = 0

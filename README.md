@@ -66,6 +66,9 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - .app と直下の .bundle の Assets.car を個別に検索します。名前空間付きの名前、倍率、画像アトラスの切り出し位置を読み、[LZFSE](https://developer.apple.com/documentation/compression/compression_lzfse) 形式のグレースケールとアルファの組み合わせ（GA8）の一部を復元します。未対応の形式は画像として返しません。カタログは1個24 MiB、合計32 MiB、64個までです。
 - [Paint の試験](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/paint.yml) では 4×2 画素の自作 PNG を 160×100 画素の中に拡大して描画します。ゲストが UIImageView に設定した画像を読み出し、透明な余白を含む全16,000画素を照合します。
 
+- UIImage のコマ列と再生時間を保持し、同じ大きさの画像を最大256コマまで繰り返し表示します。キャップの余白は読み書きできますが、9分割での引き伸ばしやタイル描画は未対応です。
+- 音声セッションはゲストごとに仮想スピーカー1つ、入力なしで扱います。AVRouteDetector を有効にしても、ホストの機器検索、マイク利用、音量の変更は行いません。
+
 ## 0.14 のアドレス変換とローカル動画
 
 - [inet_addr と inet_aton](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/inet_addr.3.html) は IPv4 の数値表記をネットワークバイト順に変換します。1〜4個の要素と10進・8進・16進表記を扱い、16ビットと32ビットのバイト順変換にも対応します。アドレスの変換で外部への通信は発生しません。

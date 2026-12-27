@@ -73,6 +73,7 @@ extension UIKitGuest {
         if kind == "NSKeyedArchiver" || kind == "NSKeyedUnarchiver" {
             return try archiveCall(selector,object,kind,arg)
         }
+        if kind == "AVRouteDetector" || kind.hasPrefix("AVAudioSession"), try audioCall(selector,object,kind,arg) { return true }
         if kind == "AVPlayer" || kind == "AVPlayerItem" || kind == "AVAsset" || kind == "AVURLAsset" || kind == "AVPlayerLayer" {
             if try videoCall(selector,object,kind,arg) { return true }
             if kind == "AVPlayerLayer" { return try foundation(selector,object,"CALayer",arg) }
@@ -1714,6 +1715,30 @@ extension UIKitGuest {
                 collection.dates[ref] = date.timeIntervalSinceReferenceDate
                 cpu.x[0] = ref
             }
+        case ("NSDate","dateByAddingTimeInterval:"), ("NSDate","dateWithTimeInterval:sinceDate:"),
+             ("NSDate","initWithTimeInterval:sinceDate:"):
+            let source = selector == "dateByAddingTimeInterval:" ? object : arg
+            let interval = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            guard let previous = collection.dates[source], (previous+interval).isFinite else {
+                throw Stop("日付または時間間隔が不正です")
+            }
+            let result = try selector.hasPrefix("init") ? object : make("NSDate")
+            collection.dates[result] = previous + interval
+            cpu.x[0] = result
+        case ("NSDate","earlierDate:"), ("NSDate","laterDate:"), ("NSDate","compare:"),
+             ("NSDate","isEqualToDate:"):
+            guard let first = collection.dates[object], let second = collection.dates[arg] else {
+                if selector == "isEqualToDate:" { cpu.x[0] = 0; break }
+                throw Stop("比較する日付がありません")
+            }
+            switch selector {
+            case "earlierDate:": cpu.x[0] = first <= second ? object : arg
+            case "laterDate:": cpu.x[0] = first >= second ? object : arg
+            case "compare:": cpu.x[0] = first < second ? -1 : first > second ? 1 : 0
+            default: cpu.x[0] = first == second ? 1 : 0
+            }
+        case ("NSDate","copy"), ("NSDate","copyWithZone:"):
+            cpu.x[0] = object
         case ("NSDate","distantPast"), ("NSDate","distantFuture"):
             let date = try make(kind)
             collection.dates[date] = (selector == "distantPast" ? Date.distantPast : Date.distantFuture).timeIntervalSinceReferenceDate

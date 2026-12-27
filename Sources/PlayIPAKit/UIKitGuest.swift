@@ -55,6 +55,7 @@ final class UIKitGuest {
     var namedImages = [String:Int]()
     var catalogs = [String:GuestCatalog]()
     var attemptedCatalogs = Set<String>()
+    var audio = GuestAudio()
     var artwork = GuestArtwork()
     var layerChildren = [Int:[Int]]()
     var layingOut = Set<Int>()
@@ -467,6 +468,7 @@ final class UIKitGuest {
         if let name = objects[id] ?? classes[id] { return name }
         if let symbol = image.imports[id] {
             switch symbol {
+            case let value where audioConstant(value) != nil: return "NSString"
             case "___NSArray0__struct","___NSArray0__": return "NSArray"
             case "___NSDictionary0__struct","___NSDictionary0__": return "NSDictionary"
             case "___NSSet0__struct","___NSSet0__": return "NSSet"
@@ -540,6 +542,7 @@ final class UIKitGuest {
     func text(_ id: Int) throws -> String {
         if id == 0 { return "" }
         if let s = stringValues[id] { return s }
+        if let symbol = image.imports[id], let value = audioConstant(symbol) { return value }
         if let s = objects[id] { return s }
         let chars = try image.load(id &+ 16), length = try image.load(id &+ 24)
         guard (0...8192).contains(length) else { throw Stop("NSString サイズ超過") }
@@ -1144,10 +1147,13 @@ final class UIKitGuest {
             guard [0,1,3,769,771].contains(policy) else { throw Stop("関連オブジェクトの保持方法が不正です") }
             let value = try (policy == 3 || policy == 771) ? copyGuestObject(arg) : arg
             associations[id,default:[:]][key] = value == 0 ? nil : value
-        case "_swift_dynamicCastObjCProtocolConditional":
+        case "_swift_dynamicCastObjCProtocolConditional","_swift_dynamicCastObjCProtocolUnconditional":
             guard (1...32).contains(cpu.x[1]) else { throw Stop("未対応のプロトコル構成") }
             for i in 0..<cpu.x[1] {
                 if try !conforms(id,to:cpu.read(arg &+ (8*i),8)) {
+                    if symbol == "_swift_dynamicCastObjCProtocolUnconditional" {
+                        throw Stop("Objective-C プロトコルへの強制変換に失敗しました " + type(id))
+                    }
                     cpu.x[0] = 0
                     break
                 }

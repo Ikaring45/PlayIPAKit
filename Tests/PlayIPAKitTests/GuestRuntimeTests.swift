@@ -24,6 +24,47 @@ final class GuestRuntimeTests: XCTestCase {
         }
     }
 
+    func testSwiftObjectiveCProtocolCastChecksEveryRequirement() throws {
+        var bytes = Data(count:128)
+        let base = 4096
+        for (offset,name) in [(32,"NSCopying"),(72,"MissingProtocol")] {
+            withUnsafeBytes(of:(base+offset-16).littleEndian) { bytes.replaceSubrange((offset+8)..<(offset+16),with:$0) }
+            bytes.replaceSubrange((offset+16)..<(offset+16+name.utf8.count),with:name.utf8)
+        }
+        let g = try UIKitGuest(MachImage(bytes))
+        g.image.segments.append((base,32,96))
+        let list = try g.cpu.reserve(16)
+        try g.cpu.write(list,base,8)
+        try g.cpu.write(list+8,base+40,8)
+        let ref = try g.make("NSNull")
+        g.cpu.x[0] = ref
+        g.cpu.x[1] = 1
+        g.cpu.x[2] = list
+        try g.dispatch("_swift_dynamicCastObjCProtocolUnconditional")
+        XCTAssertEqual(g.cpu.x[0],ref)
+        g.cpu.x[1] = 2
+        XCTAssertThrowsError(try g.dispatch("_swift_dynamicCastObjCProtocolUnconditional"))
+        try g.dispatch("_swift_dynamicCastObjCProtocolConditional")
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+    func testDateAdditionAndOrder() throws {
+        let g = try guest(), initial = try g.make("NSDate")
+        g.collection.dates[initial] = 120.5
+        g.cpu.fp[0] = Int(truncatingIfNeeded:(-1.25).bitPattern)
+        XCTAssertTrue(try g.foundation("dateByAddingTimeInterval:",initial,"NSDate",0))
+        let earlier = g.cpu.x[0]
+        XCTAssertEqual(g.collection.dates[initial],120.5)
+        XCTAssertEqual(g.collection.dates[earlier],119.25)
+        XCTAssertTrue(try g.foundation("earlierDate:",initial,"NSDate",earlier))
+        XCTAssertEqual(g.cpu.x[0],earlier)
+        XCTAssertTrue(try g.foundation("laterDate:",earlier,"NSDate",initial))
+        XCTAssertEqual(g.cpu.x[0],initial)
+        XCTAssertTrue(try g.foundation("compare:",earlier,"NSDate",initial))
+        XCTAssertEqual(g.cpu.x[0],-1)
+        g.cpu.fp[0] = Int(Double.infinity.bitPattern)
+        XCTAssertThrowsError(try g.foundation("dateByAddingTimeInterval:",initial,"NSDate",0))
+    }
+
     func testMissingKeyedArchive() throws {
         let g = try guest()
         let reader = try g.make("NSKeyedUnarchiver"), data = try g.make("NSData")

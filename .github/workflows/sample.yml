@@ -1,0 +1,16 @@
+name: Prism
+on: workflow_dispatch
+jobs:
+  sample:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p Payload/Prism.app
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -nostdlib -Wl,-e,_main Examples/Prism.s -lSystem -o Payload/Prism.app/Prism
+          cp Examples/Info.plist Payload/Prism.app/
+          zip -r Prism.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prism
+          path: Prism.ipa

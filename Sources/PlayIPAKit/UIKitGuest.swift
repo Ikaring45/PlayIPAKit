@@ -59,6 +59,18 @@ final class UIKitGuest {
     var locks = Set<Int>()
     var currentQueueLabel = "com.apple.main-thread"
     var inBackgroundBlock = false
+    func copyGuestBlock(_ block:Int) throws -> (Int,Int) {
+        let entry = try cpu.read(block &+ 16,8)
+        let descriptor = try cpu.read(block &+ 24,8)
+        let size = try cpu.read(descriptor &+ 8,8)
+        guard entry != 0, (32...4096).contains(size) else { throw Stop("未対応の非同期ブロック") }
+        let copy = try cpu.reserve(size)
+        for i in stride(from:0,to:size,by:8) {
+            let width = min(8,size-i)
+            try cpu.write(copy+i,cpu.read(block &+ i,width),width)
+        }
+        return (entry,copy)
+    }
     private var pendingBlocks = [(entry:Int,context:Int,main:Bool,label:String)]()
     private func drainBlocks() throws {
         guard !pendingBlocks.isEmpty else { return }
@@ -607,16 +619,7 @@ final class UIKitGuest {
             guard pendingBlocks.count < 256, queues[id] != nil || image.imports[id] == "__dispatch_main_q" else {
                 throw Stop("未対応の非同期キュー")
             }
-            let block = cpu.x[1]
-            let entry = try cpu.read(block &+ 16,8)
-            let descriptor = try cpu.read(block &+ 24,8)
-            let size = try cpu.read(descriptor &+ 8,8)
-            guard entry != 0, (32...4096).contains(size) else { throw Stop("未対応の非同期ブロック") }
-            let copy = try cpu.reserve(size)
-            for i in stride(from:0,to:size,by:8) {
-                let width = min(8,size-i)
-                try cpu.write(copy+i,cpu.read(block &+ i,width),width)
-            }
+            let (entry,copy) = try copyGuestBlock(cpu.x[1])
             pendingBlocks.append((entry,copy,image.imports[id] == "__dispatch_main_q",queues[id] ?? "com.apple.main-thread"))
         case "_dispatch_sync","_dispatch_barrier_sync":
             guard queues[id] != nil else { throw Stop("未対応の同期キュー") }
@@ -625,6 +628,21 @@ final class UIKitGuest {
             guard entry != 0 else { throw Stop("無効な同期ブロック") }
             cpu.x[0] = block
             cpu.continuation = entry
+        case "_asprintf":
+            try formatGuestString(id,cpu.x[1],cpu.x[31])
+        case "_strdup","_strndup":
+            let limit = symbol == "_strdup" ? UInt.max : UInt(bitPattern:cpu.x[1])
+            var length = 0
+            while UInt(length) < limit {
+                guard length < 1<<20, length < cpu.remainingTransfer else { throw Stop("文字列複製上限") }
+                if try cpu.read(id &+ length,1) == 0 { break }
+                length += 1
+            }
+            cpu.remainingTransfer -= length
+            let address = try cpu.reserve(length+1)
+            for i in 0..<length { try cpu.write(address+i,cpu.read(id &+ i,1),1) }
+            try cpu.write(address+length,0,1)
+            cpu.x[0] = address
         case "_memchr","_strchr","_strrchr":
             let bound = symbol == "_memchr" ? arg : Int.max
             guard bound >= 0 else { throw Stop("文字列範囲不正") }

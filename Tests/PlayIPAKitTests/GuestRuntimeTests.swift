@@ -123,6 +123,20 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try runtime.dispatch("_mmap"))
     }
 
+    func testGuestFormat() throws {
+        let runtime = try guest()
+        let cpu = runtime.cpu
+        let addr = try cpu.reserve(128)
+        for (i,c) in "%s-%d%%".utf8.enumerated() { try cpu.write(addr+i,Int(c),1) }
+        try cpu.write(addr+32,65,1)
+        try cpu.write(addr+64,addr+32,8)
+        try cpu.write(addr+72,-42,8)
+        try runtime.formatGuestString(addr+96,addr,addr+64)
+        XCTAssertEqual(cpu.x[0],6)
+        let result = try cpu.read(addr+96,8)
+        XCTAssertEqual(try (0..<7).map { try cpu.read(result+$0,1) },[65,45,45,52,50,37,0])
+    }
+
     func testGuestInstructions() throws {
         var data = Data(count:32)
         let instructions:[UInt32] = [0x9360fd28,0x4e284800,0xd65f03c0]

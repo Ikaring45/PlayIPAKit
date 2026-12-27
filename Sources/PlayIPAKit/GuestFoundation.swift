@@ -214,6 +214,14 @@ extension UIKitGuest {
         case ("NSUserDefaults","removeObjectForKey:"):
             let k = try key(arg)
             collection.dictionaries[object]?.removeValue(forKey:k)
+        case ("NSLocale","preferredLanguages"):
+            cpu.x[0] = try property(Locale.preferredLanguages)
+        case ("NSLocale","currentLocale"),("NSLocale","autoupdatingCurrentLocale"):
+            let locale = try make("NSLocale")
+            attributes[locale] = ["localeIdentifier":try property(Locale.current.identifier)]
+            cpu.x[0] = locale
+        case ("NSLocale","localeIdentifier"):
+            cpu.x[0] = attributes[object]?["localeIdentifier"] ?? 0
         case ("NSNotificationCenter","defaultCenter"):
             if collection.center == 0 { collection.center = try make(kind) }
             cpu.x[0] = collection.center
@@ -221,7 +229,19 @@ extension UIKitGuest {
             guard object == collection.center, collection.observers.count < 4096 else { throw Stop("通知登録上限") }
             let name = try cpu.x[4] == 0 ? nil : (image.imports[cpu.x[4]] ?? text(cpu.x[4]))
             collection.observers.append((arg,second,name,cpu.x[5]))
+        case ("NSNotificationCenter","addObserverForName:object:queue:usingBlock:"):
+            guard object == collection.center, collection.observers.count < 4096 else { throw Stop("通知登録上限") }
+            let name = try arg == 0 ? nil : (image.imports[arg] ?? text(arg))
+            let (entry,copy) = try copyGuestBlock(cpu.x[5])
+            let token = try make("NSObject")
+            attributes[token] = ["block":copy,"queue":cpu.x[4]]
+            collection.observers.append((token,entry,name,second))
+            cpu.x[0] = token
         case ("NSNotificationCenter","removeObserver:"):
+            if let copy = attributes[arg]?["block"], collection.observers.contains(where:{ $0.target == arg }) {
+                try cpu.release(copy)
+                attributes[arg] = nil
+            }
             collection.observers.removeAll { $0.target == arg }
         case ("UNUserNotificationCenter","currentNotificationCenter"):
             if notificationCenter == 0 { notificationCenter = try make(kind) }
@@ -259,8 +279,20 @@ extension UIKitGuest {
             let id = try make(kind)
             collection.arrays[id] = [arg]
             cpu.x[0] = id
+        case ("NSMutableOrderedSet","orderedSet"), ("NSOrderedSet","orderedSet"),
+             ("NSMutableOrderedSet","orderedSetWithCapacity:"):
+            cpu.x[0] = try make(kind)
+            collection.arrays[cpu.x[0]] = []
+        case ("NSMutableOrderedSet","count"), ("NSOrderedSet","count"):
+            cpu.x[0] = collection.arrays[object]?.count ?? 0
+        case ("NSMutableOrderedSet","objectAtIndex:"), ("NSOrderedSet","objectAtIndex:"),
+             ("NSMutableOrderedSet","objectAtIndexedSubscript:"), ("NSOrderedSet","objectAtIndexedSubscript:"):
+            guard let items = collection.arrays[object], items.indices.contains(arg) else { throw Stop("コレクションの範囲外") }
+            cpu.x[0] = items[arg]
         case ("NSMutableSet","set"), ("NSSet","set"): cpu.x[0] = try make(kind)
-        case ("NSMutableSet","addObject:"), ("NSMutableSet","removeObject:"),
+        case ("NSMutableOrderedSet","addObject:"), ("NSMutableOrderedSet","removeObject:"),
+             ("NSMutableOrderedSet","containsObject:"), ("NSOrderedSet","containsObject:"),
+             ("NSMutableSet","addObject:"), ("NSMutableSet","removeObject:"),
              ("NSMutableSet","containsObject:"), ("NSSet","containsObject:"):
             let index = try collection.arrays[object,default:[]].firstIndex { value in
                 if value == arg { return true }
@@ -274,7 +306,8 @@ extension UIKitGuest {
             } else if selector == "removeObject:", let index {
                 collection.arrays[object]?.remove(at:index)
             } else if selector == "containsObject:" { cpu.x[0] = index == nil ? 0 : 1 }
-        case ("NSMutableSet","allObjects"), ("NSSet","allObjects"):
+        case ("NSMutableOrderedSet","array"), ("NSOrderedSet","array"),
+             ("NSMutableSet","allObjects"), ("NSSet","allObjects"):
             cpu.x[0] = try make("NSArray")
             collection.arrays[cpu.x[0]] = collection.arrays[object]
         case ("NSMutableCharacterSet","alphanumericCharacterSet"), ("NSCharacterSet","alphanumericCharacterSet"):

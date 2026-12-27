@@ -1,4 +1,54 @@
 extension UIKitGuest {
+    // Darwin arm64 variadic arguments occupy eight-byte stack slots.
+    func formatGuestString(_ output:Int,_ format:Int,_ arguments:Int) throws {
+        var bytes = [Int](), index = 0, next = arguments
+        func take(_ base:Int,_ offset:Int) throws -> Int {
+            guard offset < 65536, cpu.remainingTransfer > 0 else { throw Stop("書式文字列上限") }
+            cpu.remainingTransfer -= 1
+            return try cpu.read(base &+ offset,1)
+        }
+        while true {
+            let byte = try take(format,index)
+            if byte == 0 { break }
+            index += 1
+            guard bytes.count < 65536 else { throw Stop("書式出力上限") }
+            if byte != 37 { bytes.append(byte); continue }
+            var code = try take(format,index)
+            index += 1
+            if code == 37 { bytes.append(37); continue }
+            let wide = code == 108 || code == 122
+            if wide {
+                code = try take(format,index)
+                index += 1
+                if code == 108 { code = try take(format,index); index += 1 }
+            }
+            let value = try cpu.read(next,8)
+            next &+= 8
+            switch code {
+            case 115 where !wide:
+                var i = 0
+                while true {
+                    let c = try take(value,i)
+                    if c == 0 { break }
+                    guard bytes.count < 65536 else { throw Stop("書式出力上限") }
+                    bytes.append(c)
+                    i += 1
+                }
+            case 100,105:
+                bytes += String(wide ? value : Int(Int32(truncatingIfNeeded:value))).utf8.map(Int.init)
+            case 117,120,88:
+                let number = UInt(bitPattern:wide ? value : value & 0xffffffff)
+                bytes += String(number,radix:code == 117 ? 10 : 16,uppercase:code == 88).utf8.map(Int.init)
+            default: throw Stop("未対応の asprintf 書式コード " + String(code))
+            }
+        }
+        let pointer = try cpu.reserve(bytes.count+1)
+        for (i,c) in bytes.enumerated() { try cpu.write(pointer+i,c,1) }
+        try cpu.write(pointer+bytes.count,0,1)
+        try cpu.write(output,pointer,8)
+        cpu.x[0] = bytes.count
+    }
+
     func cppConcatenate(_ prefix:Int,_ string:Int,_ output:Int) throws {
         let header = try cpu.read(string &+ 16,8)
         let count = try header < 0 ? cpu.read(string &+ 8,8) : header >> 56

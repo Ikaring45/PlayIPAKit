@@ -1,0 +1,187 @@
+import Foundation
+
+/// All addresses below belong to the guest. No guest pointer is a host pointer.
+final class MachImage {
+    let bytes: Data
+    var sections = [String: (address: Int, size: Int)]()
+    var segments = [(address: Int, offset: Int, size: Int)]()
+    var imports = [Int: String]()
+    var relocated = [Int: Int]()
+    var base = 0, start = 0
+
+    func read(_ p: Int, _ size: Int = 4) throws -> Int {
+        guard p >= 0, p <= bytes.count - size else { throw Stop("Mach-O 範囲外 \(p)") }
+        var v = 0
+        for i in 0..<size { v |= Int(bytes[p+i]) << (8*i) }
+        return v
+    }
+    func string(_ p: Int, limit: Int = 2048) throws -> String {
+        guard p >= 0, p < bytes.count else { throw Stop("文字列の参照先が不正です") }
+        let end = min(bytes.count, p + limit)
+        return String(decoding: bytes[p..<end].prefix { $0 != 0 }, as: UTF8.self)
+    }
+    func offset(_ address: Int) throws -> Int {
+        for s in segments where address >= s.address && address < s.address + s.size {
+            return s.offset + (address - s.address)
+        }
+        throw Stop("未配置のゲストアドレス 0x" + String(UInt(bitPattern: address), radix: 16))
+    }
+    func load(_ a: Int, _ size: Int = 8) throws -> Int {
+        if size == 8, let v = relocated[a] { return v }
+        return try read(offset(a), size)
+    }
+    func cString(_ a: Int) throws -> String { try string(offset(a)) }
+
+    static func thin(_ data: Data) throws -> Data {
+        guard data.starts(with: [0xca,0xfe,0xba,0xbe]) else { return data }
+        func be(_ p: Int) throws -> Int {
+            guard p + 4 <= data.count else { throw Stop("FAT ヘッダ不正") }
+            return data[p..<p+4].reduce(0) { $0 << 8 | Int($1) }
+        }
+        for i in 0..<min(64, try be(4)) {
+            let p = 8 + 20*i
+            if try be(p) != 0x0100000c { continue }
+            let pos = try be(p+8), size = try be(p+12)
+            guard pos <= data.count - size else { throw Stop("ARM64 スライス不正") }
+            return data.subdata(in: pos..<pos+size)
+        }
+        throw Stop("ARM64 スライスがありません")
+    }
+
+    init(_ data: Data) throws {
+        bytes = data
+        var p = 32, symbols = 0, strings = 0, indirect = 0, fixups = 0
+        var bind = 0, bindSize = 0
+        var tables = [(address: Int, count: Int, stride: Int, first: Int, stub: Bool)]()
+        let n = try read(16)
+        guard n <= 4096 else { throw Stop("ロードコマンド数超過") }
+        for _ in 0..<n {
+            let command = try read(p), length = try read(p+4)
+            guard length >= 8, p + length <= data.count else { throw Stop("ロードコマンド不正") }
+            switch command {
+            case 0x19:
+                let vm = try read(p+24,8), file = try read(p+40,8), size = try read(p+48,8)
+                let count = try read(p+64)
+                guard vm >= 0, vm < 1<<46, file >= 0, size >= 0, size <= data.count,
+                      file <= data.count-size, 72+80*count <= length, segments.count < 128
+                else { throw Stop("セグメント不正") }
+                if try string(p+8,limit:16) == "__TEXT" { base = vm }
+                segments.append((vm,file,size))
+                for j in 0..<count {
+                    let q = p + 72 + j*80
+                    let name = try string(q,limit:16), address = try read(q+32,8), span = try read(q+40,8)
+                    guard address >= 0, address < 1<<46, span >= 0, span < 1<<32 else { throw Stop("セクション不正") }
+                    sections[name] = (address,span)
+                    let kind = try read(q+64) & 255
+                    if [6,7,8].contains(kind) {
+                        let step = kind == 8 ? try read(q+72) : 8
+                        if step > 0 { tables.append((address,span/step,step,try read(q+68),kind == 8)) }
+                    }
+                }
+            case 2: symbols = try read(p+8); strings = try read(p+16)
+            case 11: indirect = try read(p+56)
+            case 0x80000028: start = try read(p+8)
+            case 0x80000034: fixups = try read(p+8)
+            case 0x80000022, 0x22: bind = try read(p+16); bindSize = try read(p+20)
+            default: break
+            }
+            p += length
+        }
+        start += base
+        guard sections["__objc_classlist"] != nil || sections["__stubs"] != nil else { return }
+        if indirect != 0, symbols != 0 {
+            var budget = 200000
+            for table in tables {
+                budget -= table.count
+                guard budget >= 0 else { throw Stop("シンボル数超過") }
+                for i in 0..<table.count {
+                    let index = try read(indirect + (table.first+i)*4)
+                    if index & 0xc0000000 != 0 { continue }
+                    let name = try string(strings + read(symbols+16*index))
+                    let a = table.address + i*table.stride
+                    imports[a] = name
+                    if !table.stub { relocated[a] = a }
+                }
+            }
+        }
+        if fixups != 0 { try chains(fixups) }
+        else if bindSize > 0 { try bindings(bind,bindSize) }
+    }
+
+    private func chains(_ p: Int) throws {
+        let starts = try p + read(p+4), table = try p + read(p+8), names = try p + read(p+12)
+        let format = try read(p+20), count = try read(starts)
+        guard count <= segments.count, (1...3).contains(format) else { throw Stop("未対応の chained imports") }
+        var budget = 500000
+        for i in 0..<count {
+            let rel = try read(starts+4+i*4)
+            if rel == 0 { continue }
+            let q = starts+rel, page = try read(q+4,2), encoding = try read(q+6,2)
+            guard encoding == 2 || encoding == 6 else { throw Stop("未対応のポインタ形式 \(encoding)") }
+            for j in 0..<(try read(q+20,2)) {
+                let first = try read(q+22+j*2,2)
+                if first == 65535 { continue }
+                guard first < page else { throw Stop("未対応のページ形式") }
+                var a = segments[i].address + j*page + first
+                while true {
+                    budget -= 1
+                    guard budget > 0 else { throw Stop("再配置数超過") }
+                    let bits = try read(offset(a),8)
+                    if bits < 0 {
+                        let index = bits & 0xffffff
+                        let off = table + index * [0,4,8,16][format]
+                        let name = try format == 3 ? read(off+4) : read(off) >> 9
+                        imports[a] = try string(names+name)
+                        relocated[a] = a
+                    } else {
+                        relocated[a] = (bits & 0xfffffffff) + (encoding == 6 ? base : 0)
+                    }
+                    let next = (bits >> 51) & 4095
+                    if next == 0 { break }
+                    a += next*4
+                }
+            }
+        }
+    }
+
+    private func bindings(_ pos: Int, _ size: Int) throws {
+        var p = pos, a = 0, name = "", budget = 200000
+        func number() throws -> Int {
+            var value = 0
+            for shift in stride(from: 0, to: 64, by: 7) {
+                let byte = try read(p,1)
+                p += 1
+                value |= (byte & 127) << shift
+                if byte < 128 { return value }
+            }
+            throw Stop("ULEB128 不正")
+        }
+        guard size <= 8<<20 else { throw Stop("bind サイズ超過") }
+        while p < pos+size {
+            let op = try read(p,1), imm = op & 15
+            p += 1
+            switch op & 240 {
+            case 0: return
+            case 16,48,80: break
+            case 32,96: _ = try number()
+            case 64: name = try string(p); p += name.utf8.count+1
+            case 112:
+                guard imm < segments.count else { throw Stop("bind 番号不正") }
+                a = try segments[imm].address &+ number()
+            case 128: a = try a &+ number()
+            case 144,160,176,192:
+                let count = op == 192 ? try number() : 1
+                let skip = op == 192 || op == 160 ? try number() : (op & 240 == 176 ? imm*8 : 0)
+                guard count >= 0, count <= budget else { throw Stop("bind 数超過") }
+                budget -= count
+                for _ in 0..<count {
+                    imports[a] = name
+                    relocated[a] = a
+                    a = a &+ 8 &+ skip
+                }
+            default: throw Stop("未対応の dyld bind")
+            }
+        }
+    }
+}
+

@@ -1,0 +1,48 @@
+#if os(iOS)
+import SwiftUI
+
+struct GuestDisplay: View {
+    let screen: GuestScreen
+    private func color(_ name: String) -> Color {
+        switch name {
+        case "systemBlueColor", "blueColor": return .blue
+        case "systemGreenColor", "greenColor": return .green
+        case "systemRedColor", "redColor": return .red
+        case "systemOrangeColor", "orangeColor": return .orange
+        case "systemPurpleColor", "purpleColor": return .purple
+        case "systemYellowColor", "yellowColor": return .yellow
+        case "systemTealColor": return .teal
+        case "systemIndigoColor": return .indigo
+        case "whiteColor": return .white
+        case "blackColor": return .black
+        case "grayColor", "systemGrayColor": return .gray
+        case "clearColor": return .clear
+        case "systemBackgroundColor": return Color(uiColor: .systemBackground)
+        default: return .primary
+        }
+    }
+    var body: some View {
+        GeometryReader { proxy in
+            let scale = min(proxy.size.width / 390, proxy.size.height / 844)
+            ZStack(alignment: .topLeading) {
+                color(screen.background)
+                ForEach(screen.labels.indices, id: \.self) { i in
+                    let label = screen.labels[i]
+                    let r = label.rect
+                    Text(verbatim: label.text)
+                        .font(.system(size: 17))
+                        .foregroundStyle(color(label.color))
+                        .lineLimit(1)
+                        .frame(width: max(0,r[2]), height: max(0,r[3]),
+                               alignment: label.alignment == 1 ? .center : label.alignment == 2 ? .trailing : .leading)
+                        .offset(x:r[0], y:r[1])
+                }
+            }
+            .frame(width:390,height:844)
+            .clipped()
+            .scaleEffect(scale)
+            .position(x:proxy.size.width/2,y:proxy.size.height/2)
+        }
+    }
+}
+#endif

@@ -1,0 +1,130 @@
+import Foundation
+
+final class GuestCPU {
+    let image: MachImage
+    var x = Array(repeating: 0, count: 32)
+    var fp = Array(repeating: 0, count: 32)
+    var stack = Data(count: 512*1024)
+    let low = 0x700000000
+    var pc = 0, steps = 0
+    var zero = false, negative = false, carry = false, overflow = false
+    init(_ image: MachImage) {
+        self.image = image
+        x[31] = low + stack.count - 256
+    }
+    func read(_ a: Int, _ size: Int) throws -> Int {
+        if a >= low && a <= low+stack.count-size {
+            var v = 0
+            for i in 0..<size { v |= Int(stack[a-low+i]) << (i*8) }
+            return v
+        }
+        return try image.load(a,size)
+    }
+    func write(_ a: Int, _ v: Int, _ size: Int) throws {
+        guard a >= low && a <= low+stack.count-size else { throw Stop("スタック外への書き込み") }
+        for i in 0..<size { stack[a-low+i] = UInt8(truncatingIfNeeded: v >> (i*8)) }
+    }
+    func condition(_ code: Int) -> Bool {
+        let yes = [zero,carry,negative,overflow,carry && !zero,negative == overflow,!zero && negative == overflow,true][code>>1]
+        return code & 1 == 0 || code == 15 ? yes : !yes
+    }
+    func execute(_ entry: Int, call: (String) throws -> Void) throws {
+        pc = entry
+        x[30] = 0
+        while pc != 0 {
+            steps += 1
+            guard steps <= 500000 else { throw Stop("50万命令の上限に達しました") }
+            if let name = image.imports[pc] {
+                try call(name)
+                pc = x[30]
+                continue
+            }
+            let op = try image.load(pc,4)
+            let d = op & 31, n = op >> 5 & 31, m = op >> 16 & 31
+            let wide = op >> 31 == 1, mask = wide ? -1 : 0xffffffff
+            let a = n == 31 ? 0 : x[n], b = m == 31 ? 0 : x[m]
+            let here = pc
+            pc &+= 4
+            func signed(_ v: Int, _ width: Int) -> Int { (v << (64-width)) >> (64-width) }
+            func set(_ value: Int) { if d != 31 { x[d] = value & mask } }
+            switch op {
+            case 0xd503201f,0xd503245f,0xd503233f,0xd50323bf: break
+            case 0xd65f03c0: pc = x[30]
+            case _ where op & 0xfffffc1f == 0xd61f0000 || op & 0xfffffc1f == 0xd63f0000:
+                if op & 0x200000 != 0 { x[30] = pc }
+                pc = a
+            case _ where op & 0x7c000000 == 0x14000000:
+                if wide { x[30] = pc }
+                pc = here &+ (signed(op,26)*4)
+            case _ where op & 0xff000010 == 0x54000000:
+                if condition(op & 15) { pc = here &+ (signed(op>>5,19)*4) }
+            case _ where op & 0x7e000000 == 0x34000000:
+                if ((d == 31 ? 0 : x[d] & mask) != 0) == (op & 0x1000000 != 0) {
+                    pc = here &+ (signed(op>>5,19)*4)
+                }
+            case _ where op & 0x7e000000 == 0x36000000:
+                let bit = (wide ? 32 : 0) + (op>>19 & 31)
+                if ((d == 31 ? 0 : x[d]) >> bit & 1) == op>>24 & 1 { pc = here &+ (signed(op>>5,14)*4) }
+            case _ where op & 0x1f000000 == 0x10000000:
+                let imm = signed((op>>5 & 0x7ffff)*4 + (op>>29 & 3),21)
+                if d != 31 { x[d] = wide ? (here & ~4095) &+ (imm<<12) : here &+ imm }
+            case _ where op & 0x1f800000 == 0x12800000:
+                let shift = (op>>21 & 3)*16, value = (op>>5 & 65535)<<shift
+                switch op>>29 & 3 {
+                case 0: set(~value)
+                case 2: set(value)
+                case 3: set(x[d] & ~(65535<<shift) | value)
+                default: throw Stop("不正なMOV")
+                }
+            case _ where op & 0x7fe0fc00 == 0x2a000000: set(a | b)
+            case _ where op & 0x7fe0fc00 == 0x4a000000: set(a ^ b)
+            case _ where op & 0x1f000000 == 0x11000000 || op & 0x1fe0fc00 == 0x0b000000:
+                let immediate = op & 0x10000000 != 0
+                let left = (immediate ? x[n] : a) & mask
+                let right = immediate ? (op>>10 & 4095) << (op & 0x400000 == 0 ? 0 : 12) : b & mask
+                let sub = op & 0x40000000 != 0
+                let result = (sub ? left &- right : left &+ right) & mask
+                if op & 0x20000000 != 0 {
+                    let sign = 1 << (wide ? 63 : 31)
+                    zero = result == 0
+                    negative = result & sign != 0
+                    carry = sub ? UInt(bitPattern:left) >= UInt(bitPattern:right) : UInt(bitPattern:result) < UInt(bitPattern:left)
+                    overflow = ((left ^ right) & sign != 0) == sub && (left ^ result) & sign != 0
+                    set(result)
+                } else if immediate { x[d] = result } else { set(result) }
+            case _ where op & 0x3a000000 == 0x28000000:
+                let simd = op & 0x4000000 != 0
+                let size = simd ? (4 << (op>>30)) : (wide ? 8 : 4)
+                guard size <= 8 else { throw Stop("未対応のベクトル転送") }
+                let mode = op>>23 & 3, delta = signed(op>>15,7)*size
+                let address = x[n] &+ (mode == 1 ? 0 : delta)
+                for (i,r) in [d,op>>10 & 31].enumerated() {
+                    let pos = address &+ (i*size)
+                    if op & 0x400000 != 0 {
+                        let value = try read(pos,size)
+                        if simd { fp[r] = value } else if r != 31 { x[r] = value }
+                    } else { try write(pos,simd ? fp[r] : (r == 31 ? 0 : x[r]),size) }
+                }
+                if mode == 1 || mode == 3 { x[n] &+= delta }
+            case _ where op & 0x3b000000 == 0x39000000 || op & 0x3b200000 == 0x38000000:
+                let size = 1 << (op>>30), simd = op & 0x4000000 != 0
+                let scaled = op & 0x1000000 != 0, mode = scaled ? 0 : (op>>10 & 3)
+                let delta = scaled ? (op>>10 & 4095)*size : signed(op>>12,9)
+                let address = x[n] &+ (mode == 1 ? 0 : delta)
+                if op>>22 & 3 == 0 {
+                    try write(address,simd ? fp[d] : (d == 31 ? 0 : x[d]),size)
+                } else {
+                    let v = try read(address,size)
+                    if simd { fp[d] = v }
+                    else if d != 31 { x[d] = op & 0x800000 != 0 ? signed(v,size*8) : v }
+                }
+                if mode == 1 || mode == 3 { x[n] &+= delta }
+            case _ where op & 0xff000000 == 0x58000000:
+                if d != 31 { x[d] = try read(here &+ (signed(op>>5,19)*4),8) }
+            case _ where op & 0xfffffc00 == 0x1e604000: fp[d] = fp[n]
+            default: throw Stop(String(format:"%d 命令目 PC +0x%X 未対応 0x%08X",steps,here &- image.base,op))
+            }
+        }
+    }
+}
+

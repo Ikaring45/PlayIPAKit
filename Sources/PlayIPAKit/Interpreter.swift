@@ -9,11 +9,13 @@ struct Frame {
     let value: UInt32
     let steps: Int
     let pixels: Data
+    var screen: GuestScreen?
 }
 
 enum Interpreter {
-    static func run(_ data: Data, input: UInt32 = 0) throws -> Frame {
-        try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Frame in
+    static func run(_ raw: Data, input: UInt32 = 0) throws -> Frame {
+        let data = try MachImage.thin(raw)
+        return try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Frame in
             func word(_ offset: Int) throws -> UInt32 {
                 guard offset >= 0, offset <= bytes.count - 4 else { throw Stop("読み込み範囲外 \(offset)") }
                 return UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
@@ -36,6 +38,10 @@ enum Interpreter {
                 cursor += length
             }
             guard var pc = entry, pc >= end, pc % 4 == 0 else { throw Stop("LC_MAINが見つかりません") }
+            let image = try MachImage(data)
+            if image.sections["__stubs"] != nil || image.sections["__objc_classlist"] != nil {
+                return try UIKitGuest(image).run()
+            }
             // Guest ABI: X0 is a virtual RGBA buffer, W1 is the user input.
             var regs = [UInt32](repeating: 0, count: 32)
             regs[0] = 0x10000
@@ -86,4 +92,5 @@ enum Interpreter {
         }
     }
 }
+
 

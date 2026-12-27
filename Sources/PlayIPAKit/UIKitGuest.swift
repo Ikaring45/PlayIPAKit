@@ -1,0 +1,160 @@
+import Foundation
+
+struct GuestLabel {
+    var text = "", color = "blackColor", alignment = 0
+    var rect = [0.0,0.0,390.0,844.0]
+}
+struct GuestScreen {
+    var background = "whiteColor"
+    var labels = [GuestLabel]()
+}
+
+final class UIKitGuest {
+    let image: MachImage
+    let cpu: GuestCPU
+    var classes = [Int:String]()
+    var selectors = [Int:String]()
+    var objects = [Int:String]()
+    var attributes = [Int:[String:Int]]()
+    var children = [Int:[Int]]()
+    var labels = [Int:GuestLabel]()
+    var delegate = 0, visible = 0, appMain = false
+    var next = 0x600000000
+
+    init(_ image: MachImage) {
+        self.image = image
+        cpu = GuestCPU(image)
+    }
+
+    func make(_ type: String) throws -> Int {
+        guard objects.count < 8192 else { throw Stop("オブジェクト数超過") }
+        next += 16
+        objects[next] = type
+        return next
+    }
+    func type(_ id: Int) -> String {
+        if let name = objects[id] ?? classes[id] { return name }
+        if let symbol = image.imports[id], symbol.hasPrefix("_OBJC_CLASS_$_") {
+            return String(symbol.dropFirst("_OBJC_CLASS_$_".count))
+        }
+        return "?"
+    }
+    func ro(_ id: Int) throws -> Int { try image.load(id &+ 32) & ~7 }
+    func method(_ id: Int, _ selector: String) throws -> Int {
+        let list = try image.load(ro(id) &+ 32) & ~3
+        let flags = try image.load(list,4), count = try image.load(list &+ 4,4)
+        let relative = flags & 0x80000000 != 0, step = flags & 0xfffc
+        guard count <= 16384, step >= (relative ? 12 : 24) else { throw Stop("メソッド一覧不正") }
+        func relativeAddress(_ a: Int) throws -> Int {
+            a &+ Int(Int32(truncatingIfNeeded: try image.load(a,4)))
+        }
+        for i in 0..<count {
+            let p = list &+ 8 &+ (i*step)
+            var key = try relative ? relativeAddress(p) : image.load(p)
+            if relative && flags & 0x40000000 == 0 { key = try image.load(key) }
+            if try image.cString(key) == selector {
+                selectors[key] = selector
+                cpu.x[1] = key
+                return try relative ? relativeAddress(p &+ 8) : image.load(p &+ 16)
+            }
+        }
+        throw Stop("起動メソッドがありません \(selector)")
+    }
+    func text(_ id: Int) throws -> String {
+        if id == 0 { return "" }
+        if let s = objects[id] { return s }
+        let chars = try image.load(id &+ 16), length = try image.load(id &+ 24)
+        guard (0...8192).contains(length) else { throw Stop("NSString サイズ超過") }
+        if try image.load(id &+ 8,4) & 16 != 0 {
+            let units = try (0..<length).map { UInt16(try image.load(chars &+ (2*$0),2)) }
+            return String(decoding: units, as: UTF16.self)
+        }
+        return try image.string(image.offset(chars),limit:length)
+    }
+
+    func dispatch(_ symbol: String) throws {
+        let id = cpu.x[0], arg = cpu.x[2]
+        let kind = type(id)
+        switch symbol {
+        case "_objc_autoreleasePoolPush": cpu.x[0] = 1
+        case "_objc_autoreleasePoolPop", "_objc_release", "_objc_retain", "_objc_retainAutoreleasedReturnValue",
+             "_objc_unsafeClaimAutoreleasedReturnValue", "_objc_autoreleaseReturnValue",
+             "_objc_retainAutoreleaseReturnValue", "_objc_opt_class": break
+        case "_objc_alloc", "_objc_alloc_init", "_objc_opt_new": cpu.x[0] = try make(kind)
+        case "_NSStringFromClass": cpu.x[0] = try make(kind)
+        case "_UIApplicationMain":
+            let name = try text(cpu.x[3])
+            guard let item = classes.first(where: { $0.value == name }) else { throw Stop("未対応の UIApplicationDelegate \(name)") }
+            delegate = item.key
+            appMain = true
+            cpu.x[30] = 0
+        default:
+            if symbol.hasPrefix("_objc_retain_x") || symbol.hasPrefix("_objc_release_x") { return }
+            guard symbol == "_objc_msgSend" || symbol.hasPrefix("_objc_msgSend$") else { throw Stop("未対応の外部関数 \(symbol)") }
+            let selector = try symbol == "_objc_msgSend" ? image.cString(cpu.x[1]) : String(symbol.dropFirst(14))
+            if id == 0 { return }
+            switch selector {
+            case "class", "init", "retain", "release", "autorelease": break
+            case "new", "alloc": cpu.x[0] = try make(kind)
+            case "mainScreen": cpu.x[0] = try make("UIScreen")
+            case "bounds", "frame":
+                for (i,v) in [0.0,0.0,390.0,844.0].enumerated() { cpu.fp[i] = Int(bitPattern:UInt(v.bitPattern)) }
+            case "initWithFrame:", "setFrame:":
+                if kind == "UILabel" {
+                    let rect = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(bitPattern:Int64($0))) }
+                    guard rect.allSatisfy({ $0.isFinite && abs($0) < 100000 }) else { throw Stop("不正なフレーム") }
+                    labels[id,default:GuestLabel()].rect = rect
+                }
+            case "view":
+                if attributes[id]?["view"] == nil { attributes[id,default:[:]]["view"] = try make("UIView") }
+                cpu.x[0] = attributes[id]?["view"] ?? 0
+            case "setText:": labels[id,default:GuestLabel()].text = try text(arg)
+            case "setTextColor:": labels[id,default:GuestLabel()].color = type(arg)
+            case "setTextAlignment:": labels[id,default:GuestLabel()].alignment = arg
+            case "setBackgroundColor:", "setRootViewController:", "setWindow:":
+                attributes[id,default:[:]][selector] = arg
+            case "window": cpu.x[0] = attributes[id]?["setWindow:"] ?? 0
+            case "addSubview:":
+                guard children[id,default:[]].count < 2048 else { throw Stop("ビュー数超過") }
+                children[id,default:[]].append(arg)
+            case "makeKeyAndVisible": visible = id
+            default:
+                if kind == "UIColor" && selector.hasSuffix("Color") { cpu.x[0] = try make(selector) }
+                else { throw Stop("未対応のメソッド [\(kind) \(selector)]") }
+            }
+        }
+    }
+
+    func run() throws -> Frame {
+        if let list = image.sections["__objc_classlist"] {
+            guard list.size <= 8*16384 else { throw Stop("クラス数超過") }
+            for i in 0..<(list.size/8) {
+                let pointer = try image.load(list.address+8*i)
+                classes[pointer] = try image.cString(image.load(ro(pointer) &+ 24))
+            }
+        }
+        let sp = cpu.x[31]
+        cpu.x[0] = 1
+        cpu.x[1] = sp
+        try cpu.write(sp,sp+32,8)
+        try cpu.write(sp+32,0x707061,4)
+        try cpu.execute(image.start,call:dispatch)
+        if !appMain { return Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data()) }
+        cpu.x[31] = sp
+        cpu.x[0] = try make(type(delegate))
+        cpu.x[2] = try make("UIApplication")
+        cpu.x[3] = 0
+        let launch = try method(delegate,"application:didFinishLaunchingWithOptions:")
+        try cpu.execute(launch,call:dispatch)
+        guard visible != 0, let controller = attributes[visible]?["setRootViewController:"],
+              let view = attributes[controller]?["view"] else { throw Stop("表示可能なルートビューがありません") }
+        var screen = GuestScreen()
+        if let color = attributes[view]?["setBackgroundColor:"] { screen.background = type(color) }
+        for child in children[view] ?? [] {
+            if let label = labels[child] { screen.labels.append(label) }
+        }
+        var frame = Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data())
+        frame.screen = screen
+        return frame
+    }
+}

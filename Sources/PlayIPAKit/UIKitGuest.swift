@@ -99,12 +99,12 @@ final class UIKitGuest {
     func enqueueDataTask(_ task:Int,queue:Int) throws {
         if pendingBlocks.contains(where:{ $0.entry == 0 && $0.context == task }) { return }
         guard pendingBlocks.count < 256 else { throw Stop("データタスクの上限") }
-        pendingBlocks.append((0,task,queue == mainOperationQueue,queues[queue] ?? "guest.url",nil,nil,queue))
+        pendingBlocks.append(.init(0,task,queue == mainOperationQueue,queues[queue] ?? "guest.url",nil,nil,queue))
     }
     func enqueueOperation(_ handler:Int,queue:Int) throws {
         guard pendingBlocks.count < 256 else { throw Stop("操作キューの上限") }
         let (entry,copy) = try copyGuestBlock(handler)
-        pendingBlocks.append((entry,copy,queue == mainOperationQueue,queues[queue] ?? "guest.operation",nil,nil,queue))
+        pendingBlocks.append(.init(entry,copy,queue == mainOperationQueue,queues[queue] ?? "guest.operation",nil,nil,queue))
     }
     var currentQueue = 0
     var queueSpecific = [Int:[Int:Int]]()
@@ -216,8 +216,25 @@ final class UIKitGuest {
         blockCounts[copy] = 1
         return (entry,copy)
     }
-    private typealias WorkItem = (entry:Int,context:Int,main:Bool,label:String,group:Int?,argument:Int?,queue:Int)
+    private struct WorkItem {
+        let entry:Int, context:Int, main:Bool, label:String
+        let group:Int?, argument:Int?, queue:Int, releaseAfterCall:Bool
+        init(_ entry:Int,_ context:Int,_ main:Bool,_ label:String,_ group:Int?,_ argument:Int?,_ queue:Int,
+             releaseAfterCall:Bool = false) {
+            self.entry = entry; self.context = context; self.main = main; self.label = label
+            self.group = group; self.argument = argument; self.queue = queue
+            self.releaseAfterCall = releaseAfterCall
+        }
+    }
     private var pendingBlocks = [WorkItem]()
+    var animationsEnabled = true
+    var animationDuration = 0.0
+    func enqueueAnimationCompletion(_ handler:Int) throws {
+        guard pendingBlocks.count < 256 else { throw Stop("アニメーション完了処理の上限") }
+        let queue = try swiftMainQueue()
+        let (entry,copy) = try copyGuestBlock(handler)
+        pendingBlocks.append(.init(entry,copy,true,"com.apple.main-thread",nil,1,queue,releaseAfterCall:true))
+    }
     private var delayed = [(deadline:Int,item:WorkItem)]()
     var timerSources = Set<Int>()
     private func timerDue(_ source:Int,by tick:Int) -> Bool {
@@ -245,7 +262,7 @@ final class UIKitGuest {
                 attributes[source]?["deadline"] = nil
                 attributes[source]?["data"] = 1
             }
-            pendingBlocks.append((try cpu.read(handler+16,8),handler,image.imports[queue] == "__dispatch_main_q",
+            pendingBlocks.append(.init(try cpu.read(handler+16,8),handler,image.imports[queue] == "__dispatch_main_q",
                                   queues[queue] ?? "guest.timer",nil,nil,queue))
         }
         let ready = delayed.filter { $0.deadline <= now }
@@ -260,20 +277,20 @@ final class UIKitGuest {
               let queue = state["reachQueue"] ?? state["reachLoop"] else { return }
         guard pendingBlocks.count < 256 else { throw Stop("通信状態通知の上限") }
         let main = image.imports[queue] == "__dispatch_main_q" || queue == loops[true]
-        pendingBlocks.append((entry,id,main,queues[queue] ?? "guest.reachability",nil,0,queue))
+        pendingBlocks.append(.init(entry,id,main,queues[queue] ?? "guest.reachability",nil,0,queue))
     }
     private var pathUpdates = [Int:Int]()
     func enqueuePathUpdate(_ block:Int,path:Int,queue:Int,monitor:Int) throws {
         guard pendingBlocks.count < 256 else { throw Stop("ネットワーク状態通知の上限") }
         let entry = try cpu.read(block &+ 16,8)
         pathUpdates[block] = monitor
-        pendingBlocks.append((entry,block,image.imports[queue] == "__dispatch_main_q",queues[queue] ?? "guest.path",nil,path,queue))
+        pendingBlocks.append(.init(entry,block,image.imports[queue] == "__dispatch_main_q",queues[queue] ?? "guest.path",nil,path,queue))
     }
     private var notifications = [Int:[WorkItem]]()
     func enqueueCallback(_ handler:Int,argument:Int) throws {
         guard pendingBlocks.count < 256 else { throw Stop("コールバック上限") }
         let (entry,copy) = try copyGuestBlock(handler)
-        pendingBlocks.append((entry,copy,false,"guest.callback",nil,argument,0))
+        pendingBlocks.append(.init(entry,copy,false,"guest.callback",nil,argument,0))
     }
     private func leaveGroup(_ id:Int) throws {
         guard let count = groups[id], count > 0 else { throw Stop("不正なグループ退出") }
@@ -294,7 +311,7 @@ final class UIKitGuest {
             guard let mask = state["mask"], mask & event != 0, let block = state["handler"],
                   let queue = state["queue"], pendingBlocks.count < 256 else { continue }
             let entry = try cpu.read(block+16,8)
-            pendingBlocks.append((entry,block,image.imports[queue] == "__dispatch_main_q",queues[queue] ?? "guest.pressure",nil,nil,queue))
+            pendingBlocks.append(.init(entry,block,image.imports[queue] == "__dispatch_main_q",queues[queue] ?? "guest.pressure",nil,nil,queue))
         }
         guard !pendingBlocks.isEmpty else { return }
         let originalLabel = currentQueueLabel, originalQueue = currentQueue, old = inBackgroundBlock
@@ -321,6 +338,9 @@ final class UIKitGuest {
                 if block.entry == 0 && type(block.context) == "NSURLSessionDataTask" {
                     try completeDataTask(block.context)
                 } else { try cpu.execute(block.entry,call:dispatch) }
+                if block.releaseAfterCall {
+                    try releaseCopiedBlock(block.context)
+                }
                 if let group = block.group { try leaveGroup(group) }
             }
             catch let error as Stop {
@@ -689,7 +709,7 @@ final class UIKitGuest {
         "UIViewController":"UIResponder","UINavigationController":"UIViewController",
         "UITabBarController":"UIViewController","UITableViewController":"UIViewController",
         "UICollectionViewController":"UIViewController","UICollectionView":"UIScrollView",
-        "UITableView":"UIScrollView"
+        "UITableView":"UIScrollView","UIResponder":"NSObject","CALayer":"NSObject"
     ]) { existing,_ in existing }
 
     // Imported classes have no in-image superclass pointer. Continue through
@@ -1879,7 +1899,7 @@ final class UIKitGuest {
                 throw Stop("未対応の遅延キューまたは時刻")
             }
             let (entry,copy) = try copyGuestBlock(arg)
-            let item:WorkItem = (entry,copy,image.imports[queue] == "__dispatch_main_q",
+            let item = WorkItem(entry,copy,image.imports[queue] == "__dispatch_main_q",
                                  queues[queue] ?? "com.apple.main-thread",nil,nil,queue)
             delayed.append((id,item))
         case "_dispatch_async","_dispatch_group_async","_dispatch_group_notify":
@@ -1892,7 +1912,7 @@ final class UIKitGuest {
             guard !grouped || groups[id] != nil else { throw Stop("不明なグループ") }
             let (entry,copy) = try copyGuestBlock(grouped ? arg : cpu.x[1])
             let member = symbol == "_dispatch_group_async"
-            let item:WorkItem = (entry,copy,image.imports[queue] == "__dispatch_main_q",
+            let item = WorkItem(entry,copy,image.imports[queue] == "__dispatch_main_q",
                                  queues[queue] ?? "com.apple.main-thread",member ? id : nil,nil,queue)
             if member { groups[id,default:0] += 1 }
             if symbol == "_dispatch_group_notify", groups[id] != 0 {

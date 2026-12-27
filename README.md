@@ -68,6 +68,8 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 
 - UIKit の親クラスに追加されたカテゴリのメソッド、Swift のクラス制約付き Objective-C プロトコルの一部、プロトコル自身が宣言したメソッドの一覧を扱います。ビューの固有サイズが変わると親ビューにも次回のレイアウトを要求します。
 
+- UIView の一部のアニメーション API ではゲストの変更ブロックを同期実行し、完了ブロックをメインキューに登録します。実時間の遅延や中間フレームの補間、繰り返しは未対応です。
+
 ## 0.15 の画像読み込みと描画
 
 - [UIGraphicsImageRenderer](https://developer.apple.com/documentation/uikit/uigraphicsimagerenderer) のサイズと倍率を受け取り、ゲストの描画ブロックを同期実行します。出力した PNG を UIImage として返します。1面あたり各辺4,000画素、合計4,194,304画素まで、描画コンテキストは同時に4つまでです。

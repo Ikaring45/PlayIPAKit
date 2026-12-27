@@ -40,6 +40,12 @@ final class GuestNavigationBarTests:XCTestCase {
         XCTAssertNil(try g.externalCategory("UIView","sampleHeader",isClass:false))
         g.categories["UINavigationController"] = [base+32]
         XCTAssertEqual(try g.inheritedMethod(8192,"sampleHeader",isClass:false),base+136)
+        g.categories["NSObject"] = [base]
+        XCTAssertEqual(try g.inheritedMethod(8192,"sampleHeader",isClass:false),base+136)
+        g.categories["UINavigationController"] = nil
+        g.categories["UIViewController"] = nil
+        XCTAssertEqual(try g.inheritedMethod(8192,"sampleHeader",isClass:false),base+104)
+        XCTAssertNil(try g.inheritedMethod(9000,"sampleHeader",isClass:true))
     }
 
     func testDynamicTypeStringMatchesGuestTrait() throws {

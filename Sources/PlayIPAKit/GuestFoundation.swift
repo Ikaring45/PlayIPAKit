@@ -63,6 +63,7 @@ extension UIKitGuest {
         return try image.load(id+16)
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind == "UIView", try viewAnimation(selector,arg) { return true }
         if kind == "UIImage" || kind == "UIImageView" {
             if try pictureCall(selector,object,kind,arg) { return true }
         }

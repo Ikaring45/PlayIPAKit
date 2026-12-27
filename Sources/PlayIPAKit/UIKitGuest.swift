@@ -2293,8 +2293,17 @@ final class UIKitGuest {
                 }
             }
             guard symbol == "_objc_msgSend" || symbol.hasPrefix("_objc_msgSend$") else { throw Stop("未対応の外部関数 \(symbol)") }
+            if id == 0 {
+                // arm64 objc_msgSend returns zero in every result register for nil.
+                // A missing image must not return stale d0/d1 as its CGSize.
+                cpu.x[1] = 0
+                for i in 0..<4 {
+                    cpu.fp[i] = 0
+                    cpu.fpHigh[i] = 0
+                }
+                return
+            }
             let selector = try symbol == "_objc_msgSend" ? selectorName(cpu.x[1]) : String(symbol.dropFirst(14))
-            if id == 0 { return }
             if selector == "copy" || selector == "copyWithZone:" {
                 if image.imports[id] == "__NSConcreteGlobalBlock" { return }
                 if kind == "?", let isa = try? cpu.read(id,8),

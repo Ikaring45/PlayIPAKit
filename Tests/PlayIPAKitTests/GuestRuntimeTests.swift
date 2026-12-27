@@ -7,6 +7,23 @@ final class GuestRuntimeTests: XCTestCase {
         try UIKitGuest(MachImage(Data(count:32)))
     }
 
+    func testNilMessageClearsArm64ReturnRegisters() throws {
+        let g = try guest()
+        for symbol in ["_objc_msgSend","_objc_msgSend$size"] {
+            g.cpu.x[0] = 0
+            g.cpu.x[1] = try g.registerSelector("size")
+            g.cpu.x[2] = 123
+            for i in 0...4 {
+                g.cpu.fp[i] = Int(0.3.bitPattern)
+                g.cpu.fpHigh[i] = -1
+            }
+            try g.dispatch(symbol)
+            XCTAssertEqual(Array(g.cpu.x.prefix(3)),[0,0,123])
+            XCTAssertEqual(Array(g.cpu.fp.prefix(5)),[0,0,0,0,Int(0.3.bitPattern)])
+            XCTAssertEqual(Array(g.cpu.fpHigh.prefix(5)),[0,0,0,0,-1])
+        }
+    }
+
     func testMissingKeyedArchive() throws {
         let g = try guest()
         let reader = try g.make("NSKeyedUnarchiver"), data = try g.make("NSData")

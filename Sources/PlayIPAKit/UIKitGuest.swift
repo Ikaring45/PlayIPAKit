@@ -6,6 +6,8 @@ import Darwin
 
 struct GuestLabel {
     var video:GuestVideo?
+    var picture:GuestPicture?
+    var imageMode = 0
     var button: Int?
     // Keep the full content geometry separate from the intersection so that
     // clipping a label never recenters its text or changes layout equations.
@@ -48,6 +50,8 @@ final class UIKitGuest {
     var stringValues = [Int:String]()
     var processInfo = 0, notificationCenter = 0, application = 0
     var collection = Collections()
+    var pictures = [Int:GuestPicture]()
+    var namedImages = [String:Int]()
     var layerChildren = [Int:[Int]]()
     var layingOut = Set<Int>()
     let sql = GuestSQLite()

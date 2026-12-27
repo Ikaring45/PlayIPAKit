@@ -121,7 +121,7 @@ extension UIKitGuest {
     // Drawing and action validation use the same tree, including hidden ancestors.
     func displayedLabels(in root:Int) throws -> [GuestLabel] {
         var result = [GuestLabel]()
-        var videoCount = 0
+        var videoCount = 0, pixelBudget = 32_000_000
         var seen = Set<Int>()
         func visit(_ id:Int,_ x:Double,_ y:Double,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?,_ opacity:Double,_ axHidden:Bool) throws {
             guard depth <= 64, seen.count < 4096, seen.insert(id).inserted else {
@@ -157,6 +157,12 @@ extension UIKitGuest {
                     label.button = nil
                 } else if let color = attributes[id]?["setBackgroundColor:"] {
                     label.background = try displayColor(color)
+                }
+                if !isHidden, let ref = attributes[id]?["image"], let source = pictures[ref] {
+                    pixelBudget -= source.width * source.height
+                    guard pixelBudget >= 0 else { throw Stop("画像の合計画素数の上限") }
+                    label.picture = source
+                    label.imageMode = attributes[id]?["setContentMode:"] ?? 0
                 }
                 let state = attributes[id]?["controlState"] ?? 0
                 if let color = attributes[id]?["titleColor"+String(state)] ?? attributes[id]?["titleColor0"] {

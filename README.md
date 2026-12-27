@@ -63,6 +63,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - [inet_addr と inet_aton](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/inet_addr.3.html) は IPv4 の数値表記をネットワークバイト順に変換します。1〜4個の要素と10進・8進・16進表記を扱い、16ビットと32ビットのバイト順変換にも対応します。アドレスの変換で外部への通信は発生しません。
 - ARM64 の FCCMP と FCCMPE で単精度と倍精度の条件比較とフラグ設定を行います。浮動小数点の例外トラップは未対応です。単精度レジスター間の FMOV も追加しました。
 - キー付き保存では、同じゲストセッション内でデータとカスタムオブジェクトの一部を復元できます。NSData に格納するのはセッション固有の識別子です。Apple のアーカイブファイルの読込や別セッションとの互換性はありません。ゲストの C++ 共有参照と弱参照の一部を処理します。
+- NSArray の比較ブロックによる並べ替えと、関連オブジェクトのコピーに対応しました。UIImage と UIImageView はアプリ直下または直下の .bundle にある単独の PNG を扱います。各辺4,000ピクセル、1枚4 MiB、合計8 MiB、512枚が上限です。Assets.car の画像は読み込めません。
 - メインの .app 直下から最大8本、合計16 MiBまでの MP4 をゲスト内に取り込みます。AVPlayer、AVPlayerItem、AVURLAsset と [AVPlayerLayer](https://developer.apple.com/documentation/avfoundation/avplayerlayer) の一部を扱います。表示は固定フレームで同時に2面までです。MP4 の構造とファイル内参照を確認し、再生時は一時フォルダーに固有のコピーを用意します。再生の終了処理でコピーを削除します。[外部のメディア参照](https://developer.apple.com/documentation/avfoundation/avassetreferencerestrictions/forbidall) は禁止しています。HLS、外部の動画、分割 MP4、再生位置の取得・シーク、再生終了やデコード状況のゲストへの通知には対応していません。
 - [Frames の試験](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/frames.yml) では自作のアプリから動画の再生、一時停止、再開を要求し、macOS 上の AVPlayer から時間の離れた3フレームを読み取ります。収録した無音テスト映像は次のコマンドで生成しました。
 

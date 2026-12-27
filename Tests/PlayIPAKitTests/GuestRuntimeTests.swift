@@ -42,6 +42,34 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try change(7,text))
     }
 
+    func testComparatorSort() throws {
+        var data = Data(count:32)
+        // Load guest integer fields and return their signed difference.
+        for var word:UInt32 in [0xf9400421,0xf9400442,0xcb020020,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,16))
+        let block = try g.cpu.reserve(32)
+        try g.cpu.write(block+16,4096,8)
+        let array = try g.make("NSMutableArray")
+        let items = try [2,1,2,0,1].map { value -> Int in
+            let id = try g.make("Record")
+            try g.cpu.write(id+8,value,8)
+            return id
+        }
+        g.collection.arrays[array] = items
+        let expected = [3,1,4,0,2].map { items[$0] }
+        XCTAssertTrue(try g.foundation("sortedArrayUsingComparator:",array,"NSMutableArray",block))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],expected)
+        XCTAssertEqual(g.collection.arrays[array],items)
+        XCTAssertTrue(try g.foundation("sortUsingComparator:",array,"NSMutableArray",block))
+        XCTAssertEqual(g.collection.arrays[array],expected)
+        g.collection.arrays[array] = []
+        XCTAssertTrue(try g.foundation("sortUsingComparator:",array,"NSMutableArray",block))
+        XCTAssertEqual(g.collection.arrays[array],[])
+    }
+
     func testGuestCStringEncoding() throws {
         let g = try guest(), value = try g.make("NSString")
         g.stringValues[value] = "ABC"

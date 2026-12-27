@@ -63,6 +63,9 @@ extension UIKitGuest {
         return try image.load(id+16)
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind == "UIImage" || kind == "UIImageView" {
+            if try pictureCall(selector,object,kind,arg) { return true }
+        }
         if kind == "NSKeyedArchiver" || kind == "NSKeyedUnarchiver" {
             return try archiveCall(selector,object,kind,arg)
         }
@@ -2070,6 +2073,42 @@ extension UIKitGuest {
             cpu.x[0] = descriptor
         case ("NSSortDescriptor","key"), ("NSSortDescriptor","ascending"):
             cpu.x[0] = attributes[object]?[selector] ?? 0
+        case ("NSArray","sortedArrayUsingComparator:"), ("NSMutableArray","sortedArrayUsingComparator:"),
+             ("NSMutableArray","sortUsingComparator:"),
+             ("NSArray","sortedArrayWithOptions:usingComparator:"), ("NSMutableArray","sortedArrayWithOptions:usingComparator:"),
+             ("NSMutableArray","sortWithOptions:usingComparator:"):
+            let withOptions = selector.contains("WithOptions:")
+            let block = withOptions ? second : arg
+            let source = try elements(object)
+            guard source.count <= 4096, block != 0, !withOptions || arg & ~17 == 0 else {
+                throw Stop("ソート件数の上限または未対応の比較オプション")
+            }
+            let entry = try cpu.read(block &+ 16,8)
+            // Merge by index with a bounded number of comparisons even when
+            // the guest comparator is inconsistent or sees equal elements.
+            var sorted = source, width = 1
+            while width < sorted.count {
+                var merged = [Int]()
+                merged.reserveCapacity(sorted.count)
+                for start in stride(from:0,to:sorted.count,by:2*width) {
+                    let middle = min(start+width,sorted.count), end = min(start+2*width,sorted.count)
+                    var i = start, j = middle
+                    while i < middle && j < end {
+                        let result = try runBlockHelper(entry,block,sorted[i],sorted[j])
+                        if result <= 0 { merged.append(sorted[i]); i += 1 }
+                        else { merged.append(sorted[j]); j += 1 }
+                    }
+                    merged.append(contentsOf:sorted[i..<middle])
+                    merged.append(contentsOf:sorted[j..<end])
+                }
+                sorted = merged
+                width *= 2
+            }
+            let target = try selector.hasPrefix("sorted") ? make("NSArray") : object
+            if target != object { try charge(source.count) }
+            else if collection.arrays[object] ?? [] != source { throw Stop("ソート中に配列が変更されました") }
+            collection.arrays[target] = sorted
+            cpu.x[0] = target
         case ("NSArray","sortedArrayUsingDescriptors:"), ("NSMutableArray","sortedArrayUsingDescriptors:"),
              ("NSMutableArray","sortUsingDescriptors:"),
              ("NSArray","sortedArrayUsingSelector:"), ("NSMutableArray","sortedArrayUsingSelector:"),

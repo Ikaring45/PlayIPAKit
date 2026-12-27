@@ -35,7 +35,19 @@ struct GuestDisplay: View {
     private func render(_ label:GuestLabel,in r:[Double]) -> some View {
         let area = label.clipRect.map { GuestLabel.intersection(r,$0) } ?? r
         if area[2] > 0 && area[3] > 0 {
-            if let video = label.video {
+            if let picture = label.picture {
+                GuestImageSurface(picture:picture,mode:label.imageMode)
+                    .frame(width:r[2],height:r[3])
+                    .background(color(label.background))
+                    .offset(x:r[0]-area[0],y:r[1]-area[1])
+                    .frame(width:area[2],height:area[3],alignment:.topLeading)
+                    .clipped()
+                    .opacity(label.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel(Text(verbatim:label.accessibilityLabel ?? ""))
+                    .accessibilityHidden(label.accessibilityHidden)
+                    .offset(x:area[0],y:area[1])
+            } else if let video = label.video {
                 GuestVideoSurface(video:video)
                     .frame(width:r[2],height:r[3])
                     .offset(x:r[0]-area[0],y:r[1]-area[1])

@@ -25,10 +25,19 @@ extension UIKitGuest {
     func backingLayer(_ view:Int) throws -> Int {
         if let layer = attributes[view]?["layer"] { return layer }
         let layer = try makeViewLayer(view)
+        // A custom layer may already have set its mask in -init.
+        if let mask = attributes[layer]?.removeValue(forKey:"clip"), attributes[view]?["clip"] == nil {
+            attributes[view,default:[:]]["clip"] = mask
+        }
         attributes[layer,default:[:]]["owner"] = view
         attributes[layer,default:[:]]["delegate"] = view
         attributes[view,default:[:]]["layer"] = layer
         return layer
+    }
+
+    func clipsChildren(_ view:Int) -> Bool {
+        if let flag = attributes[view]?["clip"] { return flag != 0 }
+        return ["UIScrollView","UICollectionView","UITableView"].contains(type(view))
     }
 
     // Frames are local to the parent. This model assumes no transform or scroll offset.
@@ -107,7 +116,7 @@ extension UIKitGuest {
     func displayedLabels(in root:Int) throws -> [GuestLabel] {
         var result = [GuestLabel]()
         var seen = Set<Int>()
-        func visit(_ id:Int,_ x:Double,_ y:Double,_ depth:Int,_ hidden:Bool,_ interactive:Bool) throws {
+        func visit(_ id:Int,_ x:Double,_ y:Double,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?) throws {
             guard depth <= 64, seen.count < 4096, seen.insert(id).inserted else {
                 throw Stop("ビュー階層の上限または循環参照")
             }
@@ -118,7 +127,13 @@ extension UIKitGuest {
             let frame = viewFrames[id] ?? labels[id]?.rect
             let left = x + (depth == 0 ? 0 : frame?[0] ?? 0)
             let top = y + (depth == 0 ? 0 : frame?[1] ?? 0)
+            var inherited = clip
+            if clipsChildren(id) {
+                let bounds = [left,top,frame?[2] ?? 390,frame?[3] ?? 844]
+                inherited = clip.map { GuestLabel.intersection($0,bounds) } ?? bounds
+            }
             if depth > 0, var label = labels[id] {
+                label.clipRect = inherited
                 label.rect[0] = left
                 label.rect[1] = top
                 if isHidden {
@@ -133,14 +148,16 @@ extension UIKitGuest {
                 if let color = attributes[id]?["titleColor"+String(state)] ?? attributes[id]?["titleColor0"] {
                     label.color = try displayColor(color)
                 }
-                if !canInteract || state & 2 != 0 { label.button = nil }
+                if !canInteract || state & 2 != 0 || (inherited != nil && layout == nil && !label.hasVisibleArea) {
+                    label.button = nil
+                }
                 result.append(label)
             }
             for child in children[id] ?? [] {
-                try visit(child,left,top,depth+1,isHidden,canInteract)
+                try visit(child,left,top,depth+1,isHidden,canInteract,inherited)
             }
         }
-        try visit(root,0,0,0,false,true)
+        try visit(root,0,0,0,false,true,nil)
         return result
     }
 }

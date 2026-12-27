@@ -1199,6 +1199,18 @@ extension UIKitGuest {
              ("UIControl","layer"), ("UIScrollView","layer"), ("UIImageView","layer"):
             cpu.x[0] = try backingLayer(object)
         case ("CALayer","layer"): cpu.x[0] = try make(kind)
+        case ("CALayer","masksToBounds"), ("CALayer","setMasksToBounds:"):
+            let owner = attributes[object]?["owner"] ?? object
+            if selector == "masksToBounds" { cpu.x[0] = clipsChildren(owner) ? 1 : 0 }
+            else { attributes[owner,default:[:]]["clip"] = arg & 1 }
+        case ("UIView","clipsToBounds"), ("UILabel","clipsToBounds"), ("UIButton","clipsToBounds"),
+             ("UIScrollView","clipsToBounds"), ("UIWindow","clipsToBounds"), ("UIControl","clipsToBounds"),
+             ("UIImageView","clipsToBounds"), ("UICollectionView","clipsToBounds"), ("UITableView","clipsToBounds"):
+            cpu.x[0] = clipsChildren(object) ? 1 : 0
+        case ("UIView","setClipsToBounds:"), ("UILabel","setClipsToBounds:"), ("UIButton","setClipsToBounds:"),
+             ("UIScrollView","setClipsToBounds:"), ("UIWindow","setClipsToBounds:"), ("UIControl","setClipsToBounds:"),
+             ("UIImageView","setClipsToBounds:"), ("UICollectionView","setClipsToBounds:"), ("UITableView","setClipsToBounds:"):
+            attributes[object,default:[:]]["clip"] = arg & 1
         case ("CALayer","setAllowsGroupOpacity:"), ("CALayer","setAllowsEdgeAntialiasing:"):
             let key = selector == "setAllowsGroupOpacity:" ? "allowsGroupOpacity" : "allowsEdgeAntialiasing"
             attributes[object,default:[:]][key] = arg & 1

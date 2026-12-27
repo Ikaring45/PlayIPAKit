@@ -88,7 +88,7 @@ final class GuestViewTreeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],0)
     }
 
-    func testNestedButtonAndHiddenAncestor() throws {
+    private func nestedButton() throws -> (UIKitGuest,Int,Int,Int,Int,Int) {
         // The guest action writes its sender to the controller's first field.
         var data = Data(count:32)
         for var word:UInt32 in [0xf9000402,0xd65f03c0] { withUnsafeBytes(of:&word) { data.append(contentsOf:$0) } }
@@ -114,6 +114,11 @@ final class GuestViewTreeTests: XCTestCase {
         try send(g,root,"addSubview:",outer)
         try send(g,outer,"addSubview:",inner)
         try send(g,inner,"addSubview:",button)
+        return (g,controller,root,outer,inner,button)
+    }
+
+    func testNestedButtonAndHiddenAncestor() throws {
+        let (g,controller,_,outer,inner,button) = try nestedButton()
         let frame = try g.snapshot()
         XCTAssertEqual(frame.screen?.labels.first?.text,"Select")
         XCTAssertEqual(frame.screen?.labels.first?.rect,[42,123,90,32])
@@ -130,6 +135,65 @@ final class GuestViewTreeTests: XCTestCase {
         XCTAssertEqual(tapped.screen?.labels.first?.rect,[42,123,90,32])
         try send(g,button,"removeFromSuperview")
         XCTAssertThrowsError(try g.tap(button))
+    }
+
+    func testNestedClippingAndButtonIdentity() throws {
+        let (g,controller,root,outer,inner,button) = try nestedButton()
+        let sibling = try g.make("UILabel")
+        try setFrame(g,sibling,[8,8,25,12])
+        try send(g,root,"addSubview:",sibling)
+        try setFrame(g,outer,[40,90,100,80])
+        try setFrame(g,inner,[-20,25,90,70])
+        try setFrame(g,button,[10,-10,100,90])
+        func check(_ frame:[Double],_ visible:[Double]?) throws {
+            let labels = try g.snapshot().screen?.labels ?? []
+            XCTAssertEqual(labels.count,2)
+            XCTAssertEqual(labels.last?.visibleRect,[8,8,25,12])
+            XCTAssertEqual(labels.first?.rect,frame)
+            if let visible {
+                XCTAssertEqual(labels.first?.visibleRect,visible)
+                XCTAssertEqual(labels.first?.button,button)
+            } else {
+                let rect = labels.first?.visibleRect ?? []
+                XCTAssertTrue(rect.count == 4 && (rect[2] == 0 || rect[3] == 0))
+                XCTAssertTrue(labels.first?.button == nil)
+            }
+        }
+        let original:[Double] = [30,105,100,90]
+        try check(original,original)
+        try send(g,outer,"setClipsToBounds:",1)
+        try send(g,outer,"layer")
+        let outerLayer = g.cpu.x[0]
+        try send(g,outerLayer,"masksToBounds")
+        XCTAssertEqual(g.cpu.x[0],1)
+        try check(original,[40,105,90,65])
+
+        try send(g,inner,"layer")
+        let innerLayer = g.cpu.x[0]
+        try send(g,innerLayer,"setMasksToBounds:",1)
+        try send(g,inner,"clipsToBounds")
+        XCTAssertEqual(g.cpu.x[0],1)
+        try check(original,[40,115,70,55])
+
+        // Moving the entire inner subtree outside the outer clip keeps its label index.
+        try setFrame(g,inner,[100,25,90,70])
+        try check([150,105,100,90],nil)
+        XCTAssertThrowsError(try g.tap(button))
+        XCTAssertEqual(try g.cpu.read(controller+8,8),0)
+        try setFrame(g,innerLayer,[25,25,90,70])
+        let moved:[Double] = [75,105,100,90]
+        try check(moved,[75,115,65,55])
+        _ = try g.tap(button)
+        XCTAssertEqual(try g.cpu.read(controller+8,8),button)
+
+        try send(g,outerLayer,"setMasksToBounds:",0)
+        try send(g,outer,"clipsToBounds")
+        XCTAssertEqual(g.cpu.x[0],0)
+        try check(moved,[75,115,80,70])
+        try send(g,inner,"setClipsToBounds:",0)
+        try send(g,innerLayer,"masksToBounds")
+        XCTAssertEqual(g.cpu.x[0],0)
+        try check(moved,moved)
     }
 
     func testViewOrderReparentingAndCycles() throws {

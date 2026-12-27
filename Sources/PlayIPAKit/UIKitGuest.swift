@@ -6,6 +6,18 @@ import Darwin
 
 struct GuestLabel {
     var button: Int?
+    // Keep the full content geometry separate from the intersection so that
+    // clipping a label never recenters its text or changes layout equations.
+    var clipRect: [Double]?
+    static func intersection(_ a:[Double],_ b:[Double]) -> [Double] {
+        let x = max(a[0],b[0]), y = max(a[1],b[1])
+        return [x,y,max(0,min(a[0]+a[2],b[0]+b[2])-x),max(0,min(a[1]+a[3],b[1]+b[3])-y)]
+    }
+    var visibleRect:[Double] { clipRect.map { Self.intersection(rect,$0) } ?? rect }
+    var hasVisibleArea:Bool {
+        let area = visibleRect
+        return area[2] > 0 && area[3] > 0
+    }
     var contentInsets = [0.0,0.0,0.0,0.0]
     var fontSize = 17.0, bold = false
     var background = "clearColor"

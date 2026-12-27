@@ -685,6 +685,7 @@ final class UIKitGuest {
 
     // ObjC++ runs each declaring class's constructor before -init.
     private func constructFields(_ object:Int,of cls:Int) throws {
+        if ui.specializations.contains(cls) { try cpu.write(object,cls,8) }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc
         let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
         defer {
@@ -1208,6 +1209,22 @@ final class UIKitGuest {
             case 0x0600: cpu.x[0] = id
             case 0x0100,0x14000100: cpu.x[0] = id * 2
             default: cpu.x[0] = -1
+            }
+        case "_CFURLCreateStringByReplacingPercentEscapes","_CFURLCreateStringByReplacingPercentEscapesUsingEncoding":
+            guard !symbol.hasSuffix("UsingEncoding") || cpu.x[3] & 0xffffffff == 0x08000100 else {
+                throw Stop("URL 文字列は UTF-8 のみ対応しています")
+            }
+            let source = cpu.x[1]
+            if arg == 0 { cpu.x[0] = source; return }
+            guard try text(arg).isEmpty else { throw Stop("URL の部分デコードは未対応です") }
+            _ = try foundation("stringByRemovingPercentEncoding",source,"NSString",0)
+        case "_CFStringCreateWithFormat","_CFStringCreateWithFormatAndArguments":
+            guard cpu.x[1] == 0 else { throw Stop("CFString の書式オプションは未対応です") }
+            if symbol.hasSuffix("AndArguments") {
+                let target = try make("NSString")
+                _ = try foundation("initWithFormat:arguments:",target,"NSString",arg)
+            } else {
+                _ = try foundation("stringWithFormat:",0,"NSString",arg)
             }
         case "_CFStringCreateWithCString":
             let code = arg & 0xffffffff
@@ -1960,16 +1977,7 @@ final class UIKitGuest {
         case "_objc_allocWithZone", "_objc_alloc","_objc_alloc_init", "_objc_opt_new":
             try allocateGuest(kind,initialize:symbol == "_objc_alloc_init" || symbol == "_objc_opt_new")
         case "_NSProtocolFromString","_objc_getProtocol":
-            if protocolIDs.isEmpty, let section = image.sections["__objc_protolist"] {
-                guard section.size % 8 == 0, section.size/8 <= 131072 else { throw Stop("プロトコル表上限") }
-                for i in 0..<(section.size/8) {
-                    let proto = try image.load(section.address+8*i)
-                    if proto != 0 && image.imports[proto] == nil {
-                        let name = try image.cString(image.load(proto &+ 8))
-                        protocolIDs[name] = proto
-                    }
-                }
-            }
+            try indexGuestProtocols()
             let name = try symbol == "_objc_getProtocol" ? runtimeName(id) : text(id)
             let parts = name.split(separator:".")
             let swiftName = "_TtP" + parts.map { String($0.utf8.count) + $0 }.joined() + "_"
@@ -2180,6 +2188,8 @@ final class UIKitGuest {
                           "_kCFBundleExecutableKey":"CFBundleExecutable","_kCFBundleIdentifierKey":"CFBundleIdentifier"]
         try installEmptyCollections()
         try installGuestTask()
+        try installAnyMetadata()
+        try installGuestClassMask()
         var constants = ["_UIWindowSceneSessionRoleApplication":role]
         for (site,symbol) in image.imports {
             if let key = bundleKeys[symbol], constants[symbol] == nil {

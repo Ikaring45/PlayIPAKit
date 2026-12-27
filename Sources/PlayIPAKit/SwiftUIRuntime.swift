@@ -7,6 +7,10 @@ final class SwiftUIRuntime {
         init(_ entry: Int, _ context: Int) { self.entry = entry; self.context = context }
     }
     var bridgedClasses = [String:Int]()
+    var specializations = Set<Int>()
+    var genericClasses = [Int:[Int:Int]]()
+    var existentialTypes = [Int:Int]()
+    var anyMetadata = [String:Int]()
     var optionalObject = 0, nullObject = 0
     var emptySet = 0
     var mainActorType = 0, mainActor = 0
@@ -225,7 +229,17 @@ extension UIKitGuest {
             ui.conformance = x[1]
             ui.metadata = x[0]
             cpu.x[30] = 0
+        case "_swift_getGenericMetadata":
+            guard let instances = ui.genericClasses[x[2]], let cls = instances[try cpu.read(x[1],8)] else {
+                throw Stop("未登録の Swift ジェネリック型です")
+            }
+            cpu.x[0] = cls
+            cpu.x[1] = 0 // MetadataState.complete
         case "_swift_getTypeByMangledNameInContext2", "_swift_getTypeByMangledNameInContext","_swift_getTypeByMangledNameInContextInMetadataState":
+            if let cls = try objcGenericClass(reference:x[0],length:x[1]) {
+                cpu.x[0] = cls
+                return true
+            }
             // Guest-only storage for opaque values during WindowGroup construction.
             let storage = try make("Swift.Type")
             try cpu.write(storage,storage+128,8)
@@ -316,12 +330,25 @@ extension UIKitGuest {
             cpu.x[0] = ui.emptySet
         case "_$ss018_bridgeAnyObjectToB0yypyXlSgF":
             try bridgeObject(x[0],into:x[8])
-        case "_$ss27_bridgeAnythingToObjectiveCyyXlxlF":
-            guard (ui.optionalObject != 0 && x[1] == ui.optionalObject) ||
-                  ui.bridgedClasses.values.contains(x[1]) || classes[x[1]] != nil else {
-                throw Stop("未対応の Swift 逆変換")
+        case "_$ss27_bridgeAnythingToObjectiveCyyXlxlF", "_$ss38_bridgeAnythingNonVerbatimToObjectiveCyyXlxnlF":
+            var metadata = x[1]
+            if image.imports[metadata] == "_$sypN" {
+                // Any has a three-word inline buffer followed by its dynamic type.
+                metadata = try cpu.read(x[0] &+ 24,8)
             }
             let value = try cpu.read(x[0],8)
+            if image.imports[metadata] == "_$sSSN" {
+                let string = try swiftString(value,cpu.read(x[0] &+ 8,8))
+                let object = try make("NSString")
+                stringValues[object] = string
+                cpu.x[0] = object
+                return true
+            }
+            guard (ui.optionalObject != 0 && metadata == ui.optionalObject) ||
+                  ui.bridgedClasses.values.contains(metadata) || classes[metadata] != nil ||
+                  ui.existentialTypes.values.contains(metadata) || image.imports[metadata] == "_$syXlN" else {
+                throw Stop("未対応の Swift 逆変換")
+            }
             if value == 0 {
                 if ui.nullObject == 0 { ui.nullObject = try make("NSNull") }
                 cpu.x[0] = ui.nullObject

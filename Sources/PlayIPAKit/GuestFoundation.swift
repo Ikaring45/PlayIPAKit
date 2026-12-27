@@ -19,6 +19,7 @@ extension UIKitGuest {
         var data = [Int:Data]()
         var files = [String:Data]()
         var uuids = [Int:UUID]()
+        var adManager = 0, zeroAdID = 0
         var device = 0
         var screen = 0
         var traits = 0
@@ -26,6 +27,9 @@ extension UIKitGuest {
         var manager = 0
         var filePaths = [Int:String]()
         var urls = [Int:URL]()
+        var requests = [Int:GuestRequest]()
+        var components = [Int:URLComponents]()
+        var queryItems = [Int:URLQueryItem]()
         var directories:Set<String> = ["/App","/App/Library","/App/Documents","/App/Library/Caches","/App/tmp","/App/Library/Application Support"]
         var urlCache = 0
         var suites = [String:Int]()
@@ -46,6 +50,12 @@ extension UIKitGuest {
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
         if kind == "NSTimer" || kind == "NSRunLoop", try timerCall(selector,object,kind,arg) { return true }
+        if kind == "NSURLRequest" || kind == "NSMutableURLRequest" {
+            if try requestCall(selector,object,kind,arg) { return true }
+        }
+        if kind == "NSURLComponents" || kind == "NSURLQueryItem" {
+            return try componentCall(selector,object,kind,arg)
+        }
         if kind == "NSURLSessionConfiguration" { return try configurationCall(selector,object,arg) }
         if kind.hasPrefix("BG"), try backgroundCall(selector,object,kind,arg) { return true }
         let second = cpu.x[3]
@@ -346,6 +356,21 @@ extension UIKitGuest {
             let found = collection.directories.contains(path)
             if selector.hasSuffix("isDirectory:"), second != 0 { try cpu.write(second,found ? 1 : 0,1) }
             cpu.x[0] = found || collection.files[path] != nil || sql.contains(path) ? 1 : 0
+        case ("ATTrackingManager","trackingAuthorizationStatus"):
+            // Guest tracking is restricted. Never request host permission.
+            cpu.x[0] = 1
+        case ("ATTrackingManager","requestTrackingAuthorizationWithCompletionHandler:"):
+            if arg != 0 { try enqueueCallback(arg,argument:1) }
+        case ("ASIdentifierManager","sharedManager"):
+            if collection.adManager == 0 { collection.adManager = try make(kind) }
+            cpu.x[0] = collection.adManager
+        case ("ASIdentifierManager","isAdvertisingTrackingEnabled"): cpu.x[0] = 0
+        case ("ASIdentifierManager","advertisingIdentifier"):
+            if collection.zeroAdID == 0 {
+                collection.zeroAdID = try make("NSUUID")
+                collection.uuids[collection.zeroAdID] = UUID(uuidString:"00000000-0000-0000-0000-000000000000")
+            }
+            cpu.x[0] = collection.zeroAdID
         case ("UIApplication","canOpenURL:"):
             // No URL handlers are registered in the guest environment.
             cpu.x[0] = 0
@@ -426,6 +451,14 @@ extension UIKitGuest {
                 guard let value = dict[raw], let key = Int(raw) else { throw Stop("NSMapTable のキー不正") }
                 return selector == "keyEnumerator" ? key : value
             }
+            cpu.x[0] = iterator
+        case ("NSArray","reverseObjectEnumerator"), ("NSMutableArray","reverseObjectEnumerator"),
+             ("NSArray","objectEnumerator"), ("NSMutableArray","objectEnumerator"),
+             ("NSSet","objectEnumerator"), ("NSMutableSet","objectEnumerator"):
+            let items = try elements(object)
+            try charge(items.count)
+            let iterator = try make("NSEnumerator")
+            collection.arrays[iterator] = selector == "reverseObjectEnumerator" ? Array(items.reversed()) : items
             cpu.x[0] = iterator
         case ("NSEnumerator","nextObject"), ("NSEnumerator","allObjects"):
             let index = attributes[object]?["index"] ?? 0, values = collection.arrays[object] ?? []
@@ -513,6 +546,39 @@ extension UIKitGuest {
         case ("NSBundle","infoDictionary"):
             if infoDictionary == 0 { infoDictionary = try property(info) }
             cpu.x[0] = infoDictionary
+        case ("NSMutableString","stringWithString:"), ("NSMutableString","initWithString:"),
+             ("NSString","stringWithString:"), ("NSString","initWithString:"):
+            let value = try text(arg)
+            let target = try selector.hasPrefix("init") ? object : make(kind)
+            stringValues[target] = value
+            cpu.x[0] = target
+        case ("NSMutableString","replaceOccurrencesOfString:withString:options:range:"):
+            let value = try text(object) as NSString
+            let pattern = try text(arg), replacement = try text(second)
+            let flags = cpu.x[4], start = cpu.x[5], length = cpu.x[6]
+            guard start >= 0, length >= 0, start <= value.length-length, flags & ~3 == 0 else {
+                throw Stop("置換の範囲またはオプションが未対応です")
+            }
+            guard !pattern.isEmpty else { cpu.x[0] = 0; return true }
+            let options = NSString.CompareOptions(rawValue:UInt(flags))
+            var index = start, count = 0
+            var result = value.substring(to:start)
+            let limit = min(65536,cpu.remainingTransfer)
+            while index < start+length {
+                let range = value.range(of:pattern,options:options,range:NSRange(location:index,length:start+length-index))
+                if range.location == NSNotFound { break }
+                guard range.length > 0 else { throw Stop("置換の長さが不正です") }
+                result += value.substring(with:NSRange(location:index,length:range.location-index))
+                guard result.utf8.count + replacement.utf8.count <= limit else { throw Stop("文字列上限") }
+                result += replacement
+                index = range.location+range.length
+                count += 1
+            }
+            result += value.substring(from:index)
+            guard result.utf8.count <= limit else { throw Stop("文字列上限") }
+            cpu.remainingTransfer -= result.utf8.count
+            stringValues[object] = result
+            cpu.x[0] = count
         case ("NSMutableString","stringWithCapacity:"), ("NSMutableString","initWithCapacity:"),
              ("NSMutableString","string"), ("NSString","string"):
             let value = try selector.hasPrefix("init") ? object : make(kind)
@@ -634,18 +700,56 @@ extension UIKitGuest {
                     guard width <= 512 else { throw Stop("書式幅の上限") }
                     code = chars.next()
                 }
+                var precision:Int?
+                if code == "." {
+                    code = chars.next()
+                    var digits = 0
+                    while let n = code?.wholeNumberValue {
+                        digits = 10*digits+n
+                        guard digits <= 512 else { throw Stop("書式精度の上限") }
+                        code = chars.next()
+                    }
+                    precision = digits
+                }
                 var wide = false
                 while code == "l" || code == "z" { wide = true; code = chars.next() }
                 let raw = try cpu.read(slot,8)
                 slot &+= 8
                 let u = UInt(bitPattern:raw) & (wide ? UInt.max : 0xffffffff)
                 switch code {
+                case "s":
+                    var bytes = [UInt8]()
+                    let maximum = precision ?? 8192
+                    if raw != 0 {
+                        for i in 0...maximum {
+                            if precision != nil && i == maximum { break }
+                            let byte = try cpu.read(raw &+ i,1)
+                            if byte == 0 { break }
+                            guard i < maximum else { throw Stop("書式文字列の上限") }
+                            bytes.append(UInt8(byte))
+                        }
+                    }
+                    let string = raw == 0 ? "(null)" : String(decoding:bytes,as:UTF8.self)
+                    value += String(repeating:" ",count:max(0,width-string.utf8.count)) + string
+                case "c": value.unicodeScalars.append(UnicodeScalar(UInt8(truncatingIfNeeded:raw)))
+                case "p": value += "0x" + String(UInt(bitPattern:raw),radix:16)
+                case "f","g","e":
+                    let number = Double(bitPattern:UInt64(truncatingIfNeeded:raw))
+                    let specifier = code == "f" ? "%.*f" : (code == "g" ? "%.*g" : "%.*e")
+                    let string = String(format:specifier,Int32(precision ?? 6),number)
+                    value += String(repeating:pad,count:max(0,width-string.count)) + string
                 case "d","i","u","x","X":
-                    let number:String
+                    var number:String
                     if code == "u" { number = String(u) }
                     else if code == "x" || code == "X" { number = String(u,radix:16,uppercase:code == "X") }
                     else { number = wide ? String(raw) : String(Int32(truncatingIfNeeded:raw)) }
-                    let padding = String(repeating:pad,count:max(0,width-number.count))
+                    if let precision {
+                        let negative = number.hasPrefix("-")
+                        let digits = negative ? String(number.dropFirst()) : number
+                        number = (negative ? "-" : "") + String(repeating:"0",count:max(0,precision-digits.count)) + digits
+                        if precision == 0 && digits == "0" { number = "" }
+                    }
+                    let padding = String(repeating:precision == nil ? pad : " ",count:max(0,width-number.count))
                     if pad == "0", number.hasPrefix("-") { value += "-" + padding + number.dropFirst() }
                     else { value += padding + number }
                 case "@":
@@ -987,6 +1091,11 @@ extension UIKitGuest {
             let id = try make(kind)
             collection.characterSets[id] = try CharacterSet(charactersIn:text(arg))
             cpu.x[0] = id
+        case ("NSString","stringByRemovingPercentEncoding"), ("NSString","stringByReplacingPercentEscapesUsingEncoding:"):
+            guard selector == "stringByRemovingPercentEncoding" || arg == 4 else {
+                throw Stop("パーセントエンコードは UTF-8 のみ対応しています")
+            }
+            cpu.x[0] = try property(text(object).removingPercentEncoding)
         case ("NSString","stringByAddingPercentEncodingWithAllowedCharacters:"):
             guard let set = collection.characterSets[arg] else { throw Stop("文字集合がありません") }
             cpu.x[0] = try property(text(object).addingPercentEncoding(withAllowedCharacters:set))

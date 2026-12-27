@@ -81,9 +81,9 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertNotEqual(g.attributes[config]?["URLCache"],g.attributes[isolated]?["URLCache"])
     }
 
-    func testGuestPathUpdate() throws {
+    private func guestRecordingCallback() throws -> (UIKitGuest,Int,Int) {
         var data = Data(count:32)
-        // Store the received path into the result slot captured by the block.
+        // Store the callback's first argument in the result slot captured by the block.
         for var word:UInt32 in [0xf9401002,0xf9000041,0xd65f03c0] {
             withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
         }
@@ -96,6 +96,32 @@ final class GuestRuntimeTests: XCTestCase {
         try cpu.write(block+24,block+40,8)
         try cpu.write(block+32,result,8)
         try cpu.write(block+48,40,8)
+        return (g,block,result)
+    }
+
+    func testGuestRestrictedTracking() throws {
+        let (g,block,result) = try guestRecordingCallback()
+        let tracking = "ATTrackingManager", manager = "ASIdentifierManager"
+        XCTAssertTrue(try g.foundation("trackingAuthorizationStatus",0,tracking,0))
+        XCTAssertEqual(g.cpu.x[0],1)
+        XCTAssertTrue(try g.foundation("requestTrackingAuthorizationWithCompletionHandler:",0,tracking,block))
+        XCTAssertEqual(try g.cpu.read(result,8),0)
+        try g.drainBlocks()
+        XCTAssertEqual(try g.cpu.read(result,8),1)
+        XCTAssertTrue(try g.foundation("sharedManager",0,manager,0))
+        let shared = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("isAdvertisingTrackingEnabled",shared,manager,0))
+        XCTAssertEqual(g.cpu.x[0],0)
+        XCTAssertTrue(try g.foundation("advertisingIdentifier",shared,manager,0))
+        let uuid = g.cpu.x[0]
+        XCTAssertEqual(g.type(uuid),"NSUUID")
+        XCTAssertTrue(try g.foundation("UUIDString",uuid,"NSUUID",0))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"00000000-0000-0000-0000-000000000000")
+    }
+
+    func testGuestPathUpdate() throws {
+        let (g,block,result) = try guestRecordingCallback()
+        let cpu = g.cpu
         for cancel in [true,false] {
             try g.dispatch("_nw_path_monitor_create")
             let monitor = cpu.x[0]
@@ -624,6 +650,96 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(try g.cpu.read(set+56,8),~1)
     }
 
+    func testGuestGenericObjCClassDispatch() throws {
+        let base = 4096, descriptor = 64, module = 144, pattern = 224, extra = 272
+        let methods = 464, selector = 496, implementation = 512
+        var data = Data(count:32+704)
+        func put(_ offset:Int,_ value:Int,_ size:Int = 4) {
+            for i in 0..<size { data[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        func relative(_ offset:Int,_ target:Int) { put(offset,target-offset) }
+        func string(_ offset:Int,_ value:String) {
+            for (i,c) in value.utf8.enumerated() { put(offset+i,Int(c),1) }
+        }
+        // Symbolic reference to a generic class specialized with an ObjC protocol.
+        let suffix = "ySo5Probe_pG"
+        put(0,1,1)
+        relative(1,descriptor)
+        string(5,suffix)
+        put(544,2,1)
+        relative(545,568)
+        string(549,suffix)
+        put(568,base+descriptor,8)
+        put(descriptor,0x800000d0)
+        relative(descriptor+4,module)
+        relative(module+8,160)
+        string(160,"Sample")
+        relative(descriptor+8,176)
+        string(176,"Box")
+        relative(descriptor+20,192)
+        string(192,"So8NSObjectC")
+        for (i,n) in [3,13,3,0,11].enumerated() { put(descriptor+24+4*i,n) }
+        relative(descriptor+48,pattern)
+        for (i,n) in [1,0,1,0].enumerated() { put(descriptor+52+2*i,n,2) }
+        put(descriptor+60,0x80,1)
+        put(descriptor+64,11) // Empty vtable at word 11.
+        // Generic class pattern with class and metaclass read-only records.
+        put(pattern+8,1)
+        for (i,n) in [5,0,14,0].enumerated() { put(pattern+24+2*i,n,2) }
+        relative(pattern+32,extra)
+        put(pattern+38,23,2)
+        for (record,flags,size) in [(extra+40,0x80,8),(extra+112,0x81,40)] {
+            put(record,flags)
+            put(record+4,size)
+            put(record+8,size)
+        }
+        put(extra+40+32,base+methods,8)
+        put(methods,24)
+        put(methods+4,1)
+        put(methods+8,base+selector,8)
+        put(methods+24,base+implementation,8)
+        string(selector,"answer")
+        put(implementation,0x52800540) // mov w0, #42
+        put(implementation+4,0xd65f03c0) // ret
+
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((base,32,704))
+        g.image.imports[base+528] = "_OBJC_CLASS_$_NSObject"
+        g.protocolIDs["Probe"] = base+576
+        g.image.imports[base+640] = "_swift_isaMask"
+        g.image.relocated[base+640] = base+640
+        try g.installGuestClassMask()
+        let mask = try g.cpu.read(g.cpu.read(base+640,8),8)
+        func resolve(_ offset:Int = 0) throws -> Int {
+            g.cpu.x[0] = base+offset
+            g.cpu.x[1] = 5+suffix.utf8.count
+            try g.dispatch("_swift_getTypeByMangledNameInContext2")
+            return g.cpu.x[0]
+        }
+        let metadata = try resolve()
+        XCTAssertNotEqual(metadata,0)
+        XCTAssertTrue(g.classes[metadata] != nil)
+        XCTAssertEqual(try resolve(),metadata)
+        XCTAssertEqual(try resolve(544),metadata)
+        XCTAssertEqual(metadata & mask,metadata)
+        g.cpu.x[0] = 0
+        g.cpu.x[1] = metadata+80
+        g.cpu.x[2] = base+descriptor
+        try g.dispatch("_swift_getGenericMetadata")
+        XCTAssertEqual(g.cpu.x[0],metadata)
+        XCTAssertEqual(g.cpu.x[1],0)
+        try g.dispatch("_objc_alloc")
+        XCTAssertEqual(try g.cpu.read(g.cpu.x[0],8),metadata)
+        XCTAssertNotEqual(g.cpu.x[0],0)
+        XCTAssertEqual(g.objects[g.cpu.x[0]],g.classes[metadata])
+        try g.dispatch("_objc_msgSend$answer")
+        let entry = g.cpu.continuation ?? 0
+        XCTAssertEqual(entry,base+implementation)
+        g.cpu.continuation = nil
+        try g.cpu.execute(entry,call:g.dispatch)
+        XCTAssertEqual(g.cpu.x[0],42)
+    }
+
     func testStaticClassConformance() throws {
         var data = Data(count:32+512)
         func put(_ offset:Int,_ value:Int,_ size:Int = 4) {
@@ -727,6 +843,125 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],label)
         XCTAssertTrue(try g.foundation("nextObject",iterator,"NSEnumerator",0))
         XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testGuestReverseObjectEnumerator() throws {
+        let g = try guest()
+        let array = try g.make("NSArray")
+        let a = try g.make("NSObject"), b = try g.make("NSObject"), c = try g.make("NSObject")
+        g.collection.arrays[array] = [a,b,c]
+        XCTAssertTrue(try g.foundation("reverseObjectEnumerator",array,"NSArray",0))
+        let iterator = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("nextObject",iterator,"NSEnumerator",0))
+        XCTAssertEqual(g.cpu.x[0],c)
+        XCTAssertTrue(try g.foundation("allObjects",iterator,"NSEnumerator",0))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[b,a])
+        XCTAssertTrue(try g.foundation("nextObject",iterator,"NSEnumerator",0))
+        XCTAssertEqual(g.cpu.x[0],0)
+        XCTAssertEqual(g.collection.arrays[array],[a,b,c])
+    }
+
+    func testGuestMutableStringReplacement() throws {
+        let g = try guest()
+        let source = try g.make("NSString"), pattern = try g.make("NSString"), replacement = try g.make("NSString")
+        g.stringValues[source] = "🚉abc/ABC/abc"
+        g.stringValues[pattern] = "abc"
+        g.stringValues[replacement] = "駅"
+        let kind = "NSMutableString", replace = "replaceOccurrencesOfString:withString:options:range:"
+        XCTAssertTrue(try g.foundation("stringWithString:",0,kind,source))
+        let target = g.cpu.x[0]
+        XCTAssertEqual(g.type(target),kind)
+        g.cpu.x[3] = replacement
+        g.cpu.x[4] = 1 // Case insensitive.
+        g.cpu.x[5] = "🚉".utf16.count
+        g.cpu.x[6] = "abc/ABC".utf16.count
+        XCTAssertTrue(try g.foundation(replace,target,kind,pattern))
+        XCTAssertEqual(g.cpu.x[0],2)
+        XCTAssertEqual(try g.text(target),"🚉駅/駅/abc")
+        XCTAssertEqual(try g.text(source),"🚉abc/ABC/abc")
+        g.cpu.x[6] = "駅/駅/abc".utf16.count + 1
+        XCTAssertThrowsError(try g.foundation(replace,target,kind,pattern))
+        XCTAssertEqual(try g.text(target),"🚉駅/駅/abc")
+    }
+
+    func testGuestUTF8PercentEscapes() throws {
+        let g = try guest()
+        let source = try g.make("NSString"), decode = "stringByReplacingPercentEscapesUsingEncoding:"
+        g.stringValues[source] = "%E6%9D%B1%E4%BA%AC%20%2B%25"
+        XCTAssertTrue(try g.foundation(decode,source,"NSString",4))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"東京 +%")
+        XCTAssertThrowsError(try g.foundation(decode,source,"NSString",1))
+        g.stringValues[source] = "%ZZ"
+        XCTAssertTrue(try g.foundation(decode,source,"NSString",4))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testGuestURLQueryItemRoundTrip() throws {
+        let g = try guest()
+        let kind = "NSURLComponents", item = "NSURLQueryItem"
+        func string(_ value:String) throws -> Int {
+            let id = try g.make("NSString")
+            g.stringValues[id] = value
+            return id
+        }
+        XCTAssertTrue(try g.foundation("componentsWithString:",0,kind,string("https://example.invalid")))
+        let parts = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("setPath:",parts,kind,string("/a b/駅")))
+        let pairs:[(String,String?)] = [("q","東京 & A"),("q",""),("flag",nil)]
+        let list = try g.make("NSArray")
+        var refs = [Int]()
+        for (name,value) in pairs {
+            g.cpu.x[3] = try value.map(string) ?? 0
+            XCTAssertTrue(try g.foundation("queryItemWithName:value:",0,item,string(name)))
+            refs.append(g.cpu.x[0])
+        }
+        g.collection.arrays[list] = refs
+        XCTAssertTrue(try g.foundation("setQueryItems:",parts,kind,list))
+        XCTAssertTrue(try g.foundation("URL",parts,kind,0))
+        let url = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("absoluteString",url,"NSURL",0))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"https://example.invalid/a%20b/%E9%A7%85?q=%E6%9D%B1%E4%BA%AC%20%26%20A&q=&flag")
+        g.cpu.x[3] = 0
+        XCTAssertTrue(try g.foundation("componentsWithURL:resolvingAgainstBaseURL:",0,kind,url))
+        let parsed = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("path",parsed,kind,0))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"/a b/駅")
+        XCTAssertTrue(try g.foundation("queryItems",parsed,kind,0))
+        let items = g.collection.arrays[g.cpu.x[0]] ?? []
+        XCTAssertEqual(items.count,pairs.count)
+        for (ref,pair) in zip(items,pairs) {
+            XCTAssertTrue(try g.foundation("name",ref,item,0))
+            XCTAssertEqual(try g.text(g.cpu.x[0]),pair.0)
+            XCTAssertTrue(try g.foundation("value",ref,item,0))
+            if let value = pair.1 {
+                XCTAssertNotEqual(g.cpu.x[0],0)
+                XCTAssertEqual(try g.text(g.cpu.x[0]),value)
+            } else { XCTAssertEqual(g.cpu.x[0],0) }
+        }
+    }
+
+    func testGuestURLComponentsCopyAndValidation() throws {
+        let g = try guest()
+        let kind = "NSURLComponents", original = "https://example.invalid/start?q=1"
+        XCTAssertTrue(try g.foundation("componentsWithString:",0,kind,g.make(original)))
+        let parts = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("copy",parts,kind,0))
+        let copy = g.cpu.x[0], port = try g.make("NSNumber")
+        XCTAssertNotEqual(copy,parts)
+        g.collection.numbers[port] = 8080
+        XCTAssertTrue(try g.foundation("setPort:",copy,kind,port))
+        XCTAssertTrue(try g.foundation("setPath:",copy,kind,g.make("/changed")))
+        XCTAssertTrue(try g.foundation("setQueryItems:",copy,kind,0))
+        XCTAssertTrue(try g.foundation("string",parts,kind,0))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),original)
+        for invalid in [-1,65536] {
+            g.collection.numbers[port] = invalid
+            XCTAssertThrowsError(try g.foundation("setPort:",copy,kind,port))
+        }
+        XCTAssertThrowsError(try g.foundation("setPercentEncodedPath:",copy,kind,g.make("/bad%4")))
+        XCTAssertThrowsError(try g.foundation("setPercentEncodedQuery:",copy,kind,g.make("q=%ZZ")))
+        XCTAssertTrue(try g.foundation("string",copy,kind,0))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"https://example.invalid:8080/changed")
     }
 
     func testArrayKeyLookupAndSetOperations() throws {
@@ -1017,6 +1252,39 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try runtime.swiftCall("_$ss018_bridgeAnyObjectToB0yypyXlSgF"))
     }
 
+    func testGuestAnyAddressPointsAndDynamicType() throws {
+        let g = try guest(), cpu = g.cpu
+        g.image.imports = [4096:"_$syXlN",4104:"_$sypN",4112:"_$sytN",4120:"_$sypN"]
+        for slot in g.image.imports.keys { g.image.relocated[slot] = slot }
+        try g.installAnyMetadata()
+        let any = try cpu.read(4104,8)+8
+        let anyObject = try cpu.read(4096,8)+8
+        XCTAssertEqual(try cpu.read(4120,8)+8,any)
+        XCTAssertNotEqual(any,4112)
+        XCTAssertNotEqual(any,anyObject)
+        XCTAssertEqual(try cpu.read(any,8),0x303)
+        XCTAssertEqual(try cpu.read(any+8,4),0x80000000)
+        XCTAssertEqual(try cpu.read(anyObject+8,4),0)
+        let vwt = try cpu.read(any-8,8)
+        XCTAssertEqual(try cpu.read(vwt+64,8),32)
+        let payload = try cpu.reserve(64)
+        let obj = try g.make("NSString")
+        for value in [obj,0] {
+            try g.bridgeObject(value,into:payload)
+            cpu.x[0] = payload+32
+            cpu.x[1] = payload
+            try cpu.execute(cpu.read(vwt+16,8),call:g.dispatch)
+            cpu.x[0] = payload+32
+            cpu.x[1] = any
+            try g.dispatch("_$ss38_bridgeAnythingNonVerbatimToObjectiveCyyXlxnlF")
+            if value != 0 { XCTAssertEqual(cpu.x[0],value) }
+            else { XCTAssertEqual(g.type(cpu.x[0]),"NSNull") }
+        }
+        cpu.x[0] = payload
+        cpu.x[1] = 4112
+        XCTAssertThrowsError(try g.dispatch("_$ss38_bridgeAnythingNonVerbatimToObjectiveCyyXlxnlF"))
+    }
+
     func testNilBridgeAndCopy() throws {
         let guest = try guest()
         let cpu = guest.cpu
@@ -1100,6 +1368,57 @@ final class GuestRuntimeTests: XCTestCase {
         cpu.x[0] = 0
         cpu.x[2] = 7
         XCTAssertThrowsError(try runtime.dispatch("_mmap"))
+    }
+
+    func testGuestCFStringFormatArguments() throws {
+        let g = try guest()
+        let cpu = g.cpu, format = try g.make("NSString")
+        g.stringValues[format] = "%s %.2f%% %.3d %.3s"
+        let label = try cpu.reserve(16)
+        for (i,byte) in "東京".utf8CString.enumerated() {
+            try cpu.write(label+i,Int(byte),1)
+        }
+        // Darwin uses SP for variadics and x3 for the explicit va_list.
+        let list = try cpu.reserve(32)
+        for (base,number) in [(cpu.x[31],12.5),(list,3.25)] {
+            try cpu.write(base,label,8)
+            try cpu.write(base+8,Int(bitPattern:UInt(number.bitPattern)),8)
+            try cpu.write(base+16,-7,8)
+            try cpu.write(base+24,label,8)
+        }
+        for (symbol,expected) in [("_CFStringCreateWithFormat","東京 12.50% -007 東"),
+                                  ("_CFStringCreateWithFormatAndArguments","東京 3.25% -007 東")] {
+            cpu.x[0] = 0
+            cpu.x[1] = 0
+            cpu.x[2] = format
+            cpu.x[3] = list
+            try g.dispatch(symbol)
+            let result = cpu.x[0]
+            XCTAssertEqual(try g.text(result),expected)
+            try g.dispatch("_CFStringGetLength")
+            XCTAssertEqual(cpu.x[0],expected.utf16.count)
+            cpu.x[0] = result
+            cpu.x[1] = 0x08000100
+            try g.dispatch("_CFStringGetCStringPtr")
+            try g.dispatch("_strlen")
+            XCTAssertEqual(cpu.x[0],expected.utf8.count)
+        }
+    }
+
+    func testGuestCFStringFormatLimits() throws {
+        let g = try guest()
+        let format = try g.make("NSString"), options = try g.make("NSDictionary")
+        for symbol in ["_CFStringCreateWithFormat","_CFStringCreateWithFormatAndArguments"] {
+            g.cpu.x[0] = 0
+            g.cpu.x[1] = options
+            g.cpu.x[2] = format
+            g.cpu.x[3] = g.cpu.x[31]
+            g.stringValues[format] = "%.2f"
+            XCTAssertThrowsError(try g.dispatch(symbol))
+            g.cpu.x[1] = 0
+            g.stringValues[format] = "%.513f"
+            XCTAssertThrowsError(try g.dispatch(symbol))
+        }
     }
 
     func testGuestFormat() throws {

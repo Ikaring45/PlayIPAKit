@@ -1,0 +1,125 @@
+import Foundation
+
+extension UIKitGuest {
+    // The virtual heap uses aligned raw class pointers without packed ISA
+    // flags. Swift loads this exported data word through a pointer in the GOT.
+    func installGuestClassMask() throws {
+        var storage = 0
+        for (slot,symbol) in image.imports where symbol == "_swift_isaMask" && image.relocated[slot] == slot {
+            if storage == 0 {
+                storage = try cpu.reserve(8)
+                try cpu.write(storage,~7,8)
+            }
+            image.relocated[slot] = storage
+        }
+    }
+
+    func indexGuestProtocols() throws {
+        if protocolIDs.isEmpty, let section = image.sections["__objc_protolist"] {
+            guard section.size % 8 == 0, section.size/8 <= 131072 else { throw Stop("プロトコル表上限") }
+            for i in 0..<(section.size/8) {
+                let proto = try image.load(section.address+8*i)
+                if proto != 0 && image.imports[proto] == nil {
+                    let name = try image.cString(image.load(proto &+ 8))
+                    protocolIDs[name] = proto
+                }
+            }
+        }
+    }
+
+    // A symbolic reference followed by ySo<length><ObjC protocol>_pG.
+    // Restrict specialization to single-parameter, non-resilient NSObject
+    // subclasses with no stored fields or extra generic requirements.
+    func objcGenericClass(reference p:Int,length:Int) throws -> Int? {
+        guard (13...512).contains(length), let kind = try? image.load(p,1),
+              kind == 1 || kind == 2, try image.load(p &+ 5,1) == 121 else { return nil }
+        let suffix = try image.string(image.offset(p &+ 6),limit:length-6)
+        guard suffix.utf8.count == length-6, suffix.hasPrefix("So"), suffix.hasSuffix("_pG") else { return nil }
+        let encoded = suffix.dropFirst(2).dropLast(3)
+        let digits = encoded.prefix(while:{ $0.isNumber })
+        let protoName = String(encoded.dropFirst(digits.count))
+        guard !protoName.isEmpty, Int(digits) == protoName.utf8.count else { return nil }
+
+        func relative(_ slot:Int) throws -> Int {
+            let delta = Int(Int32(truncatingIfNeeded:try image.load(slot,4)))
+            return delta == 0 ? 0 : slot &+ delta
+        }
+        let target = try relative(p &+ 1)
+        guard target != 0 else { return nil }
+        let desc = try kind == 2 ? image.load(target) : target
+        guard desc != 0, image.imports[desc] == nil else { return nil }
+        let flags = try image.load(desc,4)
+        guard flags & 0x1f == 16, flags & 0x80 != 0, flags & 0x70000000 == 0,
+              try image.load(desc+24,4) == 3, try image.load(desc+36,4) == 0,
+              try image.load(desc+52,4) == 1, try image.load(desc+56,4) == 1,
+              try image.load(desc+60,1) == 0x80 else { return nil }
+        let parent = try relative(desc+20)
+        guard parent != 0, try image.cString(parent) == "So8NSObjectC" else { return nil }
+        let positive = try image.load(desc+28,4), immediate = try image.load(desc+32,4)
+        guard (11...16).contains(positive), positive-immediate == 10 else { return nil }
+        let module = try relative(desc+4)
+        guard module != 0, module & 1 == 0, try image.load(module,4) & 31 == 0 else { return nil }
+        let name = try image.cString(relative(module+8)) + "." + image.cString(relative(desc+8)) + "<" + protoName + ">"
+        if let cached = classIDs[name], ui.specializations.contains(cached) { return cached }
+        guard classIDs[name] == nil, ui.specializations.count < 1024 else { throw Stop("特殊化クラスの上限または重複") }
+
+        // The Objective-C class and metaclass RO records live in the extra
+        // data partial pattern. Reuse their method lists at image addresses.
+        let pattern = try relative(desc+48)
+        guard pattern != 0, try image.load(pattern+8,4) == 1,
+              try image.load(pattern+30,2) == 0 else { return nil }
+        let extra = try relative(pattern+32)
+        let words = try image.load(pattern+38,2)
+        let classOffset = try image.load(pattern+24,2), metaOffset = try image.load(pattern+28,2)
+        guard extra != 0, classOffset+9 <= words, metaOffset+9 <= words else { return nil }
+        let classRO = extra+8*classOffset, metaRO = extra+8*metaOffset
+        guard try image.load(classRO+8,4) == 8, try image.load(metaRO,4) & 1 == 1 else { return nil }
+        try indexGuestProtocols()
+        guard let proto = protocolIDs[protoName] else { throw Stop("未登録の Objective-C プロトコル " + protoName) }
+        let argument:Int
+        if let known = ui.existentialTypes[proto] { argument = known }
+        else {
+            let backing = try make("Swift.Existential")
+            try installWitnesses(backing,optional:false)
+            argument = backing+8
+            try cpu.write(argument,0x303,8)
+            try cpu.write(argument+12,1,4)
+            try cpu.write(argument+16,proto | 1,8)
+            ui.existentialTypes[proto] = argument
+            objects[argument] = protoName
+        }
+        let storage = try make("Swift.Specialization")
+        let cls = storage+24, meta = storage+304
+        try installWitnesses(cls-8,optional:false)
+        func pointer(_ slot:Int,_ value:Int) throws {
+            try cpu.write(slot,value,8)
+            image.relocated[slot] = value
+        }
+        let base = image.imports.first(where:{ $0.value == "_OBJC_CLASS_$_NSObject" })?.key ?? 0
+        try pointer(cls,meta)
+        try pointer(cls+8,base)
+        try pointer(cls+32,classRO | 2)
+        try pointer(meta,meta)
+        try pointer(meta+8,0)
+        try pointer(meta+32,metaRO)
+        try cpu.write(cls+40,image.load(pattern+20,4),4)
+        try cpu.write(cls+48,8,4)
+        try cpu.write(cls+52,7,2)
+        try cpu.write(cls+56,(positive+3)*8,4)
+        try cpu.write(cls+60,24,4)
+        try pointer(cls+64,desc)
+        try pointer(cls+80,argument)
+        if flags & 0x80000000 != 0 {
+            let start = try image.load(desc+64,4), count = try image.load(desc+68,4)
+            guard count == 0 || (start >= 11 && start+count <= positive) else { throw Stop("Swift 仮想関数表の範囲外") }
+            for i in 0..<count { try pointer(cls+8*(start+i),relative(desc+76+8*i)) }
+        }
+        classIDs[name] = cls
+        classes[cls] = name
+        metaOwners[meta] = cls
+        ui.bridgedClasses[name] = cls
+        ui.specializations.insert(cls)
+        ui.genericClasses[desc,default:[:]][argument] = cls
+        return cls
+    }
+}

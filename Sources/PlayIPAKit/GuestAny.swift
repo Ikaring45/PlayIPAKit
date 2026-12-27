@@ -1,6 +1,33 @@
 import Foundation
 
 extension UIKitGuest {
+    // Swift exports the full metadata record. Its address point follows the
+    // witness-table pointer. An import slot cannot double as this record:
+    // adding one word to a GOT entry would alias the next imported symbol.
+    func installAnyMetadata() throws {
+        for (slot,name) in image.imports where image.relocated[slot] == slot &&
+            (name == "_$sypN" || name == "_$syXlN") {
+            if ui.anyMetadata[name] == nil {
+                let storage = try make("Swift.FullExistential")
+                let metadata = storage+8
+                try installWitnesses(storage,optional:false)
+                try cpu.write(metadata,0x303,8)
+                if name == "_$sypN" {
+                    let table = storage+128
+                    try cpu.write(metadata+8,0x80000000,4)
+                    image.imports[0x500000108] = "PlayIPA.copy"
+                    for index in [0,2,3,4,5] { try cpu.write(table+8*index,0x500000108,8) }
+                    try cpu.write(table+64,32,8)
+                    try cpu.write(table+72,32,8)
+                    try cpu.write(table+80,0x30007,4)
+                }
+                ui.anyMetadata[name] = storage
+            }
+            image.relocated[slot] = ui.anyMetadata[name]
+        }
+        for (name,slot) in ui.anyMetadata { image.imports[slot+8] = name }
+    }
+
     func guestObjectType(_ object:Int) throws -> Int {
         let kind = type(object)
         // Objective-C class records do not have a Swift value witness pointer
@@ -17,7 +44,7 @@ extension UIKitGuest {
         return metadata
     }
 
-    private func installWitnesses(_ storage:Int, optional:Bool) throws {
+    func installWitnesses(_ storage:Int, optional:Bool) throws {
         let table = storage + 128
         let copy = 0x500000120, tag = 0x500000128, destroy = 0x500000100
         image.imports[copy] = "PlayIPA.objectCopy"

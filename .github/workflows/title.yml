@@ -1,11 +1,16 @@
 name: Title
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-15-intel]
 permissions:
   contents: read
 jobs:
   title:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Build and ad hoc sign the Swift title attributes sample
@@ -26,9 +31,10 @@ jobs:
           name: Title
           path: Title.ipa
           if-no-files-found: error
-      - name: Verify two attribute insertions, readback and rendered label
+      - name: Verify the guest attribute insertions, readback and label
         run: TITLE_IPA="$PWD/Title.ipa" swift test --filter GuestTitleTests
       - uses: actions/upload-artifact@v4
+        if: runner.arch == 'ARM64'
         with:
           name: Title-output
           path: Title-output.png

@@ -28,7 +28,9 @@ final class GuestTitleTests:XCTestCase {
         XCTAssertTrue(label.bold)
         XCTAssertEqual(label.color,"systemBlueColor")
         print("Title guest",frame.steps,label.text,label.fontSize,label.color)
-        #if os(macOS)
+        // The hosted Intel Mac has no usable Metal device for ImageRenderer.
+        // Check guest output on both architectures and capture SwiftUI on ARM.
+        #if os(macOS) && arch(arm64)
         try await MainActor.run {
             let display = GuestDisplay(screen:screen,tap:{_ in}).frame(width:390,height:844)
             let cg = try XCTUnwrap(ImageRenderer(content:display).cgImage)

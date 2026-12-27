@@ -58,7 +58,7 @@ struct GuestNavigation {
 
 extension UIKitGuest {
     func updateController() throws {
-        guard let root = attributes[visible]?["setRootViewController:"] else { throw Stop("ルートビューがありません") }
+        guard let root = attributes[visible]?["setRootViewController:"] else { throw Stop("ルートビューがありません（\(cpu.steps) ステップ、ウィンドウ \(objects.values.filter { $0.hasSuffix("Window") }.count)、ルート設定 \(attributes.values.filter { $0["setRootViewController:"] != nil }.count)）") }
         for _ in 0..<16 {
             let next = try navigation.front(root)
             let previous = navigation.current

@@ -6,6 +6,8 @@ final class SwiftUIRuntime {
         let entry, context: Int
         init(_ entry: Int, _ context: Int) { self.entry = entry; self.context = context }
     }
+    var emptySet = 0
+    var mainActorType = 0, mainActor = 0
     var conformance: Int?
     var content: Closure?
     var action: Closure?
@@ -137,6 +139,20 @@ extension UIKitGuest {
             }
             ui.buttonTitle = try captureTitle(.init(x[1],x[2]))
             try cpu.write(x[8],try make("NavigationLink"),8)
+        case "_$sScMMa":
+            if ui.mainActorType == 0 { ui.mainActorType = try make("Swift.MainActor.Type") }
+            cpu.x[0] = ui.mainActorType
+            cpu.x[1] = 0
+        case "_$sScM6sharedScMvgZ":
+            if ui.mainActor == 0 { ui.mainActor = try make("Swift.MainActor") }
+            cpu.x[0] = ui.mainActor
+        case "_$sScA15unownedExecutorScevgTj":
+            guard ui.mainActor != 0, x[20] == ui.mainActor else { throw Stop("未対応の Swift Actor") }
+            cpu.x[0] = ui.mainActor
+            cpu.x[1] = 0
+        case "_swift_task_isCurrentExecutor":
+            guard ui.mainActor != 0, x[0] == ui.mainActor, x[1] == 0 else { throw Stop("未対応の Swift Executor") }
+            cpu.x[0] = inBackgroundBlock ? 0 : 1
         case "_swift_getWitnessTable":
             // A conformance descriptor is the guest handle for these witness lookups.
             guard x[0] != 0 else { throw Stop("空のプロトコル準拠です") }
@@ -186,6 +202,37 @@ extension UIKitGuest {
                 try cpu.write(x[0],-1,8)
                 cpu.x[0] = x[1]
                 cpu.continuation = entry
+            }
+        case "_$sSS15reserveCapacityyySiF":
+            // Guest strings use copy-on-append storage.
+            guard (0...65536).contains(x[0]) else { throw Stop("Swift 文字列の容量上限") }
+        case "_$sSS6appendyySSF", "_$sSS2peoiyySSz_SStFZ":
+            let address = symbol.contains("append") ? x[20] : x[0]
+            let i = symbol.contains("append") ? 0 : 1
+            let lhs = try swiftString(cpu.read(address,8),cpu.read(address &+ 8,8))
+            let (lo,hi) = try encodeString(lhs + swiftString(x[i],x[i+1]))
+            try cpu.write(address,lo,8)
+            try cpu.write(address &+ 8,hi,8)
+        case "_$sSS1poiyS2S_SStFZ":
+            let (lo,hi) = try encodeString(swiftString(x[0],x[1]) + swiftString(x[2],x[3]))
+            cpu.x[0] = lo
+            cpu.x[1] = hi
+        case "_$sSh10FoundationE36_unconditionallyBridgeFromObjectiveCyShyxGSo5NSSetCSgFZ":
+            guard x[0] == 0 || objects[x[0]] == "NSSet" else { throw Stop("未対応の NSSet") }
+            // Only empty connection options are produced by the guest scene.
+            if ui.emptySet == 0 { ui.emptySet = try make("Swift.EmptySet") }
+            cpu.x[0] = ui.emptySet
+        case "_$ss018_bridgeAnyObjectToB0yypyXlSgF":
+            guard x[0] != 0 else {
+                throw Stop("Swift の Optional.none を Any に変換する型情報が未対応です")
+            }
+            throw Stop("Any への変換に必要な型情報が未対応です（" + type(x[0]) + "）")
+        case "_swift_once":
+            if try cpu.read(x[0],8) != -1 {
+                guard x[1] != 0 else { throw Stop("Swift 初期化関数がありません") }
+                try cpu.write(x[0],-1,8)
+                cpu.x[0] = x[2]
+                cpu.continuation = x[1]
             }
         case "_dispatch_once_f":
             if try cpu.read(x[0],8) != -1 {

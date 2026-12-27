@@ -100,6 +100,11 @@ final class UIKitGuest {
             if symbol.hasPrefix("_objc_") { cpu.x[0] = cpu.x[1] }
         case "_swift_unknownObjectWeakLoadStrong", "_objc_loadWeakRetained", "_objc_loadWeak":
             cpu.x[0] = try cpu.read(id,8)
+        case "_swift_getObjectType":
+            guard let metadata = classes.first(where: { $0.value == kind })?.key else {
+                throw Stop("未対応のゲスト型 \(kind)")
+            }
+            cpu.x[0] = metadata
         case "_objc_msgSendSuper2":
             let selector = try image.cString(cpu.x[1])
             guard selector == "viewDidLoad" else { throw Stop("未対応の super 呼び出し \(selector)") }
@@ -261,5 +266,6 @@ actor GuestSession {
         return result
     }
 }
+
 
 

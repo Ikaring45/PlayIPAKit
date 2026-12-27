@@ -70,11 +70,34 @@ extension UIKitGuest {
         return metadata
     }
 
+    // A dyld import slot holds no Swift metadata. In particular, the preceding
+    // word may be an unrelated import, not a pointer to value witnesses.
+    func importedClassMetadata(_ cls:Int) throws -> Int {
+        guard let symbol = image.imports[cls], symbol.hasPrefix("_OBJC_CLASS_$_") else { return cls }
+        let kind = type(cls)
+        if let existing = ui.bridgedClasses[kind] { return existing }
+        let storage = try make("Swift.ObjCClassWrapper")
+        let metadata = storage+8
+        try installReferenceTable(storage)
+        try cpu.write(metadata,0x305,8)
+        try cpu.write(metadata+8,cls,8)
+        objects[metadata] = kind
+        ui.bridgedClasses[kind] = metadata
+        ui.importedClassForMetadata[metadata] = cls
+        return metadata
+    }
+
     func guestObjectType(_ object:Int) throws -> Int {
         let kind = type(object)
         // Objective-C class records do not have a Swift value witness pointer
         // at offset -8. Use guest metadata even for image-defined classes.
         if let metadata = ui.bridgedClasses[kind] { return metadata }
+        if classIDs[kind] == nil {
+            let symbol = "_OBJC_CLASS_$_" + kind
+            if let cls = image.imports.first(where:{ $0.value == symbol })?.key {
+                return try importedClassMetadata(cls)
+            }
+        }
         guard classIDs[kind] != nil || ["NSNull","NSString","NSNumber","NSArray","NSDictionary","NSSet"].contains(kind)
         else { throw Stop("未対応のゲスト型 " + kind) }
         let storage = try make("Swift.ObjectMetadata")

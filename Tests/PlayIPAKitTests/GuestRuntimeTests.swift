@@ -7,6 +7,58 @@ final class GuestRuntimeTests: XCTestCase {
         try UIKitGuest(MachImage(Data(count:32)))
     }
 
+    func testImportedClassUsesSwiftReferenceWitnessesInsteadOfAdjacentImport() throws {
+        let g = try guest(), slot = 4104
+        g.image.imports[slot-8] = "_OBJC_CLASS_$_UIAction"
+        g.image.imports[slot] = "_OBJC_CLASS_$_UIFont"
+        g.image.relocated[slot-8] = slot-8
+        g.image.relocated[slot] = slot
+        g.cpu.x[0] = slot
+        try g.dispatch("_swift_getObjCClassMetadata")
+        let metadata = g.cpu.x[0]
+        XCTAssertNotEqual(metadata,slot)
+        XCTAssertEqual(try g.cpu.read(metadata,8),0x305)
+        XCTAssertEqual(try g.cpu.read(metadata+8,8),slot)
+        let table = try g.cpu.read(metadata-8,8)
+        let copy = try g.cpu.read(table,8)
+        XCTAssertEqual(g.image.imports[copy],"PlayIPA.objectCopy")
+        let font = try g.make("UIFont")
+        XCTAssertEqual(try g.guestObjectType(font),metadata)
+        let src = try g.cpu.reserve(8), dest = try g.cpu.reserve(16)
+        try g.cpu.write(src,font,8)
+        try g.cpu.write(dest+8,21,8)
+        g.cpu.x[0] = dest
+        g.cpu.x[1] = src
+        g.cpu.x[2] = metadata
+        try g.cpu.execute(copy,call:g.dispatch)
+        XCTAssertEqual(try g.cpu.read(dest,8),font)
+        XCTAssertEqual(try g.cpu.read(dest+8,8),21)
+        g.cpu.x[0] = metadata
+        try g.dispatch("_swift_getObjCClassFromMetadata")
+        XCTAssertEqual(g.cpu.x[0],slot)
+        XCTAssertEqual(try g.cpu.read(slot-8,8),slot-8)
+    }
+
+    func testImportedObjectAndClassShareMetadataWithinOneGuest() throws {
+        let g = try guest()
+        g.image.imports[8192] = "_OBJC_CLASS_$_NSArray"
+        let metadata = try g.guestObjectType(g.make("NSArray"))
+        for cls in [8192,8200] {
+            g.image.imports[cls] = "_OBJC_CLASS_$_NSArray"
+            g.cpu.x[0] = cls
+            try g.dispatch("_swift_getObjCClassMetadata")
+            XCTAssertEqual(g.cpu.x[0],metadata)
+        }
+        for cls in [0,metadata] {
+            g.cpu.x[0] = cls
+            try g.dispatch("_swift_getObjCClassMetadata")
+            XCTAssertEqual(g.cpu.x[0],cls)
+        }
+        g.cpu.x[0] = 0
+        try g.dispatch("_swift_getObjCClassFromMetadata")
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
     func testNilMessageClearsArm64ReturnRegisters() throws {
         let g = try guest()
         for symbol in ["_objc_msgSend","_objc_msgSend$size"] {

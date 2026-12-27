@@ -15,6 +15,7 @@ final class SwiftUIRuntime {
         nativeCounts[ref] = count > 0 ? count+amount : 0
     }
     var bridgedClasses = [String:Int]()
+    var importedClassForMetadata = [Int:Int]()
     var specializations = Set<Int>()
     var genericClasses = [Int:[Int:Int]]()
     var existentialTypes = [Int:Int]()

@@ -1275,7 +1275,9 @@ final class UIKitGuest {
             cpu.x[0] = try responds(id,cpu.x[1]) ? 1 : 0
         case "_objc_opt_isKindOfClass":
             cpu.x[0] = try matches(id,cpu.x[1]) ? 1 : 0
-        case "_objc_opt_self", "_swift_getObjCClassMetadata", "_swift_getObjCClassFromMetadata", "_swift_bridgeObjectRetain",
+        case "_swift_getObjCClassMetadata": cpu.x[0] = try importedClassMetadata(id)
+        case "_swift_getObjCClassFromMetadata": cpu.x[0] = ui.importedClassForMetadata[id] ?? id
+        case "_objc_opt_self", "_swift_bridgeObjectRetain",
              "_swift_beginAccess", "_swift_endAccess", "_swift_bridgeObjectRelease",
              "_swift_unknownObjectRetain", "_swift_unknownObjectRelease",
              "_swift_errorRetain", "_swift_errorRelease": break

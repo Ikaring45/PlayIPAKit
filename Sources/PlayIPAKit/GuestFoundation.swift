@@ -19,6 +19,19 @@ extension UIKitGuest {
         var observers = [(target:Int,action:Int,name:String?,sender:Int)]()
         var data = [Int:Data]()
         var files = [String:Data]()
+        // Virtual files, including materialized MP4s. SQLite has an independent budget.
+        static let fileCapacity = 64 << 20
+        static let fileCountLimit = 4096
+        var freeFileBytes:Int {
+            files.reduce(Self.fileCapacity) { max(0,$0 - $1.value.count) }
+        }
+        mutating func storeFile(_ bytes:Data,at path:String) -> Bool {
+            let old = files[path]?.count
+            guard (old != nil || files.count < Self.fileCountLimit),
+                  bytes.count <= freeFileBytes + (old ?? 0) else { return false }
+            files[path] = bytes
+            return true
+        }
         var uuids = [Int:UUID]()
         var adManager = 0, zeroAdID = 0
         var device = 0
@@ -52,6 +65,22 @@ extension UIKitGuest {
         #else
         return OperatingSystemVersion(majorVersion:16,minorVersion:0,patchVersion:0)
         #endif
+    }
+    static func fileSystemConstant(_ symbol:String) -> String? {
+        switch symbol {
+        case "_NSFileSystemSize", "_NSFileSystemFreeSize", "_NSFileSystemNodes",
+             "_NSFileSystemFreeNodes", "_NSFileSystemNumber": return String(symbol.dropFirst())
+        default: return nil
+        }
+    }
+    private func reportFileSystemError(_ destination:Int,code:Int) throws {
+        if destination != 0 {
+            let error = try make("NSError"), domain = try make("NSString")
+            stringValues[domain] = "NSCocoaErrorDomain"
+            attributes[error] = ["domain":domain,"code":code]
+            try cpu.write(destination,error,8)
+        }
+        cpu.x[0] = 0
     }
     func guestDirectory(_ directory:Int) -> String? {
         [5:"/App/Library",9:"/App/Documents",13:"/App/Library/Caches",14:"/App/Library/Application Support"][directory]
@@ -305,13 +334,12 @@ extension UIKitGuest {
         case ("NSData","writeToFile:atomically:"), ("NSData","writeToURL:atomically:"):
             let path = try selector.hasPrefix("writeToURL") ? collection.filePaths[arg] : text(arg)
             guard let path, let bytes = collection.data[object], path.hasPrefix("/App/"),
-                  !path.split(separator:"/").contains(".."), collection.files.count < 4096,
+                  !path.split(separator:"/").contains(".."), !collection.directories.contains(path),
                   collection.directories.contains((path as NSString).deletingLastPathComponent) else {
                 cpu.x[0] = 0
                 return true
             }
-            collection.files[path] = bytes
-            cpu.x[0] = 1
+            cpu.x[0] = collection.storeFile(bytes,at:path) ? 1 : 0
         case ("NSIndexSet","indexSetWithIndexesInRange:"), ("NSMutableIndexSet","indexSetWithIndexesInRange:"),
              ("NSIndexSet","indexSetWithIndex:"), ("NSMutableIndexSet","indexSetWithIndex:"),
              ("NSIndexSet","indexSet"), ("NSMutableIndexSet","indexSet"):
@@ -439,6 +467,30 @@ extension UIKitGuest {
                 parent = candidate
             }
             cpu.x[0] = 1
+        case ("NSFileManager","attributesOfFileSystemForPath:error:"):
+            let raw = try text(arg)
+            guard raw.hasPrefix("/"), raw.utf8.count <= 4096, !raw.contains("\0") else {
+                try reportFileSystemError(second,code:258)
+                return true
+            }
+            let parts = raw.split(separator:"/")
+            guard parts.first == "App", !parts.contains("..") else {
+                try reportFileSystemError(second,code:257)
+                return true
+            }
+            let path = "/" + parts.filter { $0 != "." }.joined(separator:"/")
+            guard collection.directories.contains(path) || collection.files[path] != nil || sql.contains(path) else {
+                try reportFileSystemError(second,code:260)
+                return true
+            }
+            cpu.x[0] = try property([
+                "NSFileSystemSize":Collections.fileCapacity,
+                "NSFileSystemFreeSize":collection.freeFileBytes,
+                "NSFileSystemNodes":Collections.fileCountLimit + 4096,
+                "NSFileSystemFreeNodes":max(0,Collections.fileCountLimit - collection.files.count) +
+                                        max(0,4096 - collection.directories.count),
+                "NSFileSystemNumber":1
+            ])
         case ("NSFileManager","temporaryDirectory"): cpu.x[0] = try fileURL("/App/tmp")
         case ("NSFileManager","fileExistsAtPath:"), ("NSFileManager","fileExistsAtPath:isDirectory:"):
             let path = try text(arg)
@@ -623,7 +675,7 @@ extension UIKitGuest {
                   let app = info["CFBundleExecutable"] as? String, !app.contains("/"),
                   let bytes = collection.bundles["/"+file] else { cpu.x[0] = 0; return true }
             let path = "/App/"+app+".app/"+file
-            collection.files[path] = bytes
+            guard collection.storeFile(bytes,at:path) else { cpu.x[0] = 0; return true }
             cpu.x[0] = try selector.hasPrefix("URL") ? fileURL(path) : property(path)
         case ("NSBundle","mainBundle"):
             if mainBundle == 0 { mainBundle = try make(kind) }

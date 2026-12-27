@@ -5,6 +5,10 @@ struct GuestDisplay: View {
     let screen: GuestScreen
     let tap: (Int) -> Void
     private func color(_ name: String) -> Color {
+        if name.count == 9, name.hasPrefix("#"), let rgba = UInt32(name.dropFirst(),radix:16) {
+            func channel(_ shift:Int) -> Double { Double(rgba >> shift & 255)/255 }
+            return Color(.sRGB,red:channel(24),green:channel(16),blue:channel(8),opacity:channel(0))
+        }
         switch name {
         case "systemBlueColor", "blueColor": return .blue
         case "systemGreenColor", "greenColor": return .green
@@ -36,7 +40,7 @@ struct GuestDisplay: View {
                     let label = screen.labels[i]
                     let r = label.rect
                     let content = Text(verbatim: label.text)
-                        .font(.system(size: 17))
+                        .font(.system(size: label.fontSize,weight: label.bold ? .bold : .regular))
                         .foregroundStyle(color(label.color))
                         .lineLimit(1)
                         .frame(width: max(0,r[2]), height: max(0,r[3]),

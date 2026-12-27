@@ -1,5 +1,9 @@
 name: SwiftGuest
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['Sources/**','Examples/SwiftApp.swift','Examples/Main.storyboard','Tests/PlayIPAKitTests/SwiftGuestTests.swift']
 jobs:
   fixtures:
     runs-on: macos-15
@@ -24,3 +28,9 @@ jobs:
         with:
           name: SwiftGuests
           path: '*.ipa'
+
+      - run: SWIFT_GUEST_PATH="$PWD" swift test --filter SwiftGuestTests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SwiftRenders
+          path: '*.png'

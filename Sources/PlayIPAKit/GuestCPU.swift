@@ -5,6 +5,14 @@ final class GuestCPU {
     var x = Array(repeating: 0, count: 32)
     var fp = Array(repeating: 0, count: 32)
     var stack = Data(count: 512*1024)
+    // Bounded backing store for guest object fields, with no host pointer access.
+    let heapBase = 0x600000000
+    var heap = Data()
+    func allocate() -> Int {
+        let address = heapBase + heap.count
+        heap.append(Data(count: 512))
+        return address
+    }
     let low = 0x700000000
     var pc = 0, steps = 0
     var zero = false, negative = false, carry = false, overflow = false
@@ -13,6 +21,11 @@ final class GuestCPU {
         x[31] = low + stack.count - 256
     }
     func read(_ a: Int, _ size: Int) throws -> Int {
+        if a >= heapBase && a <= heapBase+heap.count-size {
+            var v = 0
+            for i in 0..<size { v |= Int(heap[a-heapBase+i]) << (i*8) }
+            return v
+        }
         if a >= low && a <= low+stack.count-size {
             var v = 0
             for i in 0..<size { v |= Int(stack[a-low+i]) << (i*8) }
@@ -21,6 +34,10 @@ final class GuestCPU {
         return try image.load(a,size)
     }
     func write(_ a: Int, _ v: Int, _ size: Int) throws {
+        if a >= heapBase && a <= heapBase+heap.count-size {
+            for i in 0..<size { heap[a-heapBase+i] = UInt8(truncatingIfNeeded:v >> (8*i)) }
+            return
+        }
         guard a >= low && a <= low+stack.count-size else { throw Stop("スタック外への書き込み") }
         for i in 0..<size { stack[a-low+i] = UInt8(truncatingIfNeeded: v >> (i*8)) }
     }
@@ -76,6 +93,26 @@ final class GuestCPU {
                 case 3: set(x[d] & ~(65535<<shift) | value)
                 default: throw Stop("不正なMOV")
                 }
+            case _ where op & 0x1f800000 == 0x12000000:
+                // ARM logical immediate: rotate a run of bits and replicate it.
+                let s = op>>10 & 63, r = op>>16 & 63
+                let descriptor = ((op>>22 & 1)<<6) | (~s & 63)
+                let width = 1 << (63 - descriptor.leadingZeroBitCount)
+                guard width >= 2, width <= (wide ? 64 : 32), (s & (width-1)) != width-1 else { throw Stop("logical immediate 不正") }
+                var value = 0
+                for bit in 0..<(wide ? 64 : 32) where (bit+r) % width <= s % width { value |= 1 << bit }
+                switch op>>29 & 3 {
+                case 0: set(a & value)
+                case 1: set(a | value)
+                case 2: set(a ^ value)
+                default:
+                    let result = a & value
+                    set(result)
+                    zero = result == 0
+                    negative = result & (1 << (wide ? 63 : 31)) != 0
+                    carry = false
+                    overflow = false
+                }
             case _ where op & 0x7fe0fc00 == 0x2a000000: set(a | b)
             case _ where op & 0x7fe0fc00 == 0x4a000000: set(a ^ b)
             case _ where op & 0x1f000000 == 0x11000000 || op & 0x1fe0fc00 == 0x0b000000:
@@ -106,6 +143,13 @@ final class GuestCPU {
                     } else { try write(pos,simd ? fp[r] : (r == 31 ? 0 : x[r]),size) }
                 }
                 if mode == 1 || mode == 3 { x[n] &+= delta }
+            case _ where op & 0x3fa0ec00 == 0x38206800:
+                let size = 1 << (op>>30)
+                let address = x[n] &+ (b &* (op & 4096 != 0 ? size : 1))
+                if op & 0x400000 != 0 {
+                    let value = try read(address,size)
+                    if d != 31 { x[d] = value }
+                } else { try write(address,d == 31 ? 0 : x[d],size) }
             case _ where op & 0x3b000000 == 0x39000000 || op & 0x3b200000 == 0x38000000:
                 let size = 1 << (op>>30), simd = op & 0x4000000 != 0
                 let scaled = op & 0x1000000 != 0, mode = scaled ? 0 : (op>>10 & 3)

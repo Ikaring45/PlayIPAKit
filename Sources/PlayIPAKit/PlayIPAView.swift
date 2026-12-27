@@ -22,7 +22,7 @@ public struct PlayIPAView: View {
                     Button { picker = true } label: { Label("IPAを追加", systemImage: "plus.circle.fill") }
                     Stepper("Prism 入力 W1   \(input)", value: $input, in: 0...255)
                 } footer: {
-                    Text("ARM64 実験版 • Objective-C UIKit の一部に対応。未対応の命令や API で停止します。")
+                    Text("ARM64 実験版 • Swift / Objective-C の UIKit と Storyboard の一部に対応。未対応の命令や API で停止します。")
                 }
                 Section("ライブラリ  \(items.count)") {
                     if items.isEmpty { Text("「ファイル」から .ipa を選んでください").foregroundStyle(.secondary) }
@@ -126,5 +126,6 @@ private struct Output: Identifiable {
     }
 }
 #endif
+
 
 

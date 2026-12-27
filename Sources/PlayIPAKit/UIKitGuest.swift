@@ -2,6 +2,7 @@ import Foundation
 
 struct GuestLabel {
     var button: Int?
+    var fontSize = 17.0, bold = false
     var background = "clearColor"
     var text = "", color = "blackColor", alignment = 0
     var rect = [0.0,0.0,390.0,844.0]
@@ -22,7 +23,7 @@ final class UIKitGuest {
     var labels = [Int:GuestLabel]()
     var delegate = 0, visible = 0, appMain = false
     var actions = [Int:(target:Int, selector:String)]()
-    var next = 0x600000000
+    var argv = 0
 
     init(_ image: MachImage) {
         self.image = image
@@ -31,7 +32,7 @@ final class UIKitGuest {
 
     func make(_ type: String) throws -> Int {
         guard objects.count < 8192 else { throw Stop("オブジェクト数超過") }
-        next += 16
+        let next = cpu.allocate()
         objects[next] = type
         return next
     }
@@ -75,18 +76,42 @@ final class UIKitGuest {
         return try image.string(image.offset(chars),limit:length)
     }
 
+    func swiftString(_ lo: Int, _ hi: Int) throws -> String {
+        if let value = objects[hi] { return value }
+        if hi & (1<<61) != 0 {
+            let count = hi>>56 & 15
+            let bytes = (0..<count).map { i in UInt8(truncatingIfNeeded: (i < 8 ? lo : hi) >> (8*(i%8))) }
+            return String(decoding:bytes,as:UTF8.self)
+        }
+        let length = lo & 0xffffffffffff
+        guard length <= 65536 else { throw Stop("Swift 文字列が大きすぎます") }
+        let address = (hi & 0x0fffffffffffffff) + 32
+        return try image.string(image.offset(address),limit:length)
+    }
+
     func dispatch(_ symbol: String) throws {
         let id = cpu.x[0], arg = cpu.x[2]
         let kind = type(id)
         switch symbol {
+        case "_objc_opt_self", "_swift_getObjCClassFromMetadata", "_swift_bridgeObjectRetain",
+             "_swift_beginAccess", "_swift_endAccess", "_swift_bridgeObjectRelease", "_swift_release",
+             "_swift_retain": break
+        case "_$ss11CommandLineO10unsafeArgvSpySpys4Int8VGSgGvgZ": cpu.x[0] = argv
+        case "_$ss11CommandLineO4argcs5Int32VvgZ": cpu.x[0] = 1
+        case "_$sSS10FoundationE36_unconditionallyBridgeFromObjectiveCySSSo8NSStringCSgFZ":
+            let string = try text(id)
+            cpu.x[0] = string.utf8.count
+            cpu.x[1] = try make(string)
+        case "_$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF":
+            cpu.x[0] = try make(swiftString(id,cpu.x[1]))
         case "_objc_autoreleasePoolPush": cpu.x[0] = 1
         case "_objc_autoreleasePoolPop", "_objc_release", "_objc_retain", "_objc_retainAutoreleasedReturnValue",
              "_objc_claimAutoreleasedReturnValue", "_objc_unsafeClaimAutoreleasedReturnValue", "_objc_autoreleaseReturnValue",
              "_objc_retainAutoreleaseReturnValue", "_objc_opt_class": break
-        case "_objc_alloc", "_objc_alloc_init", "_objc_opt_new": cpu.x[0] = try make(kind)
+        case "_objc_allocWithZone", "_objc_alloc", "_objc_alloc_init", "_objc_opt_new": cpu.x[0] = try make(kind)
         case "_NSStringFromClass": cpu.x[0] = try make(kind)
-        case "_UIApplicationMain":
-            let name = try text(cpu.x[3])
+        case "_UIApplicationMain", "_$s5UIKit17UIApplicationMainys5Int32VAD_SpySpys4Int8VGGSgSSSgAJtF":
+            let name = try symbol == "_UIApplicationMain" ? text(cpu.x[3]) : swiftString(cpu.x[4],cpu.x[5])
             guard let item = classes.first(where: { $0.value == name }) else { throw Stop("未対応の UIApplicationDelegate \(name)") }
             delegate = item.key
             appMain = true
@@ -144,7 +169,7 @@ final class UIKitGuest {
         }
     }
 
-    func run() throws -> Frame {
+    func run(storyboard: Storyboard?) throws -> Frame {
         if let list = image.sections["__objc_classlist"] {
             guard list.size <= 8*16384 else { throw Stop("クラス数超過") }
             for i in 0..<(list.size/8) {
@@ -154,6 +179,7 @@ final class UIKitGuest {
         }
         let sp = cpu.x[31]
         cpu.x[0] = 1
+        argv = sp
         cpu.x[1] = sp
         try cpu.write(sp,sp+32,8)
         try cpu.write(sp+32,0x707061,4)
@@ -161,6 +187,7 @@ final class UIKitGuest {
         if !appMain { return Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data()) }
         cpu.x[31] = sp
         cpu.x[0] = try make(type(delegate))
+        if let storyboard { try install(storyboard,owner:cpu.x[0]) }
         cpu.x[2] = try make("UIApplication")
         cpu.x[3] = 0
         let launch = try method(delegate,"application:didFinishLaunchingWithOptions:")

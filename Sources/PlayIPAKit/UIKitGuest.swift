@@ -1340,7 +1340,12 @@ final class UIKitGuest {
         case "_swift_retain", "_swift_release":
             ui.updateNativeCount(id,by:symbol == "_swift_retain" ? 1 : -1)
         case "_swift_isEscapingClosureAtFileLocation":
-            guard cpu.x[5] & 0xffffffff <= 1, let count = ui.nativeCounts[id], count > 0 else {
+            guard cpu.x[5] & 0xffffffff <= 1 else {
+                throw Stop("Swift クロージャの検証方法を確認できません")
+            }
+            // Swift's escape check accepts a nil context for a closure with no captures.
+            if id == 0 { cpu.x[0] = 0; break }
+            guard let count = ui.nativeCounts[id], count > 0 else {
                 throw Stop("Swift クロージャの参照数を確認できません")
             }
             cpu.x[0] = count > 1 ? 1 : 0

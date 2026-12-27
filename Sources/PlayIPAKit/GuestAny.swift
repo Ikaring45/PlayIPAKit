@@ -88,7 +88,7 @@ extension UIKitGuest {
     }
 
     func guestObjectType(_ object:Int) throws -> Int {
-        let kind = type(object)
+        let kind = namedColors.contains(object) ? "UIColor" : type(object)
         // Objective-C class records do not have a Swift value witness pointer
         // at offset -8. Use guest metadata even for image-defined classes.
         if let metadata = ui.bridgedClasses[kind] { return metadata }

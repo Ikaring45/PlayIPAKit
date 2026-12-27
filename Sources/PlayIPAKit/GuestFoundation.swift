@@ -1997,9 +1997,12 @@ extension UIKitGuest {
             let array = try make(selector == "mutableCopy" ? "NSMutableArray" : "NSArray")
             collection.arrays[array] = collection.arrays[object] ?? []
             cpu.x[0] = array
-        case ("NSArray","array"), ("NSMutableArray","array"), ("NSMutableArray","arrayWithCapacity:"),
-             ("NSDictionary","dictionary"), ("NSMutableDictionary","dictionary"), ("NSMutableDictionary","dictionaryWithCapacity:"):
+        case ("NSArray","array"), ("NSMutableArray","array"), ("NSMutableArray","arrayWithCapacity:"):
             cpu.x[0] = try make(kind)
+        case ("NSDictionary","dictionary"), ("NSMutableDictionary","dictionary"), ("NSMutableDictionary","dictionaryWithCapacity:"):
+            let result = try make(kind)
+            collection.dictionaries[result] = [:]
+            cpu.x[0] = result
         case ("NSDictionary","enumerateKeysAndObjectsUsingBlock:"), ("NSMutableDictionary","enumerateKeysAndObjectsUsingBlock:"),
              ("NSDictionary","enumerateKeysAndObjectsWithOptions:usingBlock:"), ("NSMutableDictionary","enumerateKeysAndObjectsWithOptions:usingBlock:"),
              ("NSArray","enumerateObjectsUsingBlock:"), ("NSMutableArray","enumerateObjectsUsingBlock:"),

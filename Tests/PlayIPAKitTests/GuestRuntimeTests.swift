@@ -819,6 +819,20 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(cpu.x[0],0)
     }
 
+    func testSwiftClosureWithNoCaptureContext() throws {
+        let g = try guest(), cpu = g.cpu
+        for mode in [0,1] {
+            cpu.x[0] = 0
+            cpu.x[5] = mode
+            try g.dispatch("_swift_isEscapingClosureAtFileLocation")
+            XCTAssertEqual(cpu.x[0],0)
+        }
+        XCTAssertNil(g.ui.nativeCounts[0])
+        cpu.x[0] = 0
+        cpu.x[5] = 2
+        XCTAssertThrowsError(try g.dispatch("_swift_isEscapingClosureAtFileLocation"))
+    }
+
     func testSwiftClosureReferenceChecks() throws {
         let g = try guest(), cpu = g.cpu
         cpu.x[0] = 4096

@@ -28,6 +28,29 @@ final class GuestDictionaryTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testEmptyDictionaryFactoriesBridgeBackToSwift() throws {
+        let g = try guest()
+        for (type,selector) in [("NSDictionary","dictionary"),("NSMutableDictionary","dictionary"),
+                                ("NSMutableDictionary","dictionaryWithCapacity:")] {
+            XCTAssertTrue(try g.foundation(selector,0,type,4))
+            let dict = g.cpu.x[0]
+            XCTAssertEqual(g.collection.dictionaries[dict]?.count,0)
+            try g.dispatch("_$sSD10FoundationE36_unconditionallyBridgeFromObjectiveCySDyxq_GSo12NSDictionaryCSgFZ")
+            XCTAssertEqual(g.image.imports[g.cpu.x[0]],"__swiftEmptyDictionarySingleton")
+        }
+    }
+
+    func testNamedColorKeepsRenderingNameAndUsesUIColorMetadata() throws {
+        let g = try guest()
+        g.image.imports[9024] = "_OBJC_CLASS_$_UIColor"
+        let color = try g.make("systemBlueColor")
+        g.namedColors.insert(color)
+        g.cpu.x[0] = color
+        try g.dispatch("_swift_getObjectType")
+        XCTAssertEqual(g.ui.importedClassForMetadata[g.cpu.x[0]],9024)
+        XCTAssertEqual(g.type(color),"systemBlueColor")
+    }
+
     private func bridge(_ g:UIKitGuest,_ p:Int) throws -> Int {
         g.cpu.x[0] = p
         try g.dispatch("_$sSD10FoundationE19_bridgeToObjectiveCSo12NSDictionaryCyF")

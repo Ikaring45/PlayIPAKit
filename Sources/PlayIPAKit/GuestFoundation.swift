@@ -2285,6 +2285,22 @@ extension UIKitGuest {
              ("NSMutableOrderedSet","removeAllObjects"), ("NSMutableArray","removeAllObjects"):
             collection.arrays[object] = []
             try cpu.write(object &+ 128,0,8)
+        case ("NSArray","arrayByAddingObject:"), ("NSMutableArray","arrayByAddingObject:"),
+             ("NSArray","arrayByAddingObjectsFromArray:"), ("NSMutableArray","arrayByAddingObjectsFromArray:"):
+            guard arg != 0 else { throw Stop("配列に nil は追加できません") }
+            let prefix = try elements(object)
+            let suffix:[Int]
+            if selector == "arrayByAddingObject:" { suffix = [arg] }
+            else {
+                guard ["NSArray","NSMutableArray","NSConstantArray"].contains(type(arg)) else {
+                    throw Stop("追加元が配列ではありません")
+                }
+                suffix = try elements(arg)
+            }
+            try charge(prefix.count + suffix.count)
+            let result = try make("NSArray")
+            collection.arrays[result] = prefix + suffix
+            cpu.x[0] = result
         case ("NSMutableArray","addObjectsFromArray:"):
             let items = try elements(arg)
             try charge(items.count)

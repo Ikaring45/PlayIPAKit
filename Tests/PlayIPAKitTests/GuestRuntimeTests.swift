@@ -819,6 +819,25 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(cpu.x[0],0)
     }
 
+    func testArrayByAddingMakesAnImmutableSnapshot() throws {
+        let g = try guest()
+        let base = try g.make("NSMutableArray")
+        let a = try g.make("NSObject"), b = try g.make("NSObject")
+        g.collection.arrays[base] = [a]
+        XCTAssertTrue(try g.foundation("arrayByAddingObject:",base,"NSMutableArray",b))
+        let copy = g.cpu.x[0]
+        XCTAssertEqual(g.type(copy),"NSArray")
+        XCTAssertEqual(g.collection.arrays[base],[a])
+        g.collection.arrays[base] = [b,a]
+        XCTAssertTrue(try g.foundation("arrayByAddingObjectsFromArray:",copy,"NSArray",base))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[a,b,b,a])
+        XCTAssertEqual(g.collection.arrays[copy],[a,b])
+        XCTAssertThrowsError(try g.foundation("arrayByAddingObject:",copy,"NSArray",0))
+        XCTAssertThrowsError(try g.foundation("arrayByAddingObjectsFromArray:",copy,"NSArray",a))
+        g.collection.arrays[base] = Array(repeating:a,count:4096)
+        XCTAssertThrowsError(try g.foundation("arrayByAddingObject:",base,"NSMutableArray",b))
+    }
+
     func testSwiftClosureWithNoCaptureContext() throws {
         let g = try guest(), cpu = g.cpu
         for mode in [0,1] {

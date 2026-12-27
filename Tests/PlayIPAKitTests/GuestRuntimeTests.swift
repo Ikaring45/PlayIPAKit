@@ -271,6 +271,59 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],1)
     }
 
+    func testGuestHexDigits() throws {
+        let g = try guest()
+        for c in 0...255 {
+            let value = Int(String(UnicodeScalar(c)!),radix:16)
+            g.cpu.x[0] = c
+            try g.dispatch("_isxdigit")
+            XCTAssertEqual(g.cpu.x[0],value == nil ? 0 : 1)
+            g.cpu.x[0] = c
+            try g.dispatch("_digittoint")
+            XCTAssertEqual(g.cpu.x[0],value ?? 0)
+        }
+    }
+
+    func testGuestLibcRandState() throws {
+        let g = try guest()
+        let pointer = try g.cpu.reserve(4)
+        try g.cpu.write(pointer,1,4)
+        g.cpu.x[0] = 1
+        try g.dispatch("_srand")
+        for value in [16807,282475249,1622650073] {
+            try g.dispatch("_rand")
+            XCTAssertEqual(g.cpu.x[0],value)
+            g.cpu.x[0] = pointer
+            try g.dispatch("_rand_r")
+            XCTAssertEqual(try g.cpu.read(pointer,4),value)
+        }
+    }
+
+    func testGuestEmptyFoundationCollectionsAndTime() throws {
+        let g = try guest()
+        for name in ["NSDictionary","NSArray","NSSet"] {
+            for suffix in ["","struct"] {
+                g.image.imports[4096] = "___" + name + "0__" + suffix
+                XCTAssertEqual(g.type(4096),name)
+                XCTAssertTrue(try g.foundation("count",4096,name,0))
+                XCTAssertEqual(g.cpu.x[0],0)
+            }
+        }
+        let slot = try g.cpu.reserve(16)
+        g.cpu.x[0] = slot
+        try g.dispatch("_time")
+        XCTAssertEqual(try g.cpu.read(slot,8),g.cpu.x[0])
+        g.cpu.x[0] = 6
+        try g.dispatch("_clock_gettime_nsec_np")
+        let before = g.cpu.x[0]
+        g.cpu.x[0] = 6
+        g.cpu.x[1] = slot
+        try g.dispatch("_clock_gettime")
+        let seconds = try g.cpu.read(slot,8), ns = try g.cpu.read(slot+8,8)
+        XCTAssertTrue((0..<1_000_000_000).contains(ns))
+        XCTAssertTrue(seconds * 1_000_000_000 + ns >= before)
+    }
+
     func testAdjacentImportedCollections() throws {
         let g = try guest()
         g.image.imports = [4096:"__swiftEmptyArrayStorage",4104:"__swiftEmptyDictionarySingleton",
@@ -417,6 +470,77 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.collection.arrays[set],[other,g.ui.nullObject])
         XCTAssertTrue(try g.foundation("minusSet:",set,"NSMutableSet",rhs))
         XCTAssertEqual(g.collection.arrays[set],[])
+    }
+
+    func testGuestPredicateBlockArguments() throws {
+        var data = Data(count:32)
+        // Return (x1 == captured object at [x0+32]) && (x2 == nil).
+        for var word:UInt32 in [0xf9401008,0xca010108,0xaa020108,0x52800000,0xb5000048,0x52800020,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,28))
+        let cpu = g.cpu, wanted = try g.make("NSObject"), other = try g.make("NSObject")
+        let block = try cpu.reserve(56)
+        try cpu.write(block+16,4096,8)
+        try cpu.write(block+24,block+40,8)
+        try cpu.write(block+32,wanted,8)
+        try cpu.write(block+48,40,8)
+        XCTAssertTrue(try g.foundation("predicateWithBlock:",0,"NSPredicate",block))
+        let predicate = cpu.x[0]
+        try cpu.write(block+32,0,8) // Only the copied block retains the capture.
+        cpu.x[3] = try g.make("NSDictionary")
+        XCTAssertTrue(try g.foundation("evaluateWithObject:substitutionVariables:",predicate,"NSPredicate",wanted))
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertTrue(try g.foundation("evaluateWithObject:",predicate,"NSPredicate",wanted))
+        XCTAssertEqual(cpu.x[0],1)
+        let list = try g.make("NSArray")
+        g.collection.arrays[list] = [other,wanted,other]
+        XCTAssertTrue(try g.foundation("filteredArrayUsingPredicate:",list,"NSArray",predicate))
+        XCTAssertEqual(g.collection.arrays[cpu.x[0]],[wanted])
+        XCTAssertEqual(g.collection.arrays[list],[other,wanted,other])
+    }
+
+    func testGuestVariadicDictionary() throws {
+        let g = try guest()
+        let first = try g.make("first"), second = try g.make("second"), extra = try g.make("extra")
+        let a = try g.make("NSObject"), b = try g.make("NSObject")
+        // Darwin ARM64 passes only the first value as a fixed argument.
+        g.cpu.x[3] = extra
+        for (index,ref) in [first,b,second,0,extra,a,0].enumerated() {
+            try g.cpu.write(g.cpu.x[31]+8*index,ref,8)
+        }
+        XCTAssertTrue(try g.foundation("dictionaryWithObjectsAndKeys:",0,"NSDictionary",a))
+        XCTAssertEqual(g.collection.dictionaries[g.cpu.x[0]],["sfirst":a,"ssecond":b])
+        XCTAssertTrue(try g.foundation("dictionaryWithObjectsAndKeys:",0,"NSDictionary",0))
+        XCTAssertEqual(g.collection.dictionaries[g.cpu.x[0]],[:])
+    }
+
+    func testGuestPreferredLocalizations() throws {
+        let g = try guest()
+        let options = try g.make("NSArray"), preferences = try g.make("NSArray")
+        g.collection.arrays[options] = [try g.make("ja"),try g.make("en")]
+        for (tag,expected) in [("en-US","en"),("ja-JP","ja")] {
+            g.collection.arrays[preferences] = [try g.make(tag)]
+            g.cpu.x[3] = preferences
+            XCTAssertTrue(try g.foundation("preferredLocalizationsFromArray:forPreferences:",0,"NSBundle",options))
+            let first = g.collection.arrays[g.cpu.x[0]]?.first ?? 0
+            XCTAssertEqual(try g.text(first),expected)
+        }
+    }
+
+    func testGuestFixedTimeZoneOffsets() throws {
+        let g = try guest()
+        let date = try g.make("NSDate")
+        g.collection.dates[date] = 0
+        for offset in [9*3600,-19800] {
+            XCTAssertTrue(try g.foundation("timeZoneForSecondsFromGMT:",0,"NSTimeZone",offset))
+            let zone = g.cpu.x[0]
+            XCTAssertTrue(try g.foundation("secondsFromGMT",zone,"NSTimeZone",0))
+            XCTAssertEqual(g.cpu.x[0],offset)
+            XCTAssertTrue(try g.foundation("secondsFromGMTForDate:",zone,"NSTimeZone",date))
+            XCTAssertEqual(g.cpu.x[0],offset)
+        }
     }
 
     func testGuestSortDescriptorPriorityAndMutation() throws {

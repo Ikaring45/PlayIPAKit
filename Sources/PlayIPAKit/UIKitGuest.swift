@@ -348,6 +348,7 @@ final class UIKitGuest {
     var actions = [Int:(target:Int, selector:String)]()
     var layout: ConstraintLayout?
     var navigation = GuestNavigation()
+    private var randSeed = 1
     var argv = 0, guestErrno = 0
     var pendingOutlets = [(Int,String,Int)]()
 
@@ -380,9 +381,9 @@ final class UIKitGuest {
         if let name = objects[id] ?? classes[id] { return name }
         if let symbol = image.imports[id] {
             switch symbol {
-            case "___NSArray0__struct": return "NSArray"
-            case "___NSDictionary0__struct": return "NSDictionary"
-            case "___NSSet0__struct": return "NSSet"
+            case "___NSArray0__struct","___NSArray0__": return "NSArray"
+            case "___NSDictionary0__struct","___NSDictionary0__": return "NSDictionary"
+            case "___NSSet0__struct","___NSSet0__": return "NSSet"
             default: break
             }
         }
@@ -1017,6 +1018,13 @@ final class UIKitGuest {
             let main = symbol == "_CFRunLoopGetMain" || !inBackgroundBlock
             if loops[main] == nil { loops[main] = try make("CFRunLoop") }
             cpu.x[0] = loops[main] ?? 0
+        case "_CFStringCreateWithCString":
+            let code = arg & 0xffffffff
+            guard code == 0x08000100 || code == 0x0600 else { throw Stop("未対応の CFString エンコード") }
+            let pointer = cpu.x[1], saved = cpu.x[3]
+            defer { cpu.x[3] = saved }
+            cpu.x[3] = code == 0x0600 ? 1 : 4
+            _ = try foundation("stringWithCString:encoding:",0,"NSString",pointer)
         case "_CFStringCreateWithBytesNoCopy","_CFStringCreateWithBytes":
             guard (0...8192).contains(arg) else { throw Stop("CFString サイズ超過") }
             let encoding:String.Encoding
@@ -1370,6 +1378,35 @@ final class UIKitGuest {
             for i in 0..<length { try cpu.write(address+i,cpu.read(id &+ i,1),1) }
             try cpu.write(address+length,0,1)
             cpu.x[0] = address
+        case "_digittoint":
+            let c = id & 0xffffffff
+            if (48...57).contains(c) { cpu.x[0] = c-48 }
+            else if (97...102).contains(c | 32) { cpu.x[0] = (c | 32)-87 }
+            else { cpu.x[0] = 0 }
+        case "_isalpha","_isalnum","_isupper","_islower","_isdigit","_isxdigit","_isspace","_isblank",
+             "_isgraph","_isprint","_iscntrl","_ispunct","_isascii","_toupper","_tolower":
+            // The guest's initial C locale classifies ASCII bytes.
+            let c = id & 0xffffffff
+            let upper = (65...90).contains(c), lower = (97...122).contains(c), digit = (48...57).contains(c)
+            let match:Bool
+            switch symbol {
+            case "_toupper": cpu.x[0] = lower ? c-32 : c; return
+            case "_tolower": cpu.x[0] = upper ? c+32 : c; return
+            case "_isascii": match = c < 128
+            case "_isalpha": match = upper || lower
+            case "_isalnum": match = upper || lower || digit
+            case "_isupper": match = upper
+            case "_islower": match = lower
+            case "_isdigit": match = digit
+            case "_isxdigit": match = digit || (97...102).contains(c | 32)
+            case "_isspace": match = (9...13).contains(c) || c == 32
+            case "_isblank": match = c == 9 || c == 32
+            case "_isgraph": match = (33...126).contains(c)
+            case "_isprint": match = (32...126).contains(c)
+            case "_iscntrl": match = c < 32 || c == 127
+            default: match = (33...126).contains(c) && !upper && !lower && !digit
+            }
+            cpu.x[0] = match ? 1 : 0
         case "_memchr","_strchr","_strrchr":
             let bound = symbol == "_memchr" ? arg : Int.max
             guard bound >= 0 else { throw Stop("文字列範囲不正") }
@@ -1500,6 +1537,15 @@ final class UIKitGuest {
                 for j in 0..<256 { try cpu.write(id &+ (256*i+j),j < bytes.count ? Int(bytes[j]) : 0,1) }
             }
             cpu.x[0] = 0
+        case "_srand": randSeed = id & 0xffffffff
+        case "_sranddev": randSeed = Int(UInt32.random(in:0...UInt32.max))
+        case "_rand","_rand_r":
+            // Park-Miller sequence. Keep libc rand state local to the guest.
+            let seed = try symbol == "_rand_r" ? cpu.read(id,4) : randSeed
+            let next = (seed == 0 ? 123459876 : seed) * 16807 % 2147483647
+            if symbol == "_rand_r" { try cpu.write(id,next,4) }
+            else { randSeed = next }
+            cpu.x[0] = next
         case "_arc4random_buf":
             let count = cpu.x[1]
             guard (0...min(65536,cpu.remainingTransfer)).contains(count) else { throw Stop("乱数バッファ上限") }
@@ -1570,6 +1616,10 @@ final class UIKitGuest {
                 try cpu.write(cpu.x[1] &+ 8,ns % 1_000_000_000,8)
                 cpu.x[0] = 0
             } else { cpu.x[0] = ns }
+        case "_time":
+            let seconds = Int(Date().timeIntervalSince1970.rounded(.down))
+            if id != 0 { try cpu.write(id,seconds,8) }
+            cpu.x[0] = seconds
         case "_gettimeofday":
             guard cpu.x[1] == 0 else { throw Stop("タイムゾーン照会は未対応です") }
             let microseconds = Int(Date().timeIntervalSince1970 * 1_000_000)

@@ -6,6 +6,7 @@ extension UIKitGuest {
         var expressions = [Int:NSRegularExpression]()
         var indexSets = [Int:IndexSet]()
         var characterSets = [Int:CharacterSet]()
+        var timeZones = [Int:TimeZone]()
         var dates = [Int:Double]()
         var numberTypes = [Int:UInt8]()
         var typeNames = [UInt8:Int]()
@@ -1015,6 +1016,34 @@ extension UIKitGuest {
             let id = try make(kind)
             stringValues[id] = try text(object).trimmingCharacters(in:set)
             cpu.x[0] = id
+        case ("NSTimeZone","defaultTimeZone"), ("NSTimeZone","systemTimeZone"), ("NSTimeZone","localTimeZone"),
+             ("NSTimeZone","timeZoneWithName:"), ("NSTimeZone","timeZoneForSecondsFromGMT:"):
+            let zone:TimeZone?
+            switch selector {
+            case "timeZoneWithName:": zone = try TimeZone(identifier:text(arg))
+            case "timeZoneForSecondsFromGMT:": zone = TimeZone(secondsFromGMT:arg)
+            case "localTimeZone": zone = .autoupdatingCurrent
+            default: zone = .current
+            }
+            guard let zone else { cpu.x[0] = 0; return true }
+            let ref = try make(kind)
+            collection.timeZones[ref] = zone
+            cpu.x[0] = ref
+        case ("NSTimeZone","name"), ("NSTimeZone","abbreviation"), ("NSTimeZone","abbreviationForDate:"),
+             ("NSTimeZone","secondsFromGMT"), ("NSTimeZone","secondsFromGMTForDate:"),
+             ("NSTimeZone","isDaylightSavingTime"), ("NSTimeZone","isDaylightSavingTimeForDate:"):
+            guard let zone = collection.timeZones[object] else { throw Stop("未設定の時間帯") }
+            var date = Date()
+            if selector.hasSuffix("ForDate:") {
+                guard let interval = collection.dates[arg] else { throw Stop("日付がありません") }
+                date = Date(timeIntervalSinceReferenceDate:interval)
+            }
+            switch selector {
+            case "name": cpu.x[0] = try property(zone.identifier)
+            case "abbreviation","abbreviationForDate:": cpu.x[0] = try property(zone.abbreviation(for:date))
+            case "secondsFromGMT","secondsFromGMTForDate:": cpu.x[0] = zone.secondsFromGMT(for:date)
+            default: cpu.x[0] = zone.isDaylightSavingTime(for:date) ? 1 : 0
+            }
         case ("NSDate","distantPast"), ("NSDate","distantFuture"):
             let date = try make(kind)
             collection.dates[date] = (selector == "distantPast" ? Date.distantPast : Date.distantFuture).timeIntervalSinceReferenceDate
@@ -1092,6 +1121,13 @@ extension UIKitGuest {
             cpu.x[0] = collection.traits
         case ("UITraitCollection","userInterfaceStyle"), ("UITraitCollection","userInterfaceIdiom"),
              ("UITraitCollection","horizontalSizeClass"), ("UITraitCollection","displayGamut"): cpu.x[0] = 1
+        case ("UIApplication","preferredContentSizeCategory"), ("UITraitCollection","preferredContentSizeCategory"):
+            // The virtual display uses the default Dynamic Type size.
+            if attributes[object]?["preferredContentSizeCategory"] == nil {
+                let category = try property("UICTContentSizeCategoryL")
+                attributes[object,default:[:]]["preferredContentSizeCategory"] = category
+            }
+            cpu.x[0] = attributes[object]?["preferredContentSizeCategory"] ?? 0
         case ("UITraitCollection","verticalSizeClass"): cpu.x[0] = 2
         case ("UITraitCollection","accessibilityContrast"), ("UITraitCollection","layoutDirection"): cpu.x[0] = 0
         case ("UITraitCollection","displayScale"): cpu.fp[0] = Int(Double(3).bitPattern)

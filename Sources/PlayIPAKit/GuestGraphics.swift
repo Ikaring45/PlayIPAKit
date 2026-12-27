@@ -111,13 +111,14 @@ extension UIKitGuest {
             guard var coverage = GuestRaster(width:canvas.image.width,height:canvas.image.height) else {
                 throw Stop("描画マスクのサイズが不正です")
             }
-            coverage.draw(source,rect:pixels,alpha:1,flipX:state.sx < 0,flipY:flipY,mask:state.mask)
+            coverage.draw(source,rect:pixels,alpha:1,flipX:state.sx < 0,flipY:flipY,mask:state.mask,
+                          interpolation:state.interpolation)
             canvas.state.mask = stride(from:3,to:coverage.pixels.count,by:4).map { coverage.pixels[$0] }
             return
         }
         canvas.image.draw(source,rect:pixels,alpha:state.alpha*max(0,min(alpha,1)),blend:blend,
                           flipX:state.sx < 0,flipY:flipY,mask:state.mask,
-                          antialias:state.antialias && state.allowsAntialias)
+                          antialias:state.antialias && state.allowsAntialias,interpolation:state.interpolation)
     }
 
     private func fillRect(_ canvas:GuestArtwork.Canvas) throws {

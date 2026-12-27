@@ -538,6 +538,51 @@ final class GuestCPU {
             case _ where op & 0xffe0fc00 == 0x4ee08400:
                 fp[d] = fp[n] &+ fp[m]
                 fpHigh[d] = fpHigh[n] &+ fpHigh[m]
+            // FCMEQ, packed single or double. Ordered equality treats
+            // signed zeros as equal and leaves every NaN lane clear.
+            case _ where op & 0xbfe0fc00 == 0x0e20e400 || op & 0xffe0fc00 == 0x4e60e400:
+                func equalFloats(_ lhs:Int,_ rhs:Int) -> Int {
+                    if op & 0x400000 != 0 {
+                        return Double(bitPattern:UInt64(truncatingIfNeeded:lhs)) ==
+                            Double(bitPattern:UInt64(truncatingIfNeeded:rhs)) ? -1 : 0
+                    }
+                    var result = 0
+                    for shift in [0,32] {
+                        let a = Float(bitPattern:UInt32(truncatingIfNeeded:lhs >> shift))
+                        let b = Float(bitPattern:UInt32(truncatingIfNeeded:rhs >> shift))
+                        if a == b { result |= 0xffffffff << shift }
+                    }
+                    return result
+                }
+                fp[d] = equalFloats(fp[n],fp[m])
+                fpHigh[d] = op & 0x40000000 != 0 ? equalFloats(fpHigh[n],fpHigh[m]) : 0
+            // UZP1/UZP2 .4S. Read both sources before writing an alias.
+            case _ where op & 0xffe0bc00 == 0x4e801800:
+                let shift = op & 0x4000 == 0 ? 0 : 32
+                func pair(_ r:Int) -> Int {
+                    ((fp[r] >> shift) & 0xffffffff) | ((fpHigh[r] >> shift) << 32)
+                }
+                let lo = pair(n), hi = pair(m)
+                fp[d] = lo
+                fpHigh[d] = hi
+            // XTN / XTN2 vD.4H/8H, vN.4S
+            case _ where op & 0xbffffc00 == 0x0e612800:
+                func pack(_ x:Int) -> Int { (x & 65535) | ((x >> 16) & 0xffff0000) }
+                let result = pack(fp[n]) | (pack(fpHigh[n]) << 32)
+                if op & 0x40000000 == 0 { fp[d] = result; fpHigh[d] = 0 }
+                else { fpHigh[d] = result }
+            // UMINV with unsigned 8/16/32-bit elements.
+            case _ where op & 0xbf3ffc00 == 0x2e31a800:
+                let width = 8 << (op >> 22 & 3), wide = op & 0x40000000 != 0
+                guard width < 32 || (width == 32 && wide) else { throw Stop("不正な UMINV 幅") }
+                let mask = (1 << width)-1
+                var minimum = mask
+                for shift in stride(from:0,to:64,by:width) {
+                    minimum = min(minimum,(fp[n] >> shift) & mask)
+                    if wide { minimum = min(minimum,(fpHigh[n] >> shift) & mask) }
+                }
+                fp[d] = minimum
+                fpHigh[d] = 0
             case _ where op & 0xbfe0fc00 == 0x2e208c00:
                 func equalBytes(_ left:Int,_ right:Int) -> Int {
                     let diff = left ^ right

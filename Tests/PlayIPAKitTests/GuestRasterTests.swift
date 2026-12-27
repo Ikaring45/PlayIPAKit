@@ -3,6 +3,39 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestRasterTests:XCTestCase {
+    func testInterpolationQualitiesAndTransparentEdges() throws {
+        var source = try XCTUnwrap(GuestRaster(width:2,height:1))
+        source.pixels = [255,0,0,255, 0,255,255,0]
+        for quality in 0...4 {
+            var target = try XCTUnwrap(GuestRaster(width:4,height:1))
+            target.draw(source,rect:[0,0,4,1],alpha:1,interpolation:quality)
+            if quality < 2 {
+                XCTAssertEqual(target.pixels,[255,0,0,255, 255,0,0,255, 0,0,0,0, 0,0,0,0])
+            } else {
+                // Fully transparent cyan must not tint partially visible red.
+                XCTAssertEqual(target.pixels,[255,0,0,255, 255,0,0,191, 255,0,0,64, 0,0,0,0])
+            }
+        }
+        var clipped = try XCTUnwrap(GuestRaster(width:2,height:1))
+        clipped.draw(source,rect:[-1,0,4,1],alpha:0.5,blend:17,flipX:true,mask:[128,255],interpolation:3)
+        XCTAssertEqual(clipped.pixels,[255,0,0,16, 255,0,0,96])
+    }
+
+    func testBilinearDownsamplingAndUnscaledCopy() throws {
+        var source = try XCTUnwrap(GuestRaster(width:2,height:2))
+        source.pixels = [255,0,0,255, 0,255,0,128, 0,0,255,0, 255,255,255,127]
+        var small = try XCTUnwrap(GuestRaster(width:1,height:1))
+        small.draw(source,rect:[0,0,1,1],alpha:1,interpolation:4)
+        XCTAssertEqual(small.pixels,[191,128,64,128])
+
+        var nearest = try XCTUnwrap(GuestRaster(width:2,height:2))
+        var high = nearest
+        let rect:[Double] = [0.25,0.25,2,2]
+        nearest.draw(source,rect:rect,alpha:1,flipY:true)
+        high.draw(source,rect:rect,alpha:1,flipY:true,interpolation:3)
+        XCTAssertEqual(high.pixels,nearest.pixels)
+    }
+
     func testStraightAlphaAndTransparentDestination() throws {
         var target = try XCTUnwrap(GuestRaster(width:2,height:1))
         target.pixels = [0,0,255,128, 255,255,255,0]

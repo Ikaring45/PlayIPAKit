@@ -1,4 +1,4 @@
-# PlayIPAKit 0.14
+# PlayIPAKit 0.15
 
 Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命令を解釈して、対応するアプリの画面を表示します。ボタンを押すとゲスト側の処理を実行します。外部ランチャーやゲスト専用の SDK は不要です。汎用の iOS 実行環境としては開発途中です。
 
@@ -11,7 +11,7 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.14.0 以降を選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.15.0 以降を選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 
@@ -24,6 +24,7 @@ MyApp.swift が ContentView() を呼んでいる場合は、ContentView.swift �
 
 | IPA | 使用する機能 | 期待する結果 |
 | --- | --- | --- |
+| Paint | UIKit、UIGraphicsImageRenderer と UIImageView | 白地に、上半分が赤で下半分が青の長方形を表示します |
 | Frames | UIKit、AVPlayerLayer と同梱 MP4 | 6秒の無音テスト映像を再生し、Pause と Resume で切り替えます |
 | Clip | UIKit、親ビューの clipsToBounds と CALayer.masksToBounds | 青いボタンの中央を押すたびに表示幅が198→326→198ポイントに変わります |
 | Trail | SwiftUI の4画面、入れ子の VStack、RailKit → RateKit | 運賃 JPY 210、予約・取消と3階層の往復 |
@@ -58,12 +59,19 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 
 ゲストの端末名とモデルは iPad 固定です。画面寸法は仮想的に390×844ポイント、3倍スケールとし、実機の寸法とは異なります。端末識別子は渡しません。ファイルと設定はセッション内で管理し、App Group は共有しません。Dispatch キューは逐次処理で、実際の並列動作や端末のメモリ状況は再現しません。ゲストのネットワーク通信は未対応です。動画は下記のローカル MP4 に限定しています。
 
+## 0.15 の画像読み込みと描画
+
+- [UIGraphicsImageRenderer](https://developer.apple.com/documentation/uikit/uigraphicsimagerenderer) のサイズと倍率を受け取り、ゲストの描画ブロックを同期実行します。出力した PNG を UIImage として返します。1面あたり各辺4,000画素、合計4,194,304画素まで、描画コンテキストは同時に4つまでです。
+- ビットマップへの描画は、8ビットの RGB または RGBA で非インターレースの PNG が対象です。拡大縮小、反転、着色、透明度、マスク、矩形の塗りつぶしと一部の合成モードを扱います。回転、広色域、ベクター画像や任意の Core Graphics 命令には対応していません。
+- .app と直下の .bundle の Assets.car を個別に検索します。名前空間付きの名前、倍率、画像アトラスの切り出し位置を読み、[LZFSE](https://developer.apple.com/documentation/compression/compression_lzfse) 形式のグレースケールとアルファの組み合わせ（GA8）の一部を復元します。未対応の形式は画像として返しません。カタログは1個24 MiB、合計32 MiB、64個までです。
+- [Paint の試験](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/paint.yml) では 4×2 画素の自作 PNG を 160×100 画素の中に拡大して描画します。ゲストが UIImageView に設定した画像を読み出し、透明な余白を含む全16,000画素を照合します。
+
 ## 0.14 のアドレス変換とローカル動画
 
 - [inet_addr と inet_aton](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/inet_addr.3.html) は IPv4 の数値表記をネットワークバイト順に変換します。1〜4個の要素と10進・8進・16進表記を扱い、16ビットと32ビットのバイト順変換にも対応します。アドレスの変換で外部への通信は発生しません。
 - ARM64 の FCCMP と FCCMPE で単精度と倍精度の条件比較とフラグ設定を行います。浮動小数点の例外トラップは未対応です。単精度レジスター間の FMOV も追加しました。
 - キー付き保存では、同じゲストセッション内でデータとカスタムオブジェクトの一部を復元できます。NSData に格納するのはセッション固有の識別子です。Apple のアーカイブファイルの読込や別セッションとの互換性はありません。ゲストの C++ 共有参照と弱参照の一部を処理します。
-- NSArray の比較ブロックによる並べ替えと、関連オブジェクトのコピーに対応しました。UIImage と UIImageView はアプリ直下または直下の .bundle にある単独の PNG を扱います。各辺4,000ピクセル、1枚4 MiB、合計8 MiB、512枚が上限です。Assets.car の画像は読み込めません。
+- NSArray の比較ブロックによる並べ替えと、関連オブジェクトのコピーに対応しました。UIImage と UIImageView はアプリ直下または直下の .bundle にある単独の PNG を扱います。各辺4,000ピクセル、1枚4 MiB、合計8 MiB、512枚が上限です。
 - メインの .app 直下から最大8本、合計16 MiBまでの MP4 をゲスト内に取り込みます。AVPlayer、AVPlayerItem、AVURLAsset と [AVPlayerLayer](https://developer.apple.com/documentation/avfoundation/avplayerlayer) の一部を扱います。表示は固定フレームで同時に2面までです。MP4 の構造とファイル内参照を確認し、再生時は一時フォルダーに固有のコピーを用意します。再生の終了処理でコピーを削除します。[外部のメディア参照](https://developer.apple.com/documentation/avfoundation/avassetreferencerestrictions/forbidall) は禁止しています。HLS、外部の動画、分割 MP4、再生位置の取得・シーク、再生終了やデコード状況のゲストへの通知には対応していません。
 - [Frames の試験](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/frames.yml) では自作のアプリから動画の再生、一時停止、再開を要求し、macOS 上の AVPlayer から時間の離れた3フレームを読み取ります。収録した無音テスト映像は次のコマンドで生成しました。
 

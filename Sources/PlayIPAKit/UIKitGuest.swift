@@ -51,6 +51,7 @@ final class UIKitGuest {
     var processInfo = 0, notificationCenter = 0, application = 0
     var collection = Collections()
     var pictures = [Int:GuestPicture]()
+    var pictureLayouts = [Int:PictureLayout]()
     var namedImages = [String:Int]()
     var catalogs = [String:GuestCatalog]()
     var attemptedCatalogs = Set<String>()

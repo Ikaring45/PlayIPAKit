@@ -22,7 +22,8 @@ struct GuestRaster {
     }
 
     mutating func draw(_ source:GuestRaster,rect:[Double],alpha:Double,blend:Int = 0,
-                       flipX:Bool = false,flipY:Bool = false,mask:[UInt8]? = nil,antialias:Bool = false) {
+                       flipX:Bool = false,flipY:Bool = false,mask:[UInt8]? = nil,antialias:Bool = false,
+                       interpolation:Int = 0) {
         guard rect.count == 4, rect.allSatisfy({ $0.isFinite }), rect[2] > 0, rect[3] > 0,
               alpha.isFinite, alpha >= 0, pixels.count == width*height*4,
               source.pixels.count == source.width*source.height*4,
@@ -37,24 +38,59 @@ struct GuestRaster {
         let top = edge(rect[1],height), bottom = edge(rect[1]+rect[3],height,end:true)
         guard left < right, top < bottom else { return }
         let opacity = min(1,alpha)
-        func sample(_ p:Int,_ axis:Int,_ length:Int) -> Int {
+        let bilinear = (2...4).contains(interpolation) &&
+            (rect[2] != Double(source.width) || rect[3] != Double(source.height))
+        typealias Sample = (first:Int,second:Int,fraction:Double)
+        func sample(_ p:Int,_ axis:Int,_ length:Int,_ step:Int) -> Sample {
             let t = (Double(p)+0.5-rect[axis])/rect[axis+2]
-            let v = Int(min(Double(length-1),max(0,t*Double(length))))
-            return (axis == 0 ? flipX : flipY) ? length-1-v : v
+            let flipped = axis == 0 ? flipX : flipY
+            // The first source pixel is centered half a pixel inside the image.
+            let position = t*Double(length) - (bilinear ? 0.5 : 0)
+            let bounded = min(Double(length-1),max(0,position))
+            let i = Int(bounded), j = min(length-1,i+1)
+            let first = flipped ? length-1-i : i
+            let second = flipped ? length-1-j : j
+            return (first*step,second*step,bilinear ? bounded-Double(i) : 0)
+        }
+        func color(_ column:Sample,_ row:Sample) -> SIMD4<Double> {
+            let s = row.first+column.first
+            let x = column.fraction, y = row.fraction
+            if x == 0 && y == 0 {
+                return SIMD4(Double(source.pixels[s]),Double(source.pixels[s+1]),
+                             Double(source.pixels[s+2]),Double(source.pixels[s+3]))
+            }
+            // Weight RGB by alpha before interpolation to prevent invisible
+            // colors bleeding into edges. Convert to straight RGBA just once.
+            let r = row.first+column.second
+            let b = row.second+column.first
+            let br = row.second+column.second
+            let w0 = Double(source.pixels[s+3])*(1-x)*(1-y)
+            let w1 = Double(source.pixels[r+3])*x*(1-y)
+            let w2 = Double(source.pixels[b+3])*(1-x)*y
+            let w3 = Double(source.pixels[br+3])*x*y
+            let total = w0+w1+w2+w3
+            guard total > 0 else { return .zero }
+            func channel(_ c:Int) -> Double {
+                let top = Double(source.pixels[s+c])*w0 + Double(source.pixels[r+c])*w1
+                let bottom = Double(source.pixels[b+c])*w2 + Double(source.pixels[br+c])*w3
+                return min(255,(top+bottom)/total)
+            }
+            return SIMD4(channel(0),channel(1),channel(2),min(255,total))
         }
         func overlap(_ p:Int,_ axis:Int) -> Double {
             let begin = max(rect[axis],Double(p))
             return max(0,min(rect[axis]+rect[axis+2],Double(p+1))-begin)
         }
-        let columns = (left..<right).map { sample($0,0,source.width)*4 }
+        let columns = (left..<right).map { sample($0,0,source.width,4) }
         for y in top..<bottom {
-            let row = sample(y,1,source.height)*source.width*4
+            let row = sample(y,1,source.height,source.width*4)
             for x in left..<right {
-                let s = row+columns[x-left], d = (y*width+x)*4
+                let d = (y*width+x)*4
                 var coverage = mask.map { Double($0[d/4])/255 } ?? 1
                 if antialias { coverage *= overlap(x,0)*overlap(y,1) }
                 if coverage == 0 { continue }
-                let a = opacity*Double(source.pixels[s+3])
+                let rgba = color(columns[x-left],row)
+                let a = opacity*rgba[3]
                 if blend != 0 {
                     // Porter-Duff in straight RGBA. Masks affect only the
                     // clipped region, including transparent source pixels.
@@ -72,7 +108,7 @@ struct GuestRaster {
                     let fromSource = src*coverage, fromDest = dst*coverage + da*(1-coverage)
                     let sum = fromSource+fromDest
                     for c in 0..<3 {
-                        let v = Double(source.pixels[s+c])*fromSource + Double(pixels[d+c])*fromDest
+                        let v = rgba[c]*fromSource + Double(pixels[d+c])*fromDest
                         pixels[d+c] = sum == 0 ? 0 : UInt8(min(255,(v/sum).rounded()))
                     }
                     pixels[d+3] = UInt8(min(255,sum.rounded()))
@@ -84,7 +120,7 @@ struct GuestRaster {
                 let mix = a*coverage/combined
                 for c in 0..<3 {
                     let old = Double(pixels[d+c])
-                    pixels[d+c] = UInt8((old + (Double(source.pixels[s+c])-old)*mix).rounded())
+                    pixels[d+c] = UInt8((old + (rgba[c]-old)*mix).rounded())
                 }
                 pixels[d+3] = UInt8(combined.rounded())
             }

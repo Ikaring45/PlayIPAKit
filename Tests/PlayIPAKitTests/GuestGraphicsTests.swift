@@ -111,6 +111,33 @@ final class GuestGraphicsTests:XCTestCase {
         XCTAssertEqual(canvas.pixels,[255,0,0,64, 0,0,0,0])
     }
 
+    func testAnimatedImageFreezesFrameListAndLoops() throws {
+        let (g,_) = try example()
+        let images = try g.make("NSMutableArray")
+        var refs = [Int]()
+        for value:UInt8 in [10,20,30] {
+            var raster = try XCTUnwrap(GuestRaster(width:1,height:1))
+            raster.pixels = [0,0,0,value]
+            refs.append(try g.registerPicture(raster,scale:1))
+        }
+        g.collection.arrays[images] = refs
+        g.cpu.fp[0] = Int(0.75.bitPattern)
+        XCTAssertTrue(try g.foundation("animatedImageWithImages:duration:",0,"UIImage",images))
+        let ref = g.cpu.x[0]
+        g.collection.arrays[images] = []
+        let animated = try XCTUnwrap(g.pictures[ref])
+        XCTAssertEqual(animated.frames.count,3)
+        XCTAssertEqual(animated.frameIndex(elapsed:0.249),0)
+        XCTAssertEqual(animated.frameIndex(elapsed:0.25),1)
+        XCTAssertEqual(animated.frameIndex(elapsed:0.5),2)
+        XCTAssertEqual(animated.frameIndex(elapsed:0.75),0)
+        XCTAssertEqual(animated.frameIndex(elapsed:1.25),2)
+        XCTAssertTrue(try g.foundation("images",ref,"UIImage",0))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],refs)
+        XCTAssertTrue(try g.foundation("animatedImageWithImages:duration:",0,"UIImage",images))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
     func testTintPreservesCoverageAndOriginal() throws {
         let (g,_) = try example()
         var source = try XCTUnwrap(GuestRaster(width:1,height:1))

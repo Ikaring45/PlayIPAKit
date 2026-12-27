@@ -915,6 +915,25 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],0)
     }
 
+    func testStringClassIsNotAStringInCollections() throws {
+        let g = try guest()
+        let cls = 16384
+        g.image.imports[cls] = "_OBJC_CLASS_$_NSString"
+        let array = try g.make("NSArray")
+        let a = try g.make("NSString"), b = try g.make("NSString")
+        g.stringValues[a] = "name"
+        g.stringValues[b] = "name"
+        g.collection.arrays[array] = [cls,a,cls,b]
+        XCTAssertTrue(try g.foundation("setWithArray:",0,"NSSet",array))
+        let set = g.cpu.x[0]
+        XCTAssertEqual(g.collection.arrays[set],[cls,a])
+        XCTAssertTrue(try g.foundation("containsObject:",set,"NSSet",b))
+        XCTAssertEqual(g.cpu.x[0],1)
+        g.collection.arrays[array] = [a]
+        XCTAssertTrue(try g.foundation("containsObject:",array,"NSArray",cls))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
     func testSimpleGuestComparison() throws {
         let g = try guest()
         let format = try g.make("NSString"), key = try g.make("NSString")

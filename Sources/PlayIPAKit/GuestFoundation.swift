@@ -92,7 +92,11 @@ extension UIKitGuest {
         if kind == "NSURLSessionConfiguration" { return try configurationCall(selector,object,arg) }
         if kind.hasPrefix("BG") || kind == "UIApplication", try backgroundCall(selector,object,kind,arg) { return true }
         let second = cpu.x[3]
+        func classReference(_ item:Int) -> Bool {
+            classes[item] != nil || image.imports[item]?.hasPrefix("_OBJC_CLASS_$_") == true
+        }
         func key(_ id:Int) throws -> String {
+            if classReference(id) { return "p" + String(id) }
             if let symbol = image.imports[id], let name = Self.changeKeys[symbol] { return "s"+name }
             if let number = try numberValue(id) { return "n" + String(number) }
             if classIDs[type(id)] != nil || classes[id] != nil { return "p" + String(id) }
@@ -146,6 +150,8 @@ extension UIKitGuest {
             throw Stop("未対応の Info.plist 値")
         }
         func setKey(_ item:Int) throws -> String {
+            // A class object can have the same type name as a string instance.
+            if classReference(item) { return "p" + String(item) }
             if type(item) == "NSString" { return "s" + (try text(item)) }
             if let number = try numberValue(item) { return "n" + String(number) }
             return "p" + String(item)
@@ -1523,6 +1529,7 @@ extension UIKitGuest {
              ("NSMutableSet","containsObject:"), ("NSSet","containsObject:"):
             let index = try collection.arrays[object,default:[]].firstIndex { value in
                 if value == arg { return true }
+                if classReference(value) || classReference(arg) { return false }
                 if type(value) == "NSString", type(arg) == "NSString" { return try text(value) == text(arg) }
                 if let number = try numberValue(value) { return try number == numberValue(arg) }
                 return false

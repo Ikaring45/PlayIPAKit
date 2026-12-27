@@ -271,6 +271,106 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],1)
     }
 
+    func testGuestTaskDataAliases() throws {
+        let g = try guest()
+        g.image.imports = [4096:"_mach_task_self_",4104:"_mach_task_self_",4112:"_mach_task_self_"]
+        g.image.relocated = [4096:4096,4104:4104] // 4112 is a stub.
+        try g.installGuestTask()
+        let slot = try g.cpu.read(4096,8)
+        let task = try g.cpu.read(slot,4)
+        XCTAssertNotEqual(task,0)
+        XCTAssertEqual(try g.cpu.read(4104,8),slot)
+        XCTAssertTrue(g.image.relocated[4112] == nil)
+        let size = g.cpu.heap.count
+        try g.installGuestTask()
+        XCTAssertEqual(g.cpu.heap.count,size)
+        XCTAssertEqual(try g.cpu.read(4096,8),slot)
+        XCTAssertEqual(try g.cpu.read(4104,8),slot)
+        try g.dispatch("_mach_task_self")
+        XCTAssertEqual(g.cpu.x[0],task)
+    }
+
+    func testGuestTaskExceptionPorts() throws {
+        let g = try guest()
+        try g.installGuestTask()
+        try g.dispatch("_mach_task_self")
+        let cpu = g.cpu, task = g.cpu.x[0]
+        let base = try cpu.reserve(5*12), canary = 0x5a5aa5a5
+        // Each output word has a guard on either side. Only scalar arguments are 32-bit.
+        let slots = (0..<5).map { base + 12*$0 + 4 }
+        func prepare(_ name:Int,_ mask:Int,_ capacity:Int) throws {
+            cpu.x[0] = name | (1 << 40)
+            cpu.x[1] = mask | (1 << 48)
+            for (index,slot) in slots.enumerated() {
+                cpu.x[index+2] = slot
+                for offset in [-4,0,4] { try cpu.write(slot+offset,canary,4) }
+            }
+            try cpu.write(slots[1],capacity,4)
+        }
+        func check(_ status:Int,_ expected:[Int]) throws {
+            try g.dispatch("_task_get_exception_ports")
+            XCTAssertEqual(cpu.x[0],status)
+            for (slot,value) in zip(slots,expected) {
+                XCTAssertEqual(try cpu.read(slot-4,4),canary)
+                XCTAssertEqual(try cpu.read(slot,4),value)
+                XCTAssertEqual(try cpu.read(slot+4,4),canary)
+            }
+        }
+        for mask in [0x42,0x3ffe] {
+            try prepare(task,mask,4)
+            try check(0,[mask,1,0,0,0])
+        }
+        for (mask,capacity) in [(0,4),(0x42,0)] {
+            try prepare(task,mask,capacity)
+            try check(0,[canary,0,canary,canary,canary])
+        }
+        for (name,mask) in [(task ^ 1,0x42),(task,0x43),(task,0x4000)] {
+            try prepare(name,mask,4)
+            try check(4,[canary,4,canary,canary,canary])
+        }
+        for register in 2...6 {
+            try prepare(task,0x42,1)
+            cpu.x[register] = 1
+            XCTAssertThrowsError(try g.dispatch("_task_get_exception_ports"))
+        }
+    }
+
+    func testGuestExceptionGroupsAndTruncation() throws {
+        let g = try guest(), cpu = g.cpu
+        g.guestTask.actions[3] = GuestTask.Action(port:0x302,behavior:1,flavor:6)
+        g.guestTask.actions[6] = g.guestTask.actions[3]
+        let table = try cpu.reserve(80)
+        func query(_ capacity:Int) throws {
+            cpu.x[0] = g.guestTask.name
+            cpu.x[1] = 0x5a  // bits 1, 3, 4 and 6
+            for i in 0..<5 { cpu.x[i+2] = table+i*16 }
+            try cpu.write(table+16,capacity,4)
+            try cpu.write(table+4,0x12345678,4)
+            try g.dispatch("_task_get_exception_ports")
+            XCTAssertEqual(cpu.x[0],0)
+            XCTAssertEqual(try cpu.read(table,4),0x12)
+            XCTAssertEqual(try cpu.read(table+16,4),capacity)
+        }
+        try query(1)
+        XCTAssertEqual(try cpu.read(table+4,4),0x12345678)
+        try query(2)
+        XCTAssertEqual(try cpu.read(table+4,4),0x48)
+        XCTAssertEqual(try cpu.read(table+36,4),0x302)
+        XCTAssertEqual(try cpu.read(table+52,4),1)
+        XCTAssertEqual(try cpu.read(table+68,4),6)
+    }
+
+    func testGuestProxySettingsAreIsolated() throws {
+        let g = try guest()
+        try g.dispatch("_CFNetworkCopySystemProxySettings")
+        let first = g.cpu.x[0]
+        XCTAssertEqual(g.type(first),"NSDictionary")
+        try g.dispatch("_CFDictionaryGetCount")
+        XCTAssertEqual(g.cpu.x[0],0)
+        try g.dispatch("_CFNetworkCopySystemProxySettings")
+        XCTAssertNotEqual(g.cpu.x[0],first)
+    }
+
     func testGuestTimeOfDay() throws {
         let g = try guest()
         let slot = try g.cpu.reserve(32)
@@ -366,14 +466,16 @@ final class GuestRuntimeTests: XCTestCase {
             try g.dispatch("_pthread_mutex_" + op)
             return g.cpu.x[0]
         }
-        XCTAssertThrowsError(try call("lock"))
+        XCTAssertEqual(try call("lock"),22)
+        XCTAssertTrue(g.mutexDepth[lock] == nil)
         try g.cpu.write(lock,0x32aaaba7,8)
         XCTAssertEqual(try call("lock"),0)
         XCTAssertEqual(try call("trylock"),16)
         XCTAssertEqual(try call("destroy"),16)
         XCTAssertEqual(try call("unlock"),0)
         XCTAssertEqual(try call("destroy"),0)
-        XCTAssertThrowsError(try call("lock"))
+        XCTAssertEqual(try call("lock"),22)
+        XCTAssertTrue(g.mutexDepth[lock] == nil)
         try g.cpu.write(lock,0x32aaaba2,8)
         XCTAssertEqual(try call("trylock"),0)
         XCTAssertEqual(try call("lock"),0)

@@ -30,6 +30,7 @@ final class UIKitGuest {
     var processInfo = 0, notificationCenter = 0, application = 0
     var collection = Collections()
     let sql = GuestSQLite()
+    var guestTask = GuestTask()
     struct Observer {
         let activities:Int, repeats:Bool, order:Int, callback:Int, context:Int
     }
@@ -864,6 +865,12 @@ final class UIKitGuest {
                 guard classes[cls] != nil else { break }
                 cls = try image.load(cls &+ 8)
             }
+        case "_CFNetworkCopySystemProxySettings":
+            // This guest has no system proxy. Session overrides stay on the
+            // corresponding NSURLSessionConfiguration and never affect others.
+            let snapshot = try make("NSDictionary")
+            collection.dictionaries[snapshot] = [:]
+            cpu.x[0] = snapshot
         case "_CFDictionaryApplyFunction":
             guard let values = collection.dictionaries[id], cpu.x[1] != 0, initializationDepth < 32 else {
                 throw Stop("CFDictionary の列挙範囲外")
@@ -1329,7 +1336,11 @@ final class UIKitGuest {
                 case 0x32aaaba7,0x32aaaba3: break
                 case 0x32aaaba1: checkedMutexes.insert(id)
                 case 0x32aaaba2: recursiveMutexes.insert(id)
-                default: throw Stop("未登録の pthread_mutex")
+                default:
+                    // A readable but uninitialized mutex has no lock state.
+                    // Return Darwin EINVAL; do not acquire or create it.
+                    cpu.x[0] = 22
+                    return
                 }
                 mutexDepth[id] = 0
             }
@@ -1926,6 +1937,8 @@ final class UIKitGuest {
             cpu.fp[0] = Int(truncatingIfNeeded:ProcessInfo.processInfo.systemUptime.bitPattern)
         case "_mach_absolute_time","_mach_continuous_time","_mach_approximate_time","_mach_continuous_approximate_time":
             cpu.x[0] = Int(truncatingIfNeeded:DispatchTime.now().uptimeNanoseconds)
+        case "_mach_task_self": cpu.x[0] = guestTask.name
+        case "_task_get_exception_ports": try guestTask.query(cpu)
         case "_mach_timebase_info":
             try cpu.write(id,1,4)
             try cpu.write(id &+ 4,1,4)
@@ -2166,6 +2179,7 @@ final class UIKitGuest {
         let bundleKeys = ["_kCFBundleVersionKey":"CFBundleVersion","_kCFBundleNameKey":"CFBundleName",
                           "_kCFBundleExecutableKey":"CFBundleExecutable","_kCFBundleIdentifierKey":"CFBundleIdentifier"]
         try installEmptyCollections()
+        try installGuestTask()
         var constants = ["_UIWindowSceneSessionRoleApplication":role]
         for (site,symbol) in image.imports {
             if let key = bundleKeys[symbol], constants[symbol] == nil {

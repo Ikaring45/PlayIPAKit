@@ -10,6 +10,7 @@ final class SwiftUIRuntime {
     // still arena-backed and reclaimed with the rest of the guest.
     static let immortalRefCounts = Int(bitPattern:0x80000004ffffffff)
     var staticObjects = [Int:Int]()
+    var identityBox:(metadata:Int,witness:Int,source:Int)?
     var nativeCounts = [Int:Int]()
     func updateNativeCount(_ ref:Int,by amount:Int) {
         guard let count = nativeCounts[ref] else { return }
@@ -335,6 +336,24 @@ extension UIKitGuest {
             try cpu.write(x[8],value,8)
         case "_$ss21_findStringSwitchCase5cases6stringSiSays06StaticB0VG_SStF":
             cpu.x[0] = try staticStringCase(in:x[0],matching:swiftString(x[1],x[2]))
+        case "PlayIPA.anyHashableCopy":
+            _ = try hashableIdentity(at:x[1])
+            let words = try (0..<5).map { try cpu.read(x[1] &+ (8*$0),8) }
+            for (i,word) in words.enumerated() { try cpu.write(x[0] &+ (8*i),word,8) }
+        case "PlayIPA.anyHashableDestroy":
+            // Like other guest existential values, storage lives in the session arena.
+            _ = try hashableIdentity(at:x[0])
+        case "_$ss11AnyHashableV13_rawHashValue4seedS2i_tF":
+            _ = try hashableIdentity(at:x[20])
+            try hashableIdentityOperation("PlayIPA.hashableSeeded")
+        case "_$ss11AnyHashableV2eeoiySbAB_ABtFZ":
+            cpu.x[0] = try hashableIdentity(at:x[0]) == hashableIdentity(at:x[1]) ? 1 : 0
+        case "PlayIPA.hashableCanonical", "PlayIPA.hashableEqual",
+             "PlayIPA.hashableValue", "PlayIPA.hashableCombine",
+             "PlayIPA.hashableSeeded", "PlayIPA.hashableBase":
+            try hashableIdentityOperation(symbol)
+        case "_$ss11AnyHashableVyABxcSHRzlufC":
+            try boxHashableObject(at:x[0],metadata:x[1],conformance:x[2],into:x[8])
         case "_swift_initStackObject":
             let p = x[1]
             guard knownHeapMetadata(x[0]), p & 7 == 0, p >= cpu.low, p >= x[31],
@@ -347,6 +366,16 @@ extension UIKitGuest {
             try cpu.write(p+8,5,8)
             ui.nativeCounts[p] = 1
             cpu.x[0] = p
+        case "_swift_setDeallocating":
+            let p = x[0]
+            guard ui.nativeCounts[p] == 1, p >= cpu.low, p <= cpu.low+cpu.stack.count-16,
+                  try cpu.read(p+8,8) == 5 else {
+                throw Stop("Swift スタックオブジェクトの最後の参照を確認できません")
+            }
+            // decrementFromOneNonAtomic marks the header as deinitializing.
+            // The caller still owns the stack bytes and runs the destructor.
+            try cpu.write(p+8,(1 << 32) | 5,8)
+            ui.nativeCounts[p] = 0
         case "_swift_verifyEndOfLifetime":
             guard x[0] >= cpu.low, ui.nativeCounts[x[0]] == 0 else {
                 throw Stop("Swift スタックオブジェクトが解放されていません")

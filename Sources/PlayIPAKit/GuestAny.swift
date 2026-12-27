@@ -5,6 +5,33 @@ extension UIKitGuest {
     // witness-table pointer. An import slot cannot double as this record:
     // adding one word to a GOT entry would alias the next imported symbol.
     func installAnyMetadata() throws {
+        // Swift obtains the value witness table one word before the
+        // AnyHashable metadata address. Never interpret adjacent imports as
+        // value witnesses. Route direct table imports to the same record.
+        let hashType = "_$ss11AnyHashableVN", hashTable = "_$ss11AnyHashableVWV"
+        var hashRecord:Int?
+        for (slot,name) in image.imports where image.relocated[slot] == slot &&
+            (name == hashType || name == hashTable) {
+            let record:Int
+            if let existing = hashRecord { record = existing }
+            else {
+                record = try make("Swift.AnyHashable.Type")
+                hashRecord = record
+                let table = record+128
+                try cpu.write(record,table,8)
+                try cpu.write(record+8,0x200,8)
+                image.imports[record+8] = hashType
+                for (i,op) in ["BoxCopy","Destroy","Copy","Copy","Copy","Copy","GetTag","SetTag"].enumerated() {
+                    let entry = record+256+8*i
+                    image.imports[entry] = "PlayIPA.anyHashable" + op
+                    try cpu.write(table+8*i,entry,8)
+                }
+                try cpu.write(table+64,40,8)
+                try cpu.write(table+72,40,8)
+                try cpu.write(table+80,0x30007,4)
+            }
+            image.relocated[slot] = record + (name == hashType ? 8 : 128)
+        }
         var tables = [String:Int]()
         for (slot,name) in image.imports where image.relocated[slot] == slot &&
             (name == "_$sBOWV" || name == "_$sBoWV") {
@@ -88,7 +115,7 @@ extension UIKitGuest {
     }
 
     func guestObjectType(_ object:Int) throws -> Int {
-        let kind = namedColors.contains(object) ? "UIColor" : type(object)
+        let kind = isStableBlock(object) ? "NSBlock" : (namedColors.contains(object) ? "UIColor" : type(object))
         // Objective-C class records do not have a Swift value witness pointer
         // at offset -8. Use guest metadata even for image-defined classes.
         if let metadata = ui.bridgedClasses[kind] { return metadata }
@@ -98,7 +125,7 @@ extension UIKitGuest {
                 return try importedClassMetadata(cls)
             }
         }
-        guard classIDs[kind] != nil || ["NSNull","NSString","NSNumber","NSArray","NSDictionary","NSSet"].contains(kind)
+        guard classIDs[kind] != nil || ["NSNull","NSString","NSNumber","NSArray","NSDictionary","NSSet","NSBlock"].contains(kind)
         else { throw Stop("未対応のゲスト型 " + kind) }
         let storage = try make("Swift.ObjectMetadata")
         let metadata = storage + 8
@@ -132,6 +159,87 @@ extension UIKitGuest {
         try cpu.write(table+72,8,8)
         try cpu.write(table+80,optional ? 0x210007 : 0x10007,4)
         if optional { try cpu.write(table+88,tag,8) }
+    }
+
+    // A guest-only specialization of the five-word AnyHashable existential.
+    // For NSObject identity keys the payload is a single reference. Preserve
+    // its type and its Hashable conformance across bitwise moves by Swift.
+    func boxHashableObject(at source:Int,metadata:Int,conformance:Int,into dest:Int) throws {
+        let object = try cpu.read(source,8)
+        guard metadata == ui.bridgedClasses["NSObject"],
+              image.imports[conformance] == "_$sSo8NSObjectCSH10ObjectiveCMc",
+              isStableBlock(object) || type(object) == "NSObject" else {
+            throw Stop("未対応の AnyHashable キーです")
+        }
+        if ui.identityBox == nil {
+            // The NSObject Hashable conformance is the input to the
+            // initializer, not the witness table for _AnyHashableBox.
+            let record = try make("Swift.IdentityBox")
+            try installReferenceTable(record)
+            try cpu.write(record+8,0x200,8)
+            let witness = record+256
+            let operations = ["Canonical","Equal","Value","Combine","Seeded","Base"]
+            for (i,op) in operations.enumerated() {
+                let thunk = record+384+8*i
+                image.imports[thunk] = "PlayIPA.hashable" + op
+                try cpu.write(witness+8*(i+1),thunk,8)
+            }
+            ui.identityBox = (record+8,witness,metadata)
+        }
+        try writeIdentityBox(object,into:dest)
+    }
+
+    private func writeIdentityBox(_ object:Int,into dest:Int) throws {
+        guard let box = ui.identityBox, dest & 7 == 0, (dest >= cpu.low && dest <= cpu.low+cpu.stack.count-40) ||
+              (dest >= cpu.heapBase && dest <= cpu.heapBase+cpu.heap.count-40) else {
+            throw Stop("AnyHashable の出力先が不正です")
+        }
+        try cpu.write(dest,object,8)
+        try cpu.write(dest+8,0,8)
+        try cpu.write(dest+16,0,8)
+        try cpu.write(dest+24,box.metadata,8)
+        try cpu.write(dest+32,box.witness,8)
+    }
+
+    func hashableIdentity(at address:Int) throws -> Int {
+        guard let box = ui.identityBox, try cpu.read(address &+ 24,8) == box.metadata,
+              try cpu.read(address &+ 32,8) == box.witness else { throw Stop("AnyHashable の型が不正です") }
+        let object = try cpu.read(address,8)
+        guard isStableBlock(object) || type(object) == "NSObject" else {
+            throw Stop("AnyHashable の参照が不正です")
+        }
+        return object
+    }
+
+    func hashableIdentityOperation(_ symbol:String) throws {
+        let x = cpu.x
+        guard let box = ui.identityBox else { throw Stop("AnyHashable の型がありません") }
+        let object = try cpu.read(x[20],8)
+        guard isStableBlock(object) || type(object) == "NSObject" else {
+            throw Stop("AnyHashable の参照が不正です")
+        }
+        switch symbol {
+        case "PlayIPA.hashableCanonical":
+            try writeIdentityBox(object,into:x[8])
+        case "PlayIPA.hashableEqual":
+            if try cpu.read(x[0] &+ 24,8) != box.metadata { cpu.x[0] = 2 }
+            else { cpu.x[0] = try hashableIdentity(at:x[0]) == object ? 1 : 0 }
+        case "PlayIPA.hashableCombine":
+            var hasher = try guestHasher(at:x[0])
+            hasher.combine(object)
+            try storeHasher(hasher,at:x[0])
+        case "PlayIPA.hashableSeeded","PlayIPA.hashableValue":
+            var hasher = Hasher()
+            if symbol == "PlayIPA.hashableSeeded", x[0] != 0 { hasher.combine(x[0]) }
+            hasher.combine(object)
+            cpu.x[0] = hasher.finalize()
+        case "PlayIPA.hashableBase":
+            try cpu.write(x[8],object,8)
+            try cpu.write(x[8] &+ 8,0,8)
+            try cpu.write(x[8] &+ 16,0,8)
+            try cpu.write(x[8] &+ 24,box.source,8)
+        default: throw Stop("未対応の AnyHashable 操作です")
+        }
     }
 
     // The last word of an Any containing Optional<AnyObject>.none is

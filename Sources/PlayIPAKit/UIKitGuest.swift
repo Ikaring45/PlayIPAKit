@@ -112,6 +112,16 @@ final class UIKitGuest {
     var inBackgroundBlock = false
     private var byrefCounts = [Int:Int]()
     private var blockCounts = [Int:Int]()
+    // Foundation containers live for the guest session. Keep a single
+    // additional owner for each heap block retained in those containers.
+    private var collectionBlocks = Set<Int>()
+    @discardableResult
+    func collectionElement(_ ref:Int) -> Int {
+        if let count = blockCounts[ref], collectionBlocks.insert(ref).inserted {
+            blockCounts[ref] = count+1
+        }
+        return ref
+    }
     func isStableBlock(_ ref:Int) -> Bool {
         blockCounts[ref] != nil || image.imports[ref] == "__NSConcreteGlobalBlock"
     }
@@ -1267,7 +1277,7 @@ final class UIKitGuest {
                   ui.bridgedClasses.values.contains(dynamic) || ui.existentialTypes.values.contains(dynamic) || ui.constrainedTypes[dynamic] != nil
             else { throw Stop("未対応の Swift キャスト元") }
             let object = try cpu.read(source,8)
-            guard object != 0, type(object) != "?" else { throw Stop("Swift キャスト元が無効です") }
+            guard object != 0, type(object) != "?" || isStableBlock(object) else { throw Stop("Swift キャスト元が無効です") }
             let success:Bool
             if let proto = ui.swiftProtocols[target] {
                 let metadata = try guestObjectType(object)

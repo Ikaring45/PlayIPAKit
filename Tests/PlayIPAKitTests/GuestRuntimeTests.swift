@@ -2496,6 +2496,19 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.collection.arrays[list],[other,wanted,other])
     }
 
+    func testTimeZoneAbbreviationAndUnknownValue() throws {
+        let g = try guest(), name = try g.make("NSString")
+        g.stringValues[name] = "GMT"
+        XCTAssertTrue(try g.foundation("timeZoneWithAbbreviation:",0,"NSTimeZone",name))
+        let zone = g.cpu.x[0]
+        XCTAssertEqual(g.type(zone),"NSTimeZone")
+        XCTAssertTrue(try g.foundation("secondsFromGMT",zone,"NSTimeZone",0))
+        XCTAssertEqual(g.cpu.x[0],0)
+        g.stringValues[name] = "NOT-A-ZONE"
+        XCTAssertTrue(try g.foundation("timeZoneWithAbbreviation:",0,"NSTimeZone",name))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
     func testGlobalBlockKeysKeepPointerIdentity() throws {
         let g = try guest(), cpu = g.cpu
         let keys = try cpu.reserve(16), values = try cpu.reserve(16)

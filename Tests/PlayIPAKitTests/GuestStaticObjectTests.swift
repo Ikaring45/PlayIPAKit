@@ -111,6 +111,32 @@ final class GuestStaticObjectTests: XCTestCase {
         XCTAssertThrowsError(try find(g,p,"é"))
     }
 
+    func testAnyHashableCarriesBlockIdentityAndRejectsUnknownConformances() throws {
+        let g = try guest(), cpu = g.cpu
+        let cls = 0x8000, witness = 0x8010, block = 0x8020
+        g.image.imports[cls] = "_OBJC_CLASS_$_NSObject"
+        g.image.imports[witness] = "_$sSo8NSObjectCSH10ObjectiveCMc"
+        g.image.imports[block] = "__NSConcreteGlobalBlock"
+        let metadata = try g.importedClassMetadata(cls)
+        let source = try cpu.reserve(8), dest = cpu.x[31]+32
+        try cpu.write(source,block,8)
+        try cpu.write(dest+40,55,8)
+        cpu.x[8] = dest
+        cpu.x[0] = source
+        cpu.x[1] = metadata
+        cpu.x[2] = witness
+        try g.dispatch("_$ss11AnyHashableVyABxcSHRzlufC")
+        XCTAssertEqual(try cpu.read(dest,8),block)
+        XCTAssertEqual(try cpu.read(dest+24,8),g.ui.identityBox?.metadata)
+        XCTAssertEqual(try cpu.read(dest+32,8),g.ui.identityBox?.witness)
+        XCTAssertEqual(try g.hashableIdentity(at:dest),block)
+        XCTAssertEqual(try cpu.read(dest+40,8),55)
+        XCTAssertThrowsError(try g.boxHashableObject(at:source,metadata:metadata,conformance:1,into:dest))
+        XCTAssertThrowsError(try g.boxHashableObject(at:source,metadata:metadata,conformance:witness,into:cpu.low+cpu.stack.count-32))
+        try cpu.write(source,0,8)
+        XCTAssertThrowsError(try g.boxHashableObject(at:source,metadata:metadata,conformance:witness,into:dest))
+    }
+
     func testStackObjectUsesCallerStorageAndCanReuseTheSlot() throws {
         let g = try guest(), cpu = g.cpu
         let p = cpu.x[31]+32, metadata = try g.make("Swift.Type")+8
@@ -130,6 +156,24 @@ final class GuestStaticObjectTests: XCTestCase {
             try g.dispatch("_swift_verifyEndOfLifetime")
             XCTAssertNil(g.ui.nativeCounts[p])
         }
+    }
+
+    func testSetDeallocatingRequiresLastStackReference() throws {
+        let g = try guest(), cpu = g.cpu
+        let p = cpu.x[31]+32
+        cpu.x[0] = try g.make("Swift.Type")+8
+        cpu.x[1] = p
+        try g.dispatch("_swift_initStackObject")
+        try g.dispatch("_swift_retain")
+        XCTAssertThrowsError(try g.dispatch("_swift_setDeallocating"))
+        XCTAssertEqual(try cpu.read(p+8,8),5)
+        try g.dispatch("_swift_release")
+        try g.dispatch("_swift_setDeallocating")
+        XCTAssertEqual(try cpu.read(p+8,8),0x100000005)
+        XCTAssertEqual(g.ui.nativeCounts[p],0)
+        XCTAssertThrowsError(try g.dispatch("_swift_setDeallocating"))
+        try g.dispatch("_swift_verifyEndOfLifetime")
+        XCTAssertNil(g.ui.nativeCounts[p])
     }
 
     func testInvalidStackStorageDoesNotSpillIntoOtherFramesOrHeap() throws {

@@ -1,9 +1,9 @@
 import Foundation
 
 enum GuestDictionaryLayout: Equatable {
-    case stringArray, stringAny, nsStringKeyAny
-    var keyStride:Int { self == .nsStringKeyAny ? 8 : 16 }
-    var valueStride:Int { self == .stringArray ? 8 : 32 }
+    case stringArray, stringAny, nsStringKeyAny, hashableBlock
+    var keyStride:Int { self == .hashableBlock ? 40 : (self == .nsStringKeyAny ? 8 : 16) }
+    var valueStride:Int { self == .stringArray || self == .hashableBlock ? 8 : 32 }
 }
 
 struct GuestDictionaryStorage {
@@ -36,6 +36,19 @@ extension UIKitGuest {
         }
         guard try image.imports[relative(p &+ 1)] == "_$ss18_DictionaryStorageCMn",
               try image.load(p &+ 5,1) == 121 else { return nil }
+        // AnyHashable paired with a single Objective-C block reference:
+        // @convention(block) (ImportedClass) -> Bool.
+        if length >= 21, try image.load(p &+ 6,1) == 2,
+           try image.imports[relative(p &+ 7)] == "_$ss11AnyHashableVMn" {
+            let shape = try image.string(image.offset(p &+ 11),limit:length-11)
+            guard shape.utf8.count == length-11, shape.hasPrefix("SbSo"), shape.hasSuffix("CXBG") else { return nil }
+            let body = shape.dropFirst(4).dropLast(4)
+            let digits = body.prefix { $0.isNumber }
+            let name = body.dropFirst(digits.count)
+            guard !name.isEmpty, Int(digits) == name.utf8.count,
+                  name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { return nil }
+            return .hashableBlock
+        }
         if length == 11, try image.string(image.offset(p &+ 6),limit:5) == "SSypG" { return .stringAny }
         if length >= 14, try image.load(p &+ 6,4) == 0x61535353,
            try image.load(p &+ 10,1) == 121, try image.load(p &+ length &- 2,2) == 0x4747 {
@@ -150,20 +163,28 @@ extension UIKitGuest {
                 guard entries.count < count else { throw Stop("Swift 辞書の使用位置が不正です") }
                 let k = info.keys + i*info.layout.keyStride
                 let key:Int
-                if info.layout == .nsStringKeyAny {
+                if info.layout == .hashableBlock {
+                    key = try hashableIdentity(at:k)
+                } else if info.layout == .nsStringKeyAny {
                     key = try cpu.read(k,8)
                     guard type(key) == "NSString" else { throw Stop("Swift 辞書の文字列キーが不正です") }
                 } else {
                     key = try make("NSString")
                     stringValues[key] = try swiftString(cpu.read(k,8),cpu.read(k+8,8))
                 }
-                let name = try "s" + text(key)
+                let name = try info.layout == .hashableBlock ? "p" + String(key) : "s" + text(key)
                 guard entries[name] == nil else { throw Stop("Swift 辞書のキーが重複しています") }
-                let v = info.values + i*32
-                let object = try objectiveCValue(at:v,metadata:cpu.read(v+24,8))
+                let v = info.values + i*info.layout.valueStride
+                let object:Int
+                if info.layout == .hashableBlock {
+                    object = try cpu.read(v,8)
+                    guard isStableBlock(object) else { throw Stop("Swift 辞書のブロック値が不正です") }
+                } else {
+                    object = try objectiveCValue(at:v,metadata:cpu.read(v+24,8))
+                }
                 guard object != 0 else { throw Stop("Swift 辞書の値が不正です") }
-                keys[name] = key
-                entries[name] = object
+                keys[name] = collectionElement(key)
+                entries[name] = collectionElement(object)
             }
             guard entries.count == count else { throw Stop("Swift 辞書の使用数が一致しません") }
         }

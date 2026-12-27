@@ -1599,7 +1599,7 @@ extension UIKitGuest {
             guard arg != 0 else { throw Stop("空のコレクション要素") }
             try charge(1)
             let id = try make(kind)
-            collection.arrays[id] = [arg]
+            collection.arrays[id] = [collectionElement(arg)]
             cpu.x[0] = id
         case ("NSMutableOrderedSet","orderedSet"), ("NSOrderedSet","orderedSet"),
              ("NSMutableOrderedSet","orderedSetWithCapacity:"):
@@ -1637,7 +1637,7 @@ extension UIKitGuest {
             if selector == "indexOfObject:" { cpu.x[0] = index ?? NSNotFound }
             else if selector == "addObject:", index == nil {
                 try charge(1)
-                collection.arrays[object,default:[]].append(arg)
+                collection.arrays[object,default:[]].append(collectionElement(arg))
             } else if selector == "removeObject:", let index {
                 collection.arrays[object]?.remove(at:index)
             } else if selector == "containsObject:" { cpu.x[0] = index == nil ? 0 : 1 }
@@ -1684,10 +1684,14 @@ extension UIKitGuest {
             stringValues[id] = try text(object).trimmingCharacters(in:set)
             cpu.x[0] = id
         case ("NSTimeZone","defaultTimeZone"), ("NSTimeZone","systemTimeZone"), ("NSTimeZone","localTimeZone"),
-             ("NSTimeZone","timeZoneWithName:"), ("NSTimeZone","timeZoneForSecondsFromGMT:"):
+             ("NSTimeZone","timeZoneWithName:"), ("NSTimeZone","timeZoneWithAbbreviation:"),
+             ("NSTimeZone","timeZoneForSecondsFromGMT:"):
             let zone:TimeZone?
             switch selector {
             case "timeZoneWithName:": zone = try TimeZone(identifier:text(arg))
+            case "timeZoneWithAbbreviation:":
+                let abbreviation = try text(arg)
+                zone = abbreviation.utf8.count <= 64 ? TimeZone(abbreviation:abbreviation) : nil
             case "timeZoneForSecondsFromGMT:": zone = TimeZone(secondsFromGMT:arg)
             case "localTimeZone": zone = .autoupdatingCurrent
             default: zone = .current
@@ -2031,7 +2035,7 @@ extension UIKitGuest {
         case ("NSArray","arrayWithObjects:count:"), ("NSMutableArray","arrayWithObjects:count:"):
             try charge(second)
             let id = try make(kind)
-            collection.arrays[id] = try (0..<second).map { try cpu.read(arg &+ ($0*8),8) }
+            collection.arrays[id] = try (0..<second).map { try collectionElement(cpu.read(arg &+ ($0*8),8)) }
             cpu.x[0] = id
         case ("NSMutableArray","initWithCapacity:"), ("NSMutableSet","initWithCapacity:"),
              ("NSMutableOrderedSet","initWithCapacity:"), ("NSMutableDictionary","initWithCapacity:"):
@@ -2314,7 +2318,7 @@ extension UIKitGuest {
             guard arg != 0 else { throw Stop("配列に nil は追加できません") }
             let prefix = try elements(object)
             let suffix:[Int]
-            if selector == "arrayByAddingObject:" { suffix = [arg] }
+            if selector == "arrayByAddingObject:" { suffix = [collectionElement(arg)] }
             else {
                 guard ["NSArray","NSMutableArray","NSConstantArray"].contains(type(arg)) else {
                     throw Stop("追加元が配列ではありません")
@@ -2337,7 +2341,7 @@ extension UIKitGuest {
         case ("NSMutableArray","insertObject:atIndex:"):
             guard arg != 0, (0...(collection.arrays[object]?.count ?? 0)).contains(second) else { throw Stop("配列の範囲外") }
             try charge(1)
-            collection.arrays[object,default:[]].insert(arg,at:second)
+            collection.arrays[object,default:[]].insert(collectionElement(arg),at:second)
         case ("NSMutableArray","arrayWithArray:"), ("NSArray","arrayWithArray:"),
              ("NSMutableArray","initWithArray:"), ("NSArray","initWithArray:"):
             let dest = try selector.hasPrefix("init") ? object : make(kind)
@@ -2345,7 +2349,7 @@ extension UIKitGuest {
             cpu.x[0] = dest
         case ("NSMutableArray","addObject:"):
             try charge(1)
-            collection.arrays[object,default:[]].append(arg)
+            collection.arrays[object,default:[]].append(collectionElement(arg))
             try cpu.write(object &+ 128,collection.arrays[object]?.count ?? 0,8)
         case ("NSMutableSet","count"), ("NSSet","count"), ("NSArray","count"), ("NSMutableArray","count"):
             cpu.x[0] = collection.arrays[object]?.count ?? 0

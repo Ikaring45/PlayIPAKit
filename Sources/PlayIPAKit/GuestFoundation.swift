@@ -786,7 +786,8 @@ extension UIKitGuest {
             let id = try selector.hasPrefix("initWith") ? object : make(kind)
             stringValues[id] = value
             cpu.x[0] = id
-        case ("NSString","lengthOfBytesUsingEncoding:"), ("NSString","dataUsingEncoding:"),
+        case ("NSString","cStringUsingEncoding:"), ("NSMutableString","cStringUsingEncoding:"),
+             ("NSString","lengthOfBytesUsingEncoding:"), ("NSString","dataUsingEncoding:"),
              ("NSString","dataUsingEncoding:allowLossyConversion:"), ("NSString","getCString:maxLength:encoding:"):
             let cString = selector.hasPrefix("getCString:")
             let code = cString ? cpu.x[4] : arg
@@ -798,7 +799,15 @@ extension UIKitGuest {
                 return true
             }
             if selector == "lengthOfBytesUsingEncoding:" { cpu.x[0] = bytes.count }
-            else if cString {
+            else if selector == "cStringUsingEncoding:" {
+                let terminator = [10,0x94000100,0x90000100].contains(code) ? 2 : 1
+                guard bytes.count <= cpu.remainingTransfer - terminator else { throw Stop("文字列の転送上限") }
+                let address = try cpu.reserve(bytes.count + terminator)
+                cpu.remainingTransfer -= bytes.count + terminator
+                for (i,b) in bytes.enumerated() { try cpu.write(address+i,Int(b),1) }
+                try cpu.write(address+bytes.count,0,terminator)
+                cpu.x[0] = address
+            } else if cString {
                 guard second > bytes.count, bytes.count <= cpu.remainingTransfer else { cpu.x[0] = 0; return true }
                 cpu.remainingTransfer -= bytes.count
                 for (i,b) in bytes.enumerated() { try cpu.write(arg &+ i,Int(b),1) }

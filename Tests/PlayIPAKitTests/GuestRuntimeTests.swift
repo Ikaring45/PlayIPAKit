@@ -20,6 +20,42 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try g.foundation("initForReadingWithData:",reader,"NSKeyedUnarchiver",data))
     }
 
+    func testAssociationCopyPolicies() throws {
+        let g = try guest(), owner = try g.make("NSObject"), text = try g.make("NSMutableString")
+        func change(_ policy:Int,_ ref:Int) throws {
+            g.cpu.x[0] = owner; g.cpu.x[1] = 123; g.cpu.x[2] = ref; g.cpu.x[3] = policy
+            try g.dispatch("_objc_setAssociatedObject")
+        }
+        func read() throws -> Int {
+            g.cpu.x[0] = owner; g.cpu.x[1] = 123
+            try g.dispatch("_objc_getAssociatedObject")
+            return g.cpu.x[0]
+        }
+        for policy in [1,3,769,771] {
+            g.stringValues[text] = "old"
+            try change(policy,text)
+            g.stringValues[text] = "new"
+            XCTAssertEqual(try g.text(read()),policy & 2 == 0 ? "new" : "old")
+            try change(policy,0)
+            XCTAssertEqual(try read(),0)
+        }
+        XCTAssertThrowsError(try change(7,text))
+    }
+
+    func testGuestCStringEncoding() throws {
+        let g = try guest(), value = try g.make("NSString")
+        g.stringValues[value] = "ABC"
+        XCTAssertTrue(try g.foundation("cStringUsingEncoding:",value,"NSString",1))
+        XCTAssertEqual(try g.cpu.read(g.cpu.x[0],4),0x434241)
+        g.stringValues[value] = "朝"
+        XCTAssertTrue(try g.foundation("cStringUsingEncoding:",value,"NSString",1))
+        XCTAssertEqual(g.cpu.x[0],0)
+        XCTAssertTrue(try g.foundation("cStringUsingEncoding:",value,"NSString",4))
+        XCTAssertEqual(try g.runtimeName(g.cpu.x[0]),"朝")
+        XCTAssertTrue(try g.foundation("cStringUsingEncoding:",value,"NSString",0x94000100))
+        XCTAssertEqual(try g.cpu.read(g.cpu.x[0],4),0x671d)
+    }
+
     func testFloatRegisterMoves() throws {
         var data = Data(count:32)
         for var word:UInt32 in [0x1e204008,0x1e604009,0xd65f03c0] {

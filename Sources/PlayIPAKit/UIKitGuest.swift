@@ -890,6 +890,28 @@ final class UIKitGuest {
         }
         return String(decoding:name,as:UTF8.self)
     }
+    private func copyGuestObject(_ ref:Int) throws -> Int {
+        if ref == 0 { return 0 }
+        if blockCounts[ref] != nil || (ref >= cpu.low && ref < cpu.low + cpu.stack.count) {
+            return try copyGuestBlock(ref).1
+        }
+        let name = type(ref)
+        if name == "?" { return ref }
+        let saved = cpu.x, pc = cpu.pc
+        defer { cpu.x = saved; cpu.pc = pc }
+        cpu.x[0] = ref
+        cpu.x[2] = 0
+        if try foundation("copyWithZone:",ref,name,0) { return cpu.x[0] }
+        if let cls = classIDs[name] {
+            for selector in ["copy","copyWithZone:"] {
+                if let imp = try inheritedMethod(cls,selector,isClass:false) {
+                    return try runBlockHelper(imp,ref,registerSelector(selector))
+                }
+            }
+        }
+        throw Stop("未対応のオブジェクトコピー " + name)
+    }
+
     func dispatch(_ symbol: String) throws {
         if symbol.hasPrefix("_sqlite3_") {
             try sql.call(String(symbol.dropFirst(9)),cpu)
@@ -923,25 +945,7 @@ final class UIKitGuest {
         case "_objc_setProperty_nonatomic_copy","_objc_setProperty_atomic_copy":
             let offset = cpu.x[3]
             guard objects[id] != nil, (0...504).contains(offset) else { throw Stop("コピー先の範囲外") }
-            var copied = arg
-            if arg != 0 {
-                if arg >= cpu.low && arg < cpu.low + cpu.stack.count {
-                    copied = try copyGuestBlock(arg).1
-                } else if type(arg) != "?" {
-                    let saved = cpu.x, pc = cpu.pc
-                    defer { cpu.x = saved; cpu.pc = pc }
-                    cpu.x[0] = arg
-                    cpu.x[2] = 0
-                    if try foundation("copyWithZone:",arg,type(arg),0) { copied = cpu.x[0] }
-                    else if let cls = classIDs[type(arg)], let imp = try inheritedMethod(cls,"copyWithZone:",isClass:false) {
-                        guard initializationDepth < 32 else { throw Stop("コピーの再帰上限") }
-                        initializationDepth += 1
-                        defer { initializationDepth -= 1 }
-                        try cpu.execute(imp,call:dispatch)
-                        copied = cpu.x[0]
-                    } else { throw Stop("未対応のプロパティコピー " + type(arg)) }
-                }
-            }
+            let copied = try copyGuestObject(arg)
             try cpu.write(id &+ offset,copied,8)
         case "_objc_setProperty_nonatomic","_objc_setProperty_atomic":
             guard objects[id] != nil, (0...504).contains(cpu.x[3]) else { throw Stop("オブジェクトの格納範囲外") }
@@ -1116,8 +1120,10 @@ final class UIKitGuest {
         case "_objc_getAssociatedObject": cpu.x[0] = associations[id]?[cpu.x[1]] ?? 0
         case "_objc_removeAssociatedObjects": associations.removeValue(forKey:id)
         case "_objc_setAssociatedObject":
-            guard [0,1,769].contains(cpu.x[3]) else { throw Stop("関連オブジェクトのコピーは未対応です") }
-            associations[id,default:[:]][cpu.x[1]] = arg == 0 ? nil : arg
+            let policy = cpu.x[3], key = cpu.x[1]
+            guard [0,1,3,769,771].contains(policy) else { throw Stop("関連オブジェクトの保持方法が不正です") }
+            let value = try (policy == 3 || policy == 771) ? copyGuestObject(arg) : arg
+            associations[id,default:[:]][key] = value == 0 ? nil : value
         case "_swift_dynamicCastObjCProtocolConditional":
             guard (1...32).contains(cpu.x[1]) else { throw Stop("未対応のプロトコル構成") }
             for i in 0..<cpu.x[1] {
@@ -1443,6 +1449,8 @@ final class UIKitGuest {
             cpu.x[0] = address
         case "_CFStringGetLength": cpu.x[0] = try text(id).utf16.count
         case "_CFRelease", "_CFRetain": break
+        case _ where symbol.hasPrefix("__ZNSt3__119__shared_weak_count"):
+            try sharedCountCall(symbol,id)
         case "__Znwm","__Znam","_malloc": cpu.x[0] = try cpu.reserve(id)
         case "__ZnwmSt11align_val_t","__ZnamSt11align_val_t":
             cpu.x[0] = try cpu.reserve(id,alignment:cpu.x[1])

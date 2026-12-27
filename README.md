@@ -1,4 +1,4 @@
-# PlayIPAKit 0.13
+# PlayIPAKit 0.14
 
 Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命令を解釈して、対応するアプリの画面を表示します。ボタンを押すとゲスト側の処理を実行します。外部ランチャーやゲスト専用の SDK は不要です。汎用の iOS 実行環境としては開発途中です。
 
@@ -11,7 +11,7 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.13.0 以降を選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.14.0 以降を選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 
@@ -24,6 +24,7 @@ MyApp.swift が ContentView() を呼んでいる場合は、ContentView.swift �
 
 | IPA | 使用する機能 | 期待する結果 |
 | --- | --- | --- |
+| Frames | UIKit、AVPlayerLayer と同梱 MP4 | 6秒の無音テスト映像を再生し、Pause と Resume で切り替えます |
 | Clip | UIKit、親ビューの clipsToBounds と CALayer.masksToBounds | 青いボタンの中央を押すたびに表示幅が198→326→198ポイントに変わります |
 | Trail | SwiftUI の4画面、入れ子の VStack、RailKit → RateKit | 運賃 JPY 210、予約・取消と3階層の往復 |
 | Travel | SwiftUI の NavigationStack、VStack、NavigationLink | Open trip → Niigata Station → 戻る |
@@ -49,13 +50,23 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - SwiftUI は App の初期化と body、単一の WindowGroup、直接の Text、Bool の State、Text をラベルにした Button、中央揃えの Text と Button を持つVStack とその先頭に入れ子になった VStack に限定した実験実装です。ラベルの文字列は IPA 内の実行結果から取得します。文字列キーは元のリテラルを使います。Swift の型情報とメモリ管理を簡略化しており、コンパイラや最適化設定で互換性が変わります。
 - Text の .font(.title) と .foregroundColor(.orange / .green) を見出しで扱います。NavigationStack では1画面1リンクを扱います。Text または対応する独自 View に遷移し、独自 View の場合は遷移時にゲストの body を実行します。戻ると直前の画面を復元します。深さの上限は32で、サンプルでは3階層を検証しています。任意の View 階層や NavigationPath には未対応です。
 - UIKit は push / pop と present / dismiss による前面コントローラーの切り替えと viewDidLoad、表示・非表示通知の一部に対応します。標準ナビゲーションバー、完了ブロック、シートの形状は再現しません。
-- アプリ直下の Frameworks にある Name.framework/Name の ARM64 関数をゲスト内で呼び出せます。@rpath または @executable_path/Frameworks から参照され、シンボル表に関数がある場合が対象です。上限は各64 MiB、16本、メインと合計320 MiB です。同梱 Framework からの依存もたどります。検証した関数は C 形式と Swift の整数演算、定数 NSString の返却です。任意の外部 SDK、動的初期化、ネットワークや動画再生には対応していません。
+- アプリ直下の Frameworks にある Name.framework/Name の ARM64 関数をゲスト内で呼び出せます。@rpath または @executable_path/Frameworks から参照され、シンボル表に関数がある場合が対象です。上限は各64 MiB、16本、メインと合計320 MiB です。同梱 Framework からの依存もたどります。検証した関数は C 形式と Swift の整数演算、定数 NSString の返却です。任意の外部 SDK、動的初期化、ネットワーク通信やストリーミング再生には対応していません。
 - Objective-C のクラスとプロトコル、Foundation の数値・配列・辞書・文字列の一部を扱います。設定はセッション中だけ保持します。非同期ブロックの一部はコンテナー内で順番に実行します。実際の並行実行、実機のシステム情報や通知機能は再現しません。大きな IPA は端末のメモリ不足で停止する可能性があります。
 - SceneDelegate は Info.plist のアプリ用の先頭構成を選び、接続、フォアグラウンド移行、アクティブ化の一部を扱います。複数ウィンドウには対応していません。
 - Storyboard は初期シーンのルート直下の UILabel と UIButton が対象です。Auto Layout はコンパイル済みの制約から左右、上下、中央、幅と高さの必須等式を解きます。優先度の低い制約は無視し、自由な変数には既存の座標を使います。不等式、セーフエリア、文字の固有サイズ、コードからの任意の制約追加には未対応です。制約のない UIKit 画面は 390×844 ポイントを基準に表示します。
 - 完全な Swift ランタイム、一般的な SwiftUI 修飾子、任意のフレームワーク、システムコール、暗号化された実行ファイルには対応していません。未対応の命令や API では停止するか、実機と異なる動作をする場合があります。
 
-ゲストの端末名とモデルは iPad 固定です。画面寸法は仮想的に390×844ポイント、3倍スケールとし、実機の寸法とは異なります。端末識別子は渡しません。ファイルと設定はセッション内で管理し、App Group は共有しません。Dispatch キューは逐次処理で、実際の並列動作や端末のメモリ状況は再現しません。ゲストのネットワーク通信と動画再生は未対応です。
+ゲストの端末名とモデルは iPad 固定です。画面寸法は仮想的に390×844ポイント、3倍スケールとし、実機の寸法とは異なります。端末識別子は渡しません。ファイルと設定はセッション内で管理し、App Group は共有しません。Dispatch キューは逐次処理で、実際の並列動作や端末のメモリ状況は再現しません。ゲストのネットワーク通信は未対応です。動画は下記のローカル MP4 に限定しています。
+
+## 0.14 のアドレス変換とローカル動画
+
+- [inet_addr と inet_aton](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/inet_addr.3.html) は IPv4 の数値表記をネットワークバイト順に変換します。1〜4個の要素と10進・8進・16進表記を扱い、16ビットと32ビットのバイト順変換にも対応します。アドレスの変換で外部への通信は発生しません。
+- ARM64 の FCCMP と FCCMPE で単精度と倍精度の条件比較とフラグ設定を行います。浮動小数点の例外トラップは未対応です。単精度レジスター間の FMOV も追加しました。
+- キー付き保存では、同じゲストセッション内でデータとカスタムオブジェクトの一部を復元できます。NSData に格納するのはセッション固有の識別子です。Apple のアーカイブファイルの読込や別セッションとの互換性はありません。ゲストの C++ 共有参照と弱参照の一部を処理します。
+- メインの .app 直下から最大8本、合計16 MiBまでの MP4 をゲスト内に取り込みます。AVPlayer、AVPlayerItem、AVURLAsset と [AVPlayerLayer](https://developer.apple.com/documentation/avfoundation/avplayerlayer) の一部を扱います。表示は固定フレームで同時に2面までです。MP4 の構造とファイル内参照を確認し、再生時は一時フォルダーに固有のコピーを用意します。再生の終了処理でコピーを削除します。[外部のメディア参照](https://developer.apple.com/documentation/avfoundation/avassetreferencerestrictions/forbidall) は禁止しています。HLS、外部の動画、分割 MP4、再生位置の取得・シーク、再生終了やデコード状況のゲストへの通知には対応していません。
+- [Frames の試験](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/frames.yml) では自作のアプリから動画の再生、一時停止、再開を要求し、macOS 上の AVPlayer から時間の離れた3フレームを読み取ります。収録した無音テスト映像は次のコマンドで生成しました。
+
+    ffmpeg -f lavfi -i "testsrc2=size=320x180:rate=24:duration=6" -an -pix_fmt yuv420p -c:v libx264 -preset slow -crf 27 -g 24 -movflags +faststart -map_metadata -1 Examples/Frames.mp4
 
 ## 0.13 の描画と通信処理
 

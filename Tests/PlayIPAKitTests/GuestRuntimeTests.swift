@@ -315,6 +315,24 @@ final class GuestRuntimeTests: XCTestCase {
         }
     }
 
+    func testOperationQueue() throws {
+        let g = try guest()
+        let kind = "NSOperationQueue"
+        let queue = try g.make(kind)
+        let label = try g.make("NSString")
+        g.stringValues[label] = "worker"
+        XCTAssertTrue(try g.foundation("setName:",queue,kind,label))
+        XCTAssertEqual(g.queues[queue],"worker")
+        XCTAssertTrue(try g.foundation("setMaxConcurrentOperationCount:",queue,kind,2))
+        XCTAssertTrue(try g.foundation("maxConcurrentOperationCount",queue,kind,0))
+        XCTAssertEqual(g.cpu.x[0],2)
+        g.inBackgroundBlock = true
+        g.currentQueue = queue
+        XCTAssertTrue(try g.foundation("currentQueue",queue,kind,0))
+        XCTAssertEqual(g.cpu.x[0],queue)
+        XCTAssertNotEqual(g.mainOperationQueue,queue)
+    }
+
     func testQueueContextAndGuestStorage() throws {
         let g = try guest()
         let cpu = g.cpu

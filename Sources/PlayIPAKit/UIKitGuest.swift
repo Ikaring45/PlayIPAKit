@@ -59,6 +59,12 @@ final class UIKitGuest {
     var locks = Set<Int>()
     var dispatchMetadata = [String:Int]()
     var pressureSources = Set<Int>()
+    var mainOperationQueue = 0
+    func enqueueOperation(_ handler:Int,queue:Int) throws {
+        guard pendingBlocks.count < 256 else { throw Stop("操作キューの上限") }
+        let (entry,copy) = try copyGuestBlock(handler)
+        pendingBlocks.append((entry,copy,queue == mainOperationQueue,queues[queue] ?? "guest.operation",nil,nil,queue))
+    }
     var currentQueue = 0
     var queueSpecific = [Int:[Int:Int]]()
     var currentQueueLabel = "com.apple.main-thread"

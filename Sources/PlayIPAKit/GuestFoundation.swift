@@ -816,6 +816,23 @@ extension UIKitGuest {
             try withUnsafeBytes(of:&bytes) { buffer in
                 for (i,b) in buffer.enumerated() { try cpu.write(arg &+ i,Int(b),1) }
             }
+        case ("NSOperationQueue","mainQueue"), ("NSOperationQueue","currentQueue"):
+            if mainOperationQueue == 0 { mainOperationQueue = try make(kind) }
+            if selector == "mainQueue" || !inBackgroundBlock { cpu.x[0] = mainOperationQueue }
+            else { cpu.x[0] = type(currentQueue) == kind ? currentQueue : 0 }
+        case ("NSOperationQueue","setName:"):
+            queues[object] = try arg == 0 ? nil : text(arg)
+            attributes[object,default:[:]]["name"] = arg
+        case ("NSOperationQueue","name"): cpu.x[0] = attributes[object]?["name"] ?? 0
+        case ("NSOperationQueue","setMaxConcurrentOperationCount:"):
+            guard arg > 0 || arg == -1 else { throw Stop("未対応のキュー並列度") }
+            attributes[object,default:[:]]["limit"] = arg
+        case ("NSOperationQueue","maxConcurrentOperationCount"):
+            cpu.x[0] = attributes[object]?["limit"] ?? (object == mainOperationQueue ? 1 : -1)
+        case ("NSOperationQueue","setQualityOfService:"):
+            attributes[object,default:[:]]["qos"] = arg
+        case ("NSOperationQueue","qualityOfService"): cpu.x[0] = attributes[object]?["qos"] ?? 17
+        case ("NSOperationQueue","addOperationWithBlock:"): try enqueueOperation(arg,queue:object)
         case ("UIDevice","currentDevice"):
             if collection.device == 0 { collection.device = try make(kind) }
             cpu.x[0] = collection.device

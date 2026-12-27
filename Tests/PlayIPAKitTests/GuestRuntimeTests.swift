@@ -237,6 +237,68 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(cpu.x[0],1234)
     }
 
+    func testScheduledRefresh() throws {
+        var data = Data(count:32)
+        // Move the task into x0, set success, tail-call the guest completion API.
+        for var word:UInt32 in [0xaa0103e0,0xd2800022,0x14000002,0xd503201f] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data), info:[
+            "BGTaskSchedulerPermittedIdentifiers":["example.refresh"],
+            "UIBackgroundModes":["fetch"]])
+        g.image.segments.append((4096,32,16))
+        g.image.imports[4112] = "_objc_msgSend$setTaskCompletedWithSuccess:"
+        let cpu = g.cpu
+        let block = try cpu.reserve(64)
+        try cpu.write(block+16,4096,8)
+        try cpu.write(block+24,block+32,8)
+        try cpu.write(block+40,32,8)
+        let scheduler = "BGTaskScheduler"
+        let key = try g.make("example.refresh")
+        let unknown = try g.make("example.missing")
+        XCTAssertTrue(try g.foundation("sharedScheduler",0,scheduler,0))
+        let manager = cpu.x[0]
+        cpu.x[3] = 0
+        cpu.x[4] = block
+        let register = "registerForTaskWithIdentifier:usingQueue:launchHandler:"
+        XCTAssertTrue(try g.foundation(register,manager,scheduler,unknown))
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertTrue(try g.foundation(register,manager,scheduler,key))
+        XCTAssertEqual(cpu.x[0],1)
+        XCTAssertThrowsError(try g.foundation(register,manager,scheduler,key))
+        let kind = "BGAppRefreshTaskRequest"
+        let request = try g.make(kind)
+        XCTAssertTrue(try g.foundation("initWithIdentifier:",request,kind,key))
+        let date = try g.make("NSDate")
+        g.collection.dates[date] = 100
+        XCTAssertTrue(try g.foundation("setEarliestBeginDate:",request,kind,date))
+        XCTAssertTrue(try g.foundation("submitTaskRequest:error:",manager,scheduler,request))
+        XCTAssertTrue(try g.foundation("cancelTaskRequestWithIdentifier:",manager,scheduler,key))
+        XCTAssertEqual(g.background.pending.count,0)
+        XCTAssertTrue(try g.foundation("submitTaskRequest:error:",manager,scheduler,request))
+        XCTAssertThrowsError(try g.runDueTask(now:Date(timeIntervalSinceReferenceDate:99)))
+        try g.runDueTask(now:Date(timeIntervalSinceReferenceDate:101))
+        XCTAssertEqual(g.background.results["example.refresh"],true)
+        XCTAssertEqual(g.background.active.count,0)
+        XCTAssertEqual(g.background.pending.count,0)
+    }
+
+    func testFloatingConversions() throws {
+        var data = Data(count:32)
+        let words:[UInt32] = [0x9e780001,0x1e390022,0xd65f03c0]
+        for var word in words { withUnsafeBytes(of:&word) { data.append(contentsOf:$0) } }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,12))
+        let cpu = g.cpu
+        for (source,expected) in [(Double.nan,0),(Double.infinity,Int.max),(-Double.infinity,Int.min),(-9.9,-9),(1_700_000_000_001.75,1_700_000_000_001)] {
+            cpu.fp[0] = Int(truncatingIfNeeded:source.bitPattern)
+            cpu.fp[1] = Int(Float.infinity.bitPattern)
+            try cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(cpu.x[1],expected)
+            XCTAssertEqual(cpu.x[2],0xffffffff)
+        }
+    }
+
     func testGuestInstructions() throws {
         var data = Data(count:32)
         let instructions:[UInt32] = [0x9360fd28,0x4e284800,0xd65f03c0]

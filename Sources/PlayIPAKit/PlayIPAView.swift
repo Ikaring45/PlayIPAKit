@@ -94,6 +94,14 @@ public struct PlayIPAView: View {
                         Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 480)
                     }
                     if result.frame.screen == nil { Text("戻り値  \(result.frame.value)").font(.title2.bold()) }
+                    if result.frame.pendingTasks > 0, let session = result.frame.session {
+                        Button("予約タスクをコンテナー内で実行（\(result.frame.pendingTasks)件）") {
+                            perform {
+                                let frame = try await session.runBackgroundTask()
+                                if output?.id == result.id { output = Output(id:result.id,name:result.name,frame:frame) }
+                            }
+                        }.disabled(busy)
+                    }
                     Text("\(result.frame.steps) ステップ").monospacedDigit()
                 }.animation(.easeInOut(duration:0.22),value:result.frame.screen?.depth)
                 .padding().navigationTitle(result.name)

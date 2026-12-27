@@ -6,6 +6,7 @@ struct Stop: LocalizedError {
 }
 
 struct Frame {
+    var pendingTasks = 0
     let value: UInt32
     let steps: Int
     let pixels: Data

@@ -71,9 +71,14 @@ final class UIKitGuest {
         }
         return (entry,copy)
     }
-    private typealias WorkItem = (entry:Int,context:Int,main:Bool,label:String,group:Int?)
+    private typealias WorkItem = (entry:Int,context:Int,main:Bool,label:String,group:Int?,argument:Int?)
     private var pendingBlocks = [WorkItem]()
     private var notifications = [Int:[WorkItem]]()
+    func enqueueCallback(_ handler:Int,argument:Int) throws {
+        guard pendingBlocks.count < 256 else { throw Stop("コールバック上限") }
+        let (entry,copy) = try copyGuestBlock(handler)
+        pendingBlocks.append((entry,copy,false,"guest.callback",nil,argument))
+    }
     private func leaveGroup(_ id:Int) throws {
         guard let count = groups[id], count > 0 else { throw Stop("不正なグループ退出") }
         groups[id] = count-1
@@ -82,7 +87,7 @@ final class UIKitGuest {
             pendingBlocks.append(contentsOf:waiting)
         }
     }
-    private func drainBlocks() throws {
+    func drainBlocks() throws {
         guard !pendingBlocks.isEmpty else { return }
         let originalLabel = currentQueueLabel
         defer { inBackgroundBlock = false; currentQueueLabel = originalLabel }
@@ -96,6 +101,7 @@ final class UIKitGuest {
             currentQueueLabel = block.label
             inBackgroundBlock = !block.main
             cpu.x[0] = block.context
+            if let argument = block.argument { cpu.x[1] = argument }
             do {
                 try cpu.execute(block.entry,call:dispatch)
                 if let group = block.group { try leaveGroup(group) }
@@ -117,6 +123,8 @@ final class UIKitGuest {
     var recursiveLocks = [Int:Int]()
     var globalsByPriority = [Int:Int]()
     var queues = [Int:String]()
+    var sceneRole = 0
+    var background = BackgroundState()
     var applicationState = 1
     var classIDs = [String:Int]()
     var classes = [Int:String]()
@@ -358,7 +366,7 @@ final class UIKitGuest {
         throw Stop("メソッドの継承上限")
     }
 
-    private func allocateGuest(_ kind:String,initialize:Bool) throws {
+    private func allocateGuest(_ kind:String,initialize:Bool,zone:Int = 0) throws {
         guard let cls = classIDs[kind] else { cpu.x[0] = try make(kind); return }
         if let entry = try inheritedMethod(cls,"allocWithZone:",isClass:true) {
             guard initializationDepth < 32 else { throw Stop("オブジェクト確保の深さ上限") }
@@ -366,7 +374,7 @@ final class UIKitGuest {
             defer { initializationDepth -= 1 }
             let saved = cpu.x, pc = cpu.pc
             cpu.x[0] = cls
-            cpu.x[2] = 0
+            cpu.x[2] = zone
             try cpu.execute(entry,call:dispatch)
             let object = cpu.x[0]
             cpu.x = saved
@@ -524,6 +532,11 @@ final class UIKitGuest {
             objects[instance] = kind
             try cpu.write(instance,id,8)
             cpu.x[0] = instance
+        case "_class_isMetaClass":
+            cpu.x[0] = metaOwners[id] != nil || image.imports[id]?.hasPrefix("_OBJC_METACLASS_$_") == true ? 1 : 0
+        case "_object_isClass":
+            cpu.x[0] = classes[id] != nil || metaOwners[id] != nil || image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") == true ||
+                image.imports[id]?.hasPrefix("_OBJC_METACLASS_$_") == true ? 1 : 0
         case "_class_getSuperclass":
             if classes[id] != nil || metaOwners[id] != nil { cpu.x[0] = try image.load(id+8) }
             else if id == 0 || kind == "NSObject" { cpu.x[0] = 0 }
@@ -840,7 +853,7 @@ final class UIKitGuest {
             let (entry,copy) = try copyGuestBlock(grouped ? arg : cpu.x[1])
             let member = symbol == "_dispatch_group_async"
             let item:WorkItem = (entry,copy,image.imports[queue] == "__dispatch_main_q",
-                                 queues[queue] ?? "com.apple.main-thread",member ? id : nil)
+                                 queues[queue] ?? "com.apple.main-thread",member ? id : nil,nil)
             if member { groups[id,default:0] += 1 }
             if symbol == "_dispatch_group_notify", groups[id] != 0 {
                 notifications[id,default:[]].append(item)
@@ -1197,7 +1210,7 @@ final class UIKitGuest {
                 else { throw Stop("未対応の親クラス " + kind) }
             case "class": cpu.x[0] = classIDs[kind] ?? id
             case "retain", "release", "autorelease": break
-            case "alloc","new": try allocateGuest(kind,initialize:selector == "new")
+            case "alloc","allocWithZone:","new": try allocateGuest(kind,initialize:selector == "new",zone:selector == "allocWithZone:" ? arg : 0)
             case "init":
                 if let cls = classIDs[kind] { cpu.continuation = try inheritedMethod(cls,"init",isClass:false) }
             case "initWithWindowScene:":
@@ -1303,6 +1316,12 @@ final class UIKitGuest {
         cpu.x[1] = sp
         try cpu.write(sp,sp+32,8)
         try cpu.write(sp+32,0x707061,4)
+        let role = try make("NSString")
+        stringValues[role] = "UIWindowSceneSessionRoleApplication"
+        sceneRole = role
+        for (site,symbol) in image.imports where symbol == "_UIWindowSceneSessionRoleApplication" {
+            image.relocated[site] = role
+        }
         try runInitializers()
         do {
             try cpu.execute(image.start,call:dispatch)
@@ -1356,8 +1375,11 @@ final class UIKitGuest {
                 try invoke(owner,"setWindow:",visible,optional:true)
             }
             cpu.x[4] = try make("UISceneConnectionOptions")
+            let session = try make("UISceneSession")
+            attributes[scene,default:[:]]["session"] = session
+            attributes[session] = ["scene":scene]
             try invoke(owner,"scene:willConnectToSession:options:",scene,optional:storyboard != nil,
-                       second:try make("UISceneSession"))
+                       second:session)
             try invoke(owner,"sceneWillEnterForeground:",scene,optional:true)
             applicationState = 0
             try invoke(owner,"sceneDidBecomeActive:",scene,optional:true)
@@ -1373,7 +1395,7 @@ final class UIKitGuest {
         try drainBlocks()
         cpu.x[0] = launched
         var frame = try snapshot()
-        if !actions.isEmpty { frame.session = GuestSession(self) }
+        if !actions.isEmpty || !background.pending.isEmpty { frame.session = GuestSession(self) }
         return frame
     }
     private func initializeGuest(_ entry:Int,object:Int) throws {
@@ -1411,7 +1433,7 @@ final class UIKitGuest {
         cpu.x[0] = 0
         return try snapshot()
     }
-    private func snapshot() throws -> Frame {
+    func snapshot() throws -> Frame {
         guard visible != 0, let view = attributes[navigation.current]?["view"] else { throw Stop("表示可能なルートビューがありません") }
         var screen = GuestScreen(depth:navigation.depth,layout:layout)
         if let color = attributes[view]?["setBackgroundColor:"] { screen.background = type(color) }
@@ -1427,6 +1449,7 @@ final class UIKitGuest {
         }
         var frame = Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data())
         frame.frameworkCalls = cpu.frameworkCalls
+        frame.pendingTasks = background.pending.count
         frame.screen = screen
         return frame
     }
@@ -1435,6 +1458,12 @@ final class UIKitGuest {
 actor GuestSession {
     private let runtime: UIKitGuest
     init(_ runtime: UIKitGuest) { self.runtime = runtime }
+    func runBackgroundTask() throws -> Frame {
+        try runtime.runDueTask(now:Date())
+        var result = try runtime.snapshot()
+        result.session = self
+        return result
+    }
     func tap(_ button: Int) throws -> Frame {
         var result = try runtime.tap(button)
         result.session = self

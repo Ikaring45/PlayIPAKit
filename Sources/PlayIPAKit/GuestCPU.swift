@@ -678,6 +678,22 @@ final class GuestCPU {
                 if f.isNaN || f <= 0 { set(0) }
                 else if f >= (wide ? Float(UInt64.max) : Float(UInt32.max)) { set(mask) }
                 else { set(Int(truncatingIfNeeded:UInt64(f))) }
+            case _ where op & 0x7fbefc00 == 0x1e380000:
+                // FCVTZS and FCVTZU truncate and saturate at the destination width.
+                let f = op & 0x400000 != 0 ? Double(bitPattern:UInt64(truncatingIfNeeded:fp[n])) :
+                    Double(Float(bitPattern:UInt32(truncatingIfNeeded:fp[n])))
+                if f.isNaN { set(0) }
+                else if op & 0x10000 != 0 {
+                    if f <= 0 { set(0) }
+                    else if f >= (wide ? Double(UInt64.max) : Double(UInt32.max)) { set(mask) }
+                    else { set(Int(truncatingIfNeeded:UInt64(f))) }
+                } else {
+                    let minValue = wide ? Int.min : Int(Int32.min)
+                    let maxValue = wide ? Int.max : Int(Int32.max)
+                    if f <= Double(minValue) { set(minValue) }
+                    else if f >= Double(maxValue) { set(maxValue) }
+                    else { set(Int(f)) }
+                }
             case _ where op & 0xfffffc00 == 0x1e200000:
                 let f = Float(bitPattern:UInt32(truncatingIfNeeded:fp[n])).rounded(.toNearestOrEven)
                 let clipped = f.isNaN ? 0 : max(Double(Int32.min),min(Double(Int32.max),Double(f)))

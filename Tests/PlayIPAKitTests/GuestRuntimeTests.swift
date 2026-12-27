@@ -71,6 +71,25 @@ final class GuestRuntimeTests: XCTestCase {
         #endif
     }
 
+    func testIndexedVectorStores() throws {
+        var data = Data(count:32)
+        // movi v0.16b,#0 ; str q0,[x3,#32]! ; stp q0,q0,[x0,#48] ; ret
+        let instructions:[UInt32] = [0x4f00e400,0x3c820c60,0xad018000,0xd65f03c0]
+        for var word in instructions { withUnsafeBytes(of:&word) { data.append(contentsOf:$0) } }
+        let guest = try UIKitGuest(MachImage(data))
+        guest.image.segments.append((4096,32,16))
+        let cpu = guest.cpu
+        let dst = try cpu.reserve(96)
+        cpu.x[0] = dst
+        cpu.x[3] = dst
+        for i in stride(from:0,to:96,by:8) { try cpu.write(dst+i,208,8) }
+        try cpu.execute(4096,call:guest.dispatch)
+        XCTAssertEqual(cpu.x[3],dst+32)
+        for i in stride(from:0,to:96,by:8) {
+            XCTAssertEqual(try cpu.read(dst+i,8),(32..<80).contains(i) ? 0 : 208)
+        }
+    }
+
     func testGuestInstructions() throws {
         var data = Data(count:32)
         let instructions:[UInt32] = [0x9360fd28,0x4e284800,0xd65f03c0]

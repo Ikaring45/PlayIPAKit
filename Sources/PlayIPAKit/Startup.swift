@@ -3,7 +3,12 @@ import Foundation
 extension UIKitGuest {
     func runInitializers() throws {
         let registers = cpu.x
-        defer { cpu.x = registers }
+        cpu.startup = true
+        defer {
+            cpu.startup = false
+            cpu.startupSteps = cpu.steps
+            cpu.x = registers
+        }
         func start(_ entry:Int,_ owner:Int,_ stage:String) throws {
             let selector = cpu.x[1]
             cpu.x = registers
@@ -23,6 +28,8 @@ extension UIKitGuest {
             for i in 0..<(section.size/8) {
                 let item = try image.load(section.address + 8*i)
                 let owner = try image.load(item &+ 8)
+                let classMethods = try image.load(item &+ 24)
+                if classMethods != 0 && type(owner) != "?" { categories["+" + type(owner),default:[]].append(classMethods) }
                 let methods = try image.load(item &+ 16)
                 if methods != 0 && type(owner) != "?" { categories[type(owner),default:[]].append(methods) }
             }

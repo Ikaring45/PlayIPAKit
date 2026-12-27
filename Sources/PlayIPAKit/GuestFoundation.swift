@@ -16,8 +16,14 @@ extension UIKitGuest {
 
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
         let second = cpu.x[3]
+        func numberValue(_ id:Int) throws -> Int? {
+            if let number = collection.numbers[id] { return number }
+            guard let section = image.sections["__objc_intobj"], id >= section.address,
+                  id <= section.address + section.size - 24, (id-section.address)%24 == 0 else { return nil }
+            return try image.load(id+16)
+        }
         func key(_ id:Int) throws -> String {
-            if let number = collection.numbers[id] { return "n" + String(number) }
+            if let number = try numberValue(id) { return "n" + String(number) }
             return "s" + (try text(id))
         }
         func charge(_ n:Int) throws {
@@ -98,7 +104,22 @@ extension UIKitGuest {
         case ("NSNull","copy"), ("NSNull","copyWithZone:"), ("NSString","copyWithZone:"), ("NSString","copy"), ("NSNumber","copyWithZone:"), ("NSNumber","copy"),
              ("NSArray","copyWithZone:"), ("NSArray","copy"), ("NSDictionary","copyWithZone:"), ("NSDictionary","copy"):
             cpu.x[0] = object
-        case ("NSString","stringWithCString:encoding:"), ("NSString","stringWithUTF8String:"), ("NSString","initWithUTF8String:"):
+        case ("NSString","initWithBytesNoCopy:length:encoding:freeWhenDone:"),
+             ("NSString","initWithBytes:length:encoding:"):
+            guard (0...65536).contains(second) else { throw Stop("NSString の長さ上限") }
+            let encoding:String.Encoding
+            switch cpu.x[4] {
+            case 1: encoding = .ascii
+            case 4: encoding = .utf8
+            case 10,0x94000100: encoding = .utf16LittleEndian
+            case 0x90000100: encoding = .utf16BigEndian
+            default: throw Stop("未対応の NSString エンコーディング")
+            }
+            let bytes = try (0..<second).map { UInt8(try cpu.read(arg &+ $0,1)) }
+            guard let value = String(bytes:bytes,encoding:encoding) else { cpu.x[0] = 0; return true }
+            stringValues[object] = value
+            cpu.x[0] = object
+        case ("NSString","initWithCString:encoding:"), ("NSString","stringWithCString:encoding:"), ("NSString","stringWithUTF8String:"), ("NSString","initWithUTF8String:"):
             var data = [UInt8]()
             for i in 0...8192 {
                 let byte = try cpu.read(arg &+ i,1)
@@ -106,10 +127,10 @@ extension UIKitGuest {
                 guard i < 8192 else { throw Stop("UTF-8 文字列上限") }
                 data.append(UInt8(byte))
             }
-            let encoding = selector == "stringWithCString:encoding:" ? second : 4
+            let encoding = selector.hasSuffix("CString:encoding:") ? second : 4
             guard encoding == 1 || encoding == 4 else { throw Stop("文字コードが未対応です") }
             guard let value = String(bytes:data,encoding:encoding == 1 ? .ascii : .utf8) else { cpu.x[0] = 0; return true }
-            let id = try selector == "initWithUTF8String:" ? object : make(kind)
+            let id = try selector.hasPrefix("initWith") ? object : make(kind)
             stringValues[id] = value
             cpu.x[0] = id
         case ("NSString","UTF8String"):
@@ -343,7 +364,7 @@ extension UIKitGuest {
         case ("NSNumber","intValue"), ("NSNumber","unsignedIntValue"), ("NSNumber","boolValue"),
              ("NSNumber","integerValue"), ("NSNumber","unsignedIntegerValue"),
              ("NSNumber","longLongValue"), ("NSNumber","unsignedLongLongValue"):
-            guard let value = collection.numbers[object] else { return false }
+            guard let value = try numberValue(object) else { return false }
             switch selector {
             case "boolValue": cpu.x[0] = value == 0 ? 0 : 1
             case "intValue","unsignedIntValue": cpu.x[0] = value & 0xffffffff

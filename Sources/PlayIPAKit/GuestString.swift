@@ -1,7 +1,29 @@
 extension UIKitGuest {
+    func cppConcatenate(_ prefix:Int,_ string:Int,_ output:Int) throws {
+        let header = try cpu.read(string &+ 16,8)
+        let count = try header < 0 ? cpu.read(string &+ 8,8) : header >> 56
+        let pointer = try header < 0 ? cpu.read(string,8) : string
+        var length = 0
+        while try cpu.read(prefix &+ length,1) != 0 {
+            length += 1
+            guard length <= 65536 else { throw Stop("C++ string 上限") }
+        }
+        let saved = cpu.x
+        defer { cpu.x = saved }
+        try cpu.write(output &+ 16,0,8)
+        cpu.x[0] = output
+        cpu.x[1] = prefix
+        cpu.x[2] = length
+        try cppString("6assignEPKcm")
+        cpu.x[1] = pointer
+        cpu.x[2] = count
+        try cppString("6appendEPKcm")
+    }
+
     // Darwin arm64 libc++ alternate string layout. All addresses are guest-only.
     func cppString(_ op:String) throws {
         let object = cpu.x[0], first = cpu.x[1], second = cpu.x[2]
+        if op.hasPrefix("C1") || op.hasPrefix("C2") { try cpu.write(object &+ 16,0,8) }
         let header = try cpu.read(object &+ 16,8)
         let long = header < 0
         let buffer = try long ? cpu.read(object,8) : object
@@ -11,9 +33,51 @@ extension UIKitGuest {
         var count = old, minimum = old
         var fill = 0, source:Int?, start = old
         switch op {
+        case "21__grow_by_and_replaceEmmmmmmPKc":
+            let keep = cpu.x[4], remove = cpu.x[5], insert = cpu.x[6], pointer = cpu.x[7]
+            guard first == capacity, cpu.x[3] == old, (0...old).contains(keep),
+                  (0...(old-keep)).contains(remove), (0...1048576).contains(insert),
+                  (0...1048576).contains(second) else { throw Stop("C++ string 置換範囲不正") }
+            let length = old-remove+insert
+            let bytes = max(length,capacity+second)+1
+            guard bytes <= 1<<20, length <= cpu.remainingTransfer else { throw Stop("文字列転送上限") }
+            cpu.remainingTransfer -= length
+            let result = try cpu.reserve(bytes)
+            for i in 0..<length {
+                let address:Int
+                if i < keep { address = buffer &+ i }
+                else if i < keep+insert { address = pointer &+ (i-keep) }
+                else { address = buffer &+ (i-insert+remove) }
+                try cpu.write(result+i,cpu.read(address,1),1)
+            }
+            try cpu.write(object,result,8)
+            try cpu.write(object &+ 8,length,8)
+            try cpu.write(object &+ 16,Int.min | bytes,8)
+            if long { try cpu.release(buffer) }
+            return
         case "6resizeEmc": count = first; fill = second & 255
         case "7reserveEm": minimum = first
         case "9push_backEc": count = old+1; fill = first & 255
+        case "C2ERKS5_mmRKS4_","C1ERKS5_mmRKS4_","6assignERKS5_mm","aSERKS5_","C1ERKS5_","C2ERKS5_","6appendERKS5_":
+            let other = try cpu.read(first &+ 16,8)
+            let length = try other < 0 ? cpu.read(first &+ 8,8) : other >> 56
+            guard (0...1048576).contains(length) else { throw Stop("C++ string コピー範囲不正") }
+            start = op == "6appendERKS5_" ? old : 0
+            source = try other < 0 ? cpu.read(first,8) : first
+            if op.contains("ERKS5_mm") {
+                guard (0...length).contains(second), let address = source else { throw Stop("C++ 部分文字列の範囲不正") }
+                source = address &+ second
+                count = Int(min(UInt(length-second),UInt(bitPattern:cpu.x[3])))
+            } else { count = start+length }
+        case "6appendEPKc","6assignEPKc","aSEPKc","C2EPKc","C1EPKc":
+            if !op.contains("append") { start = 0 }
+            var length = 0
+            while try cpu.read(first &+ length,1) != 0 {
+                length += 1
+                guard length <= 65536 else { throw Stop("C++ string 上限") }
+            }
+            source = first
+            count = start+length
         case "6appendEPKcm","6assignEPKcm":
             if op.contains("assign") { start = 0 }
             guard (0...1048576).contains(second) else { throw Stop("C++ string のデータ上限") }

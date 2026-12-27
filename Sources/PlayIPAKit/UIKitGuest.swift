@@ -1,5 +1,8 @@
 import Foundation
 import Dispatch
+#if os(iOS)
+import Darwin
+#endif
 
 struct GuestLabel {
     var button: Int?
@@ -49,6 +52,7 @@ final class UIKitGuest {
     var loops = [Bool:Int]()
     var tls = [Bool:Int]()
     var threads = [Bool:Int]()
+    var exceptionMessages = [Int:String]()
     var initializing = Set<Int>()
     var exitHandlers = [(Int,Int)]()
     var monitors = [Int:Int]()
@@ -115,6 +119,8 @@ final class UIKitGuest {
         return next
     }
     func type(_ id: Int) -> String {
+        if let section = image.sections["__objc_intobj"], id >= section.address,
+           id <= section.address + section.size - 24, (id-section.address) % 24 == 0 { return "NSNumber" }
         if let section = image.sections["__cfstring"], id >= section.address,
            id < section.address + section.size, (id-section.address) % 32 == 0 { return "NSString" }
         if let name = objects[id] ?? classes[id] { return name }
@@ -394,11 +400,27 @@ final class UIKitGuest {
         case "_CFStringGetLength": cpu.x[0] = try text(id).utf16.count
         case "_CFRelease", "_CFRetain": break
         case "__Znwm","__Znam","_malloc": cpu.x[0] = try cpu.reserve(id)
+        case "__ZnwmSt11align_val_t","__ZnamSt11align_val_t":
+            cpu.x[0] = try cpu.reserve(id,alignment:cpu.x[1])
+        case "__ZdlPvSt11align_val_t","__ZdaPvSt11align_val_t","__ZdlPvmSt11align_val_t","__ZdaPvmSt11align_val_t":
+            try cpu.release(id)
+        case "_realloc": cpu.x[0] = try cpu.resize(id,cpu.x[1])
         case "_calloc":
             let (size,overflow) = id.multipliedReportingOverflow(by:cpu.x[1])
             guard !overflow, id >= 0, cpu.x[1] >= 0 else { throw Stop("無効な領域サイズ") }
             cpu.x[0] = try cpu.reserve(size)
         case "__ZdlPv","__ZdaPv","__ZdlPvm","__ZdaPvm","_free": try cpu.release(id)
+        case "__ZNSt11logic_errorC2EPKc","__ZNSt11logic_errorC1EPKc",
+             "__ZNSt13runtime_errorC2EPKc","__ZNSt13runtime_errorC1EPKc":
+            exceptionMessages[id] = try image.cString(cpu.x[1])
+        case "___cxa_allocate_exception":
+            cpu.x[0] = try cpu.reserve(id)
+        case "___cxa_free_exception":
+            try cpu.release(id)
+        case "___cxa_throw":
+            let metadata = cpu.x[1]
+            let name = image.imports[metadata] ?? (try? image.cString(image.load(metadata &+ 8))) ?? "unknown"
+            throw Stop("C++ 例外のスタック巻き戻しは未対応です " + String(name.prefix(80)) + " " + String((exceptionMessages[id] ?? "").prefix(160)))
         case "___cxa_guard_acquire":
             if try cpu.read(id,1) != 0 { cpu.x[0] = 0 }
             else {
@@ -419,6 +441,17 @@ final class UIKitGuest {
                 monitors[id] = count == 0 ? nil : count
             }
             cpu.x[0] = 0
+        case "__ZNSt3__15mutex4lockEv","__ZNSt3__15mutex8try_lockEv","__ZNSt3__15mutex6unlockEv",
+             "__ZNSt3__15mutexD1Ev","__ZNSt3__15mutexD2Ev":
+            if symbol.contains("unlock") {
+                guard locks.remove(id) != nil else { throw Stop("未取得の mutex") }
+            } else if symbol.contains("D1") || symbol.contains("D2") {
+                guard !locks.contains(id) else { throw Stop("使用中の mutex") }
+            } else {
+                let success = locks.insert(id).inserted
+                if symbol.contains("try_lock") { cpu.x[0] = success ? 1 : 0 }
+                else if !success { throw Stop("mutex の再入") }
+            }
         case "_os_unfair_lock_lock", "_os_unfair_lock_trylock", "_os_unfair_lock_unlock":
             guard id != 0, id & 3 == 0 else { throw Stop("無効なロック") }
             if symbol == "_os_unfair_lock_unlock" {
@@ -556,6 +589,14 @@ final class UIKitGuest {
                 fp = next
             }
             cpu.x[0] = count
+        case "___sincos_stret", "_sin", "_cos":
+            let angle = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            cpu.fp[0] = Int(truncatingIfNeeded:(symbol == "_cos" ? cos(angle) : sin(angle)).bitPattern)
+            cpu.fpHigh[0] = 0
+            if symbol == "___sincos_stret" {
+                cpu.fp[1] = Int(truncatingIfNeeded:cos(angle).bitPattern)
+                cpu.fpHigh[1] = 0
+            }
         case "_os_log_create":
             let logger = try make("OS_os_log")
             attributes[logger] = ["subsystem":id,"category":cpu.x[1]]
@@ -564,6 +605,21 @@ final class UIKitGuest {
             // Guest diagnostics are not routed into the host OS log.
             cpu.x[0] = 0
         case "__os_log_impl","__os_log_error_impl","__os_log_debug_impl","__os_log_fault_impl": break
+        case let s where s.hasPrefix("__ZNSt3__19to_string"):
+            let digits:String
+            switch s.last {
+            case "y","m": digits = String(UInt(bitPattern:id))
+            case "x","l": digits = String(id)
+            case "i": digits = String(Int32(truncatingIfNeeded:id))
+            case "j": digits = String(UInt32(truncatingIfNeeded:id))
+            default: throw Stop("未対応の数値変換")
+            }
+            let target = cpu.x[8]
+            for (i,byte) in digits.utf8.enumerated() { try cpu.write(target &+ i,Int(byte),1) }
+            try cpu.write(target &+ digits.utf8.count,0,1)
+            try cpu.write(target &+ 23,digits.utf8.count,1)
+        case "__ZNSt3__1plIcNS_11char_traitsIcEENS_9allocatorIcEEEENS_12basic_stringIT_T0_T1_EEPKS6_RKS9_":
+            try cppConcatenate(id,cpu.x[1],cpu.x[8])
         case let s where s.hasPrefix("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE"):
             try cppString(String(s.dropFirst("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE".count)))
         case "__tlv_bootstrap":
@@ -583,6 +639,46 @@ final class UIKitGuest {
                 tls[inBackgroundBlock] = storage
             }
             cpu.x[0] = (tls[inBackgroundBlock] ?? 0) + offset
+        case "_uname":
+            // Five 256-byte utsname fields. Keep hostname and version private.
+            // A Windows probe has no iOS device model.
+            var machine = "arm64"
+            #if os(iOS)
+            var system = utsname()
+            if Darwin.uname(&system) == 0 {
+                machine = withUnsafeBytes(of:system.machine) {
+                    String(decoding:$0.prefix(while: { $0 != 0 }),as:UTF8.self)
+                }
+            }
+            #endif
+            for (i,field) in ["Darwin","localhost","","",machine].enumerated() {
+                let bytes = Array(field.utf8.prefix(255))
+                for j in 0..<256 { try cpu.write(id &+ (256*i+j),j < bytes.count ? Int(bytes[j]) : 0,1) }
+            }
+            cpu.x[0] = 0
+        case "_arc4random_buf":
+            let count = cpu.x[1]
+            guard (0...min(65536,cpu.remainingTransfer)).contains(count) else { throw Stop("乱数バッファ上限") }
+            cpu.remainingTransfer -= count
+            var random = SystemRandomNumberGenerator()
+            for i in stride(from:0,to:count,by:8) {
+                try cpu.write(id &+ i,Int(truncatingIfNeeded:random.next() as UInt64),min(count-i,8))
+            }
+        case "_arc4random": cpu.x[0] = Int(UInt32.random(in:UInt32.min...UInt32.max))
+        case "_arc4random_uniform":
+            let limit = UInt32(truncatingIfNeeded:id)
+            cpu.x[0] = limit > 1 ? Int(UInt32.random(in:0..<limit)) : 0
+        case "__ZNSt3__16chrono12system_clock11from_time_tEl":
+            cpu.x[0] = id &* 1_000_000
+        case "__ZNSt3__16chrono12system_clock9to_time_tERKNS0_10time_pointIS1_NS0_8durationIxNS_5ratioILl1ELl1000000EEEEEEE":
+            cpu.x[0] = try cpu.read(id,8) / 1_000_000
+        case "__ZNSt3__16chrono12system_clock3nowEv":
+            cpu.x[0] = Int(Date().timeIntervalSince1970 * 1_000_000)
+        case "__ZNSt3__16chrono12steady_clock3nowEv":
+            cpu.x[0] = Int(truncatingIfNeeded:DispatchTime.now().uptimeNanoseconds)
+        case "_getenv":
+            // The guest starts with an empty environment. No host variables are shared.
+            cpu.x[0] = 0
         case "_getpid": cpu.x[0] = 1 // One process within this guest.
         case "___error", "_sysctl", "_sysctlbyname":
             // Keep system queries inside the interpreter. No host sysctl access.
@@ -598,6 +694,18 @@ final class UIKitGuest {
             try cpu.write(id,microseconds / 1_000_000,8)
             try cpu.write(id &+ 8,microseconds % 1_000_000,4)
             cpu.x[0] = 0
+        case "_CMTimeMake","_CMTimeMakeWithEpoch":
+            let scale = Int(Int32(truncatingIfNeeded:cpu.x[1]))
+            let epoch = symbol == "_CMTimeMakeWithEpoch" ? arg : 0
+            let out = cpu.x[8]
+            try cpu.write(out,scale > 0 ? id : 0,8)
+            try cpu.write(out &+ 8,max(scale,0),4)
+            try cpu.write(out &+ 12,scale > 0 ? 1 : 0,4)
+            try cpu.write(out &+ 16,scale > 0 ? epoch : 0,8)
+        case "___sincosf_stret","_sinf","_cosf":
+            let angle = Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0]))
+            cpu.fp[0] = Int((symbol == "_cosf" ? cos(angle) : sin(angle)).bitPattern)
+            if symbol == "___sincosf_stret" { cpu.fp[1] = Int(cos(angle).bitPattern) }
         case "_CFAbsoluteTimeGetCurrent":
             cpu.fp[0] = Int(truncatingIfNeeded:Date().timeIntervalSinceReferenceDate.bitPattern)
         case "_CACurrentMediaTime":
@@ -694,6 +802,11 @@ final class UIKitGuest {
                 children[id,default:[]].append(arg)
             case "makeKeyAndVisible", "makeKeyWindow": visible = id
             default:
+                let isClass = classes[id] != nil || image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") == true
+                let category = (isClass ? "+" : "") + kind
+                for list in (categories[category] ?? []).reversed() {
+                    if let imp = try lookupMethod(list,selector) { cpu.continuation = imp; return }
+                }
                 // Guest class methods are stored on the metaclass. Tail-call
                 // their implementation with the caller's arguments and return PC.
                 if let cls = classIDs[kind] {

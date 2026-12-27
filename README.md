@@ -1,4 +1,4 @@
-# PlayIPAKit 0.6
+# PlayIPAKit 0.7
 
 Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命令を解釈して、対応するアプリの画面を表示します。ボタンを押すとゲスト側の処理を実行します。外部ランチャーやゲスト専用の SDK は不要です。汎用の iOS 実行環境としては開発途中です。
 
@@ -11,7 +11,7 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.6.0 以降を選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.7.0 以降を選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 
@@ -44,7 +44,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 ## 互換範囲
 
 - 取り込んだ IPA はアプリの Application Support に保存します。IPA を外部に送信する機能はありません。信頼できる自作アプリなどで試してください。
-- ARM64 の単一 Mach-O と一部の FAT 形式を読み、LC_MAIN から実行します。実行ファイルの上限は 256 MiB、仮想スタックは 512 KiB、実行上限は1セッション累計50万ステップです。
+- ARM64 の単一 Mach-O と一部の FAT 形式を読み、LC_MAIN の前にメインイメージの Objective-C の +load、__init_offsets、__mod_init_func を順に解釈します。初期化中に未対応の処理がある場合は、0.6 で到達した箇所より前に止まることがあります。実行ファイルの上限は 256 MiB、仮想スタックは 512 KiB、初期化は3,200万ステップ、以降は1セッション累計50万ステップが上限です。
 - SwiftUI は App の初期化と body、単一の WindowGroup、直接の Text、Bool の State、Text をラベルにした Button、中央揃えの Text と Button を持つVStack とその先頭に入れ子になった VStack に限定した実験実装です。ラベルの文字列は IPA 内の実行結果から取得します。文字列キーは元のリテラルを使います。Swift の型情報とメモリ管理を簡略化しており、コンパイラや最適化設定で互換性が変わります。
 - Text の .font(.title) と .foregroundColor(.orange / .green) を見出しで扱います。NavigationStack では1画面1リンクを扱います。Text または対応する独自 View に遷移し、独自 View の場合は遷移時にゲストの body を実行します。戻ると直前の画面を復元します。深さの上限は32で、サンプルでは3階層を検証しています。任意の View 階層や NavigationPath には未対応です。
 - UIKit は push / pop と present / dismiss による前面コントローラーの切り替えと viewDidLoad、表示・非表示通知の一部に対応します。標準ナビゲーションバー、完了ブロック、シートの形状は再現しません。
@@ -53,6 +53,10 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - SceneDelegate は Info.plist のアプリ用の先頭構成を選び、接続、フォアグラウンド移行、アクティブ化の一部を扱います。複数ウィンドウには対応していません。
 - Storyboard は初期シーンのルート直下の UILabel と UIButton が対象です。Auto Layout はコンパイル済みの制約から左右、上下、中央、幅と高さの必須等式を解きます。優先度の低い制約は無視し、自由な変数には既存の座標を使います。不等式、セーフエリア、文字の固有サイズ、コードからの任意の制約追加には未対応です。制約のない UIKit 画面は 390×844 ポイントを基準に表示します。
 - 完全な Swift ランタイム、一般的な SwiftUI 修飾子、任意のフレームワーク、システムコール、暗号化された実行ファイルには対応していません。未対応の命令や API では停止するか、実機と異なる動作をする場合があります。
+
+## Swift の nil 変換
+
+[Swift 標準ライブラリ](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/BridgeObjectiveC.swift#L207-L212) に合わせ、Objective-C の nil を Optional<AnyObject>.none として Any に格納します。値のコピー、列挙型の判定、Objective-C に戻すときの NSNull 変換をテストしています。任意の Optional 型の変換には未対応です。
 
 ## 検証
 

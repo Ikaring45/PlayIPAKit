@@ -71,7 +71,17 @@ final class UIKitGuest {
         }
         return (entry,copy)
     }
-    private var pendingBlocks = [(entry:Int,context:Int,main:Bool,label:String)]()
+    private typealias WorkItem = (entry:Int,context:Int,main:Bool,label:String,group:Int?)
+    private var pendingBlocks = [WorkItem]()
+    private var notifications = [Int:[WorkItem]]()
+    private func leaveGroup(_ id:Int) throws {
+        guard let count = groups[id], count > 0 else { throw Stop("不正なグループ退出") }
+        groups[id] = count-1
+        if count == 1, let waiting = notifications.removeValue(forKey:id) {
+            guard pendingBlocks.count + waiting.count <= 256 else { throw Stop("キュー上限") }
+            pendingBlocks.append(contentsOf:waiting)
+        }
+    }
     private func drainBlocks() throws {
         guard !pendingBlocks.isEmpty else { return }
         let originalLabel = currentQueueLabel
@@ -86,7 +96,10 @@ final class UIKitGuest {
             currentQueueLabel = block.label
             inBackgroundBlock = !block.main
             cpu.x[0] = block.context
-            do { try cpu.execute(block.entry,call:dispatch) }
+            do {
+                try cpu.execute(block.entry,call:dispatch)
+                if let group = block.group { try leaveGroup(group) }
+            }
             catch let error as Stop {
                 throw Stop("非同期処理 \(index)・\(cpu.steps) ステップ\n" + (error.errorDescription ?? "未対応"))
             }
@@ -782,9 +795,8 @@ final class UIKitGuest {
                 guard count == 0 || cpu.x[1] == 0 else { throw Stop("非同期グループの待機は未対応です") }
                 cpu.x[0] = count == 0 ? 0 : 1
             } else {
-                let next = count + (symbol.hasSuffix("enter") ? 1 : -1)
-                guard next >= 0 else { throw Stop("不正なグループ退出") }
-                groups[id] = next
+                if symbol.hasSuffix("enter") { groups[id] = count+1 }
+                else { try leaveGroup(id) }
             }
         case "_dispatch_get_global_queue":
             guard cpu.x[1] == 0 else { cpu.x[0] = 0; return }
@@ -817,12 +829,22 @@ final class UIKitGuest {
             let storage = try make("Dispatch.Label")
             for (i,b) in label.utf8.enumerated() { try cpu.write(storage+i,Int(b),1) }
             cpu.x[0] = storage
-        case "_dispatch_async":
-            guard pendingBlocks.count < 256, queues[id] != nil || image.imports[id] == "__dispatch_main_q" else {
+        case "_dispatch_async","_dispatch_group_async","_dispatch_group_notify":
+            let grouped = symbol != "_dispatch_async"
+            let queue = grouped ? cpu.x[1] : id
+            guard pendingBlocks.count + notifications.values.reduce(0,{ $0 + $1.count }) < 256,
+                  queues[queue] != nil || image.imports[queue] == "__dispatch_main_q" else {
                 throw Stop("未対応の非同期キュー")
             }
-            let (entry,copy) = try copyGuestBlock(cpu.x[1])
-            pendingBlocks.append((entry,copy,image.imports[id] == "__dispatch_main_q",queues[id] ?? "com.apple.main-thread"))
+            guard !grouped || groups[id] != nil else { throw Stop("不明なグループ") }
+            let (entry,copy) = try copyGuestBlock(grouped ? arg : cpu.x[1])
+            let member = symbol == "_dispatch_group_async"
+            let item:WorkItem = (entry,copy,image.imports[queue] == "__dispatch_main_q",
+                                 queues[queue] ?? "com.apple.main-thread",member ? id : nil)
+            if member { groups[id,default:0] += 1 }
+            if symbol == "_dispatch_group_notify", groups[id] != 0 {
+                notifications[id,default:[]].append(item)
+            } else { pendingBlocks.append(item) }
         case "_dispatch_sync","_dispatch_barrier_sync":
             guard queues[id] != nil else { throw Stop("未対応の同期キュー") }
             let block = cpu.x[1]

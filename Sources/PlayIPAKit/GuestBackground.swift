@@ -98,8 +98,9 @@ extension UIKitGuest {
         else { throw Stop("開始条件を満たすタスクがありません") }
         let task = try make(request.kind == "BGAppRefreshTaskRequest" ? "BGAppRefreshTask" : "BGProcessingTask")
         background.active[task] = request
-        let state = applicationState, label = currentQueueLabel, old = inBackgroundBlock
-        defer { applicationState = state; currentQueueLabel = label; inBackgroundBlock = old }
+        let state = applicationState, queue = currentQueue, label = currentQueueLabel, old = inBackgroundBlock
+        defer { currentQueue = queue; applicationState = state; currentQueueLabel = label; inBackgroundBlock = old }
+        currentQueue = handler.queue
         applicationState = 2
         inBackgroundBlock = image.imports[handler.queue] != "__dispatch_main_q"
         currentQueueLabel = queues[handler.queue] ?? (inBackgroundBlock ? "guest.background" : "com.apple.main-thread")

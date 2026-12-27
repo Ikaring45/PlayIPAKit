@@ -1,4 +1,4 @@
-# PlayIPAKit 0.8
+# PlayIPAKit 0.9
 
 Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命令を解釈して、対応するアプリの画面を表示します。ボタンを押すとゲスト側の処理を実行します。外部ランチャーやゲスト専用の SDK は不要です。汎用の iOS 実行環境としては開発途中です。
 
@@ -11,7 +11,7 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.8.0 以降を選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.9.0 以降を選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 
@@ -53,6 +53,14 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - SceneDelegate は Info.plist のアプリ用の先頭構成を選び、接続、フォアグラウンド移行、アクティブ化の一部を扱います。複数ウィンドウには対応していません。
 - Storyboard は初期シーンのルート直下の UILabel と UIButton が対象です。Auto Layout はコンパイル済みの制約から左右、上下、中央、幅と高さの必須等式を解きます。優先度の低い制約は無視し、自由な変数には既存の座標を使います。不等式、セーフエリア、文字の固有サイズ、コードからの任意の制約追加には未対応です。制約のない UIKit 画面は 390×844 ポイントを基準に表示します。
 - 完全な Swift ランタイム、一般的な SwiftUI 修飾子、任意のフレームワーク、システムコール、暗号化された実行ファイルには対応していません。未対応の命令や API では停止するか、実機と異なる動作をする場合があります。
+
+ゲストの端末名とモデルは iPad 固定です。端末識別子は渡しません。ファイルと設定はセッション内で管理し、App Group は共有しません。Dispatch キューは逐次処理で、実際の並列動作や端末のメモリ状況は再現しません。ゲストのネットワーク通信と動画再生は未対応です。
+
+## バックグラウンドタスクの検証
+
+0.9 では [BGTaskScheduler](https://developer.apple.com/documentation/backgroundtasks/bgtaskscheduler) の一部をゲスト内で扱います。Info.plist の BGTaskSchedulerPermittedIdentifiers にある識別子で登録し、UIBackgroundModes を確認してアプリ更新と処理の予約をセッション内に保持します。取り消し、予約一覧の取得、完了通知に対応します。
+
+ゲストの UIKit 画面に予約があると「予約タスクをコンテナー内で実行」ボタンが表示されます。押すと開始日時に達したタスクのうち、電源と通信の条件がないものを1件実行します。端末の OS への登録、アプリを閉じた後の自動起動、期限切れの自動通知には対応していません。終了時に予約を破棄します。testScheduledRefresh で登録、取り消し、開始時刻、ARM64 の完了コールバックを検証します。
 
 ## Objective-C のクラス初期化
 

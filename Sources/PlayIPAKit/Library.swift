@@ -67,6 +67,23 @@ struct Library: Sendable {
         let folder = String(item.executable[...slash])
         let plist = try read(archive,folder+"Info.plist",limit:4<<20)
         let info = try PropertyListSerialization.propertyList(from:plist,format:nil) as? [String:Any]
+        var localized:[String:Any]?
+        var languages = Array(Locale.preferredLanguages.prefix(8))
+        if let language = info?["CFBundleDevelopmentRegion"] as? String { languages.append(language) }
+        languages += ["Base","en"]
+        var tried = Set<String>()
+        for language in languages {
+            let parts = language.split(separator:"-")
+            for candidate in [language,parts.first.map(String.init) ?? language] where tried.insert(candidate).inserted {
+                guard !candidate.contains("/"), candidate.utf8.count <= 64 else { continue }
+                let path = folder + candidate + ".lproj/InfoPlist.strings"
+                guard archive[path] != nil else { continue }
+                let bytes = try read(archive,path,limit:1<<20)
+                localized = try? PropertyListSerialization.propertyList(from:bytes,format:nil) as? [String:Any]
+                if localized != nil { break }
+            }
+            if localized != nil { break }
+        }
         var storyboard: Storyboard?
         let manifest = info?["UIApplicationSceneManifest"] as? [String:Any]
         let settings = manifest?["UISceneConfigurations"] as? [String:[[String:Any]]]
@@ -80,7 +97,7 @@ struct Library: Sendable {
                 return try read(archive,dir+file,limit:8<<20)
             }
         }
-        return try Interpreter.run(read(archive,item.executable,limit:256<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate,info:info ?? [:]) { relative in
+        return try Interpreter.run(read(archive,item.executable,limit:256<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate,info:info ?? [:],localized:localized) { relative in
             let path = folder+"Frameworks/"+relative
             guard archive[path] != nil else { return nil }
             return try read(archive,path,limit:64<<20)

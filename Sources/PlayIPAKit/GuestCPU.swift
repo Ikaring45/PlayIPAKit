@@ -716,6 +716,18 @@ final class GuestCPU {
                 else { value = Double(UInt(bitPattern:a & mask)) }
                 fp[d] = Int(truncatingIfNeeded:value.bitPattern)
                 fpHigh[d] = 0
+            case _ where op & 0xffa0ec00 == 0x1e206800:
+                let minimum = op & 0x1000 != 0
+                if op & 0x400000 == 0 {
+                    let lhs = Float(bitPattern:UInt32(truncatingIfNeeded:fp[n]))
+                    let rhs = Float(bitPattern:UInt32(truncatingIfNeeded:fp[m]))
+                    fp[d] = Int((minimum ? Float.minimum(lhs,rhs) : Float.maximum(lhs,rhs)).bitPattern)
+                } else {
+                    let lhs = Double(bitPattern:UInt64(truncatingIfNeeded:fp[n]))
+                    let rhs = Double(bitPattern:UInt64(truncatingIfNeeded:fp[m]))
+                    fp[d] = Int(truncatingIfNeeded:(minimum ? Double.minimum(lhs,rhs) : Double.maximum(lhs,rhs)).bitPattern)
+                }
+                fpHigh[d] = 0
             case _ where op & 0xffe0cc00 == 0x1e200800:
                 let lhs = Float(bitPattern:UInt32(truncatingIfNeeded:fp[n]))
                 let rhs = Float(bitPattern:UInt32(truncatingIfNeeded:fp[m]))

@@ -141,6 +141,64 @@ extension UIKitGuest {
             }
             ui.buttonTitle = try captureTitle(.init(x[1],x[2]))
             try cpu.write(x[8],try make("NavigationLink"),8)
+        case "_$sSo17OS_dispatch_queueC8DispatchE20AutoreleaseFrequencyOMa",
+             "_$sSo17OS_dispatch_queueC8DispatchE10AttributesVMa",
+             "_$s8Dispatch0A3QoSVMa", "_$s8Dispatch0A3QoSV0B6SClassOMa",
+             "_$s8Dispatch0A13WorkItemFlagsVMa", "_$s8Dispatch0A4TimeVMa":
+            if dispatchMetadata[symbol] == nil {
+                let record = try make("Swift.Dispatch.Type")
+                let table = record + 128
+                let size = symbol == "_$s8Dispatch0A3QoSVMa" ? 16 : 8
+                try cpu.write(record,table,8)
+                try cpu.write(record+8,symbol.hasSuffix("OMa") ? 0x201 : 0x200,8)
+                image.imports[0x500000100] = "PlayIPA.destroy"
+                image.imports[0x500000160] = "PlayIPA.dispatchCopy"
+                image.imports[0x500000168] = "PlayIPA.dispatchInject"
+                image.imports[0x500000170] = "PlayIPA.dispatchTag"
+                for i in [0,2,3,4,5] { try cpu.write(table+i*8,0x500000160,8) }
+                try cpu.write(table+8,0x500000100,8)
+                try cpu.write(table+64,size,8)
+                try cpu.write(table+72,size,8)
+                try cpu.write(table+80,symbol.hasSuffix("OMa") ? 0x200007 : 7,4)
+                try cpu.write(table+88,0x500000170,8)
+                try cpu.write(table+96,0x500000100,8)
+                try cpu.write(table+104,0x500000168,8)
+                dispatchMetadata[symbol] = record+8
+            }
+            cpu.x[0] = dispatchMetadata[symbol] ?? 0
+            cpu.x[1] = 0
+        case "PlayIPA.dispatchCopy":
+            try cpu.write(x[0],cpu.read(x[1],8),8)
+            if dispatchMetadata["_$s8Dispatch0A3QoSVMa"] == x[2] {
+                try cpu.write(x[0] &+ 8,cpu.read(x[1] &+ 8,8),8)
+            }
+        case "PlayIPA.dispatchInject": try cpu.write(x[0],x[1] & 0xffffffff,8)
+        case "PlayIPA.dispatchTag": cpu.x[0] = try cpu.read(x[0],4)
+        case "_$ss10SetAlgebraPyxqd__ncSTRd__7ElementQyd__ACRtzlufCTj":
+            let storage = try cpu.read(x[0],8)
+            guard dispatchMetadata.values.contains(x[3]), image.imports[storage] == "__swiftEmptyArrayStorage"
+            else { throw Stop("未対応の Dispatch オプション配列") }
+            try cpu.write(x[8],0,8)
+        case "_$ss10SetAlgebraPxycfCTj":
+            guard dispatchMetadata.values.contains(x[0]) || dispatchMetadata.values.contains(x[20]) else { throw Stop("未対応の SetAlgebra") }
+            try cpu.write(x[8],0,8)
+        case let qos where qos.hasPrefix("_$s8Dispatch0A3QoSV") && qos.hasSuffix("ACvgZ"):
+            let priorities = ["background":9,"utility":17,"default":21,"userInitiated":25,"unspecified":0]
+            guard let priority = priorities.first(where:{ qos.contains($0.key + "ACvgZ") }) else { throw Stop("未対応の QoS") }
+            try cpu.write(x[8],priority.value,8)
+            try cpu.write(x[8] &+ 8,0,8)
+        case "_$sSo17OS_dispatch_queueC8DispatchE10AttributesV10concurrentAEvgZ":
+            try cpu.write(x[8],1,8)
+        case "_$sSo17OS_dispatch_queueC8DispatchE5label3qos10attributes20autoreleaseFrequency6targetABSS_AC0D3QoSVAbCE10AttributesVAbCE011AutoreleaseI0OABSgtcfC":
+            let queue = try make("OS_dispatch_queue")
+            queues[queue] = try swiftString(x[0],x[1])
+            attributes[queue] = ["target":x[5],"qos":try cpu.read(x[2],8),"flags":try cpu.read(x[3],8)]
+            cpu.x[0] = queue
+        case "_$sSo17OS_dispatch_queueC8DispatchE5labelSSvg":
+            guard let label = queues[x[20]] else { throw Stop("不明な Swift キュー") }
+            let encoded = try encodeString(label)
+            cpu.x[0] = encoded.0
+            cpu.x[1] = encoded.1
         case "_$sScMMa":
             if ui.mainActorType == 0 { ui.mainActorType = try make("Swift.MainActor.Type") }
             cpu.x[0] = ui.mainActorType

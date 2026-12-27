@@ -16,7 +16,7 @@ struct Frame {
 }
 
 enum Interpreter {
-    static func run(_ raw: Data, input: UInt32 = 0, storyboard: Storyboard? = nil, sceneDelegate: String? = nil, info:[String:Any] = [:], framework:(String) throws -> Data? = { _ in nil }) throws -> Frame {
+    static func run(_ raw: Data, input: UInt32 = 0, storyboard: Storyboard? = nil, sceneDelegate: String? = nil, info:[String:Any] = [:], localized:[String:Any]? = nil, framework:(String) throws -> Data? = { _ in nil }) throws -> Frame {
         let data = try MachImage.thin(raw)
         return try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Frame in
             func word(_ offset: Int) throws -> UInt32 {
@@ -44,7 +44,9 @@ enum Interpreter {
             let image = try MachImage(data)
             try image.link(framework)
             if image.sections["__stubs"] != nil || image.sections["__objc_classlist"] != nil {
-                return try UIKitGuest(image,info:info).run(storyboard:storyboard,sceneDelegate:sceneDelegate)
+                let runtime = UIKitGuest(image,info:info)
+                runtime.localized = localized
+                return try runtime.run(storyboard:storyboard,sceneDelegate:sceneDelegate)
             }
             // Guest ABI: X0 is a virtual RGBA buffer, W1 is the user input.
             var regs = [UInt32](repeating: 0, count: 32)

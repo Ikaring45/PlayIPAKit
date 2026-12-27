@@ -57,6 +57,10 @@ final class UIKitGuest {
     var exitHandlers = [(Int,Int)]()
     var monitors = [Int:Int]()
     var locks = Set<Int>()
+    var dispatchMetadata = [String:Int]()
+    var pressureSources = Set<Int>()
+    var currentQueue = 0
+    var queueSpecific = [Int:[Int:Int]]()
     var currentQueueLabel = "com.apple.main-thread"
     var inBackgroundBlock = false
     func copyGuestBlock(_ block:Int) throws -> (Int,Int) {
@@ -71,13 +75,13 @@ final class UIKitGuest {
         }
         return (entry,copy)
     }
-    private typealias WorkItem = (entry:Int,context:Int,main:Bool,label:String,group:Int?,argument:Int?)
+    private typealias WorkItem = (entry:Int,context:Int,main:Bool,label:String,group:Int?,argument:Int?,queue:Int)
     private var pendingBlocks = [WorkItem]()
     private var notifications = [Int:[WorkItem]]()
     func enqueueCallback(_ handler:Int,argument:Int) throws {
         guard pendingBlocks.count < 256 else { throw Stop("コールバック上限") }
         let (entry,copy) = try copyGuestBlock(handler)
-        pendingBlocks.append((entry,copy,false,"guest.callback",nil,argument))
+        pendingBlocks.append((entry,copy,false,"guest.callback",nil,argument,0))
     }
     private func leaveGroup(_ id:Int) throws {
         guard let count = groups[id], count > 0 else { throw Stop("不正なグループ退出") }
@@ -88,9 +92,20 @@ final class UIKitGuest {
         }
     }
     func drainBlocks() throws {
+        // Sample pressure against the guest heap quota, not the host process.
+        let percent = cpu.heap.count*100/cpu.heapLimit
+        let event = percent >= 95 ? 4 : (percent >= 80 ? 2 : 1)
+        for source in pressureSources.sorted() {
+            guard let state = attributes[source], state["depth"] == 0, state["data"] != event else { continue }
+            attributes[source]?["data"] = event
+            guard let mask = state["mask"], mask & event != 0, let block = state["handler"],
+                  let queue = state["queue"], pendingBlocks.count < 256 else { continue }
+            let entry = try cpu.read(block+16,8)
+            pendingBlocks.append((entry,block,image.imports[queue] == "__dispatch_main_q",queues[queue] ?? "guest.pressure",nil,nil,queue))
+        }
         guard !pendingBlocks.isEmpty else { return }
-        let originalLabel = currentQueueLabel
-        defer { inBackgroundBlock = false; currentQueueLabel = originalLabel }
+        let originalLabel = currentQueueLabel, originalQueue = currentQueue, old = inBackgroundBlock
+        defer { inBackgroundBlock = old; currentQueueLabel = originalLabel; currentQueue = originalQueue }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh
         defer { cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high }
         var index = 0
@@ -98,6 +113,7 @@ final class UIKitGuest {
             let block = pendingBlocks[index]
             index += 1
             cpu.x[31] = argv
+            currentQueue = block.queue
             currentQueueLabel = block.label
             inBackgroundBlock = !block.main
             cpu.x[0] = block.context
@@ -152,6 +168,8 @@ final class UIKitGuest {
     var argv = 0, guestErrno = 0
     var pendingOutlets = [(Int,String,Int)]()
 
+    var localized:[String:Any]?
+    var localizedInfo = 0
     let info:[String:Any]
     var mainBundle = 0, infoDictionary = 0
     init(_ image: MachImage,info:[String:Any] = [:]) {
@@ -356,6 +374,28 @@ final class UIKitGuest {
         throw Stop("クラス継承の上限")
     }
 
+    // A non-fragile subclass may have been built against a shorter parent.
+    // Reserve the realized parent size before any subclass or tail storage.
+    func instanceSize(_ cls:Int) throws -> Int {
+        var hierarchy = [Int]()
+        var current = cls
+        while classes[current] != nil {
+            guard hierarchy.count < 64 else { throw Stop("クラス継承の上限") }
+            hierarchy.append(current)
+            current = try image.load(current &+ 8)
+        }
+        var size = 0
+        for item in hierarchy.reversed() {
+            let record = try ro(item)
+            let start = try image.load(record &+ 4,4)
+            let end = try image.load(record &+ 8,4)
+            guard start <= end, end <= 1048576 else { throw Stop("インスタンスサイズ不正") }
+            size = max(size,start) + (end-start)
+            guard size <= 1048576 else { throw Stop("インスタンスサイズ上限") }
+        }
+        return (max(8,size)+7) & ~7
+    }
+
     private func inheritedMethod(_ cls:Int,_ name:String,isClass:Bool) throws -> Int? {
         var cur = cls
         for _ in 0..<64 {
@@ -367,7 +407,11 @@ final class UIKitGuest {
     }
 
     private func allocateGuest(_ kind:String,initialize:Bool,zone:Int = 0) throws {
-        guard let cls = classIDs[kind] else { cpu.x[0] = try make(kind); return }
+        guard let cls = classIDs[kind] else {
+            cpu.x[0] = try make(kind)
+            if initialize && kind == "NSUUID" { _ = try foundation("init",cpu.x[0],kind,0) }
+            return
+        }
         if let entry = try inheritedMethod(cls,"allocWithZone:",isClass:true) {
             guard initializationDepth < 32 else { throw Stop("オブジェクト確保の深さ上限") }
             initializationDepth += 1
@@ -411,6 +455,29 @@ final class UIKitGuest {
             if symbol.hasPrefix("_objc_") && symbol != "_objc_storeStrong" { cpu.x[0] = cpu.x[1] }
         case "_swift_unknownObjectWeakLoadStrong", "_objc_loadWeakRetained", "_objc_loadWeak":
             cpu.x[0] = try cpu.read(id,8)
+        case "_objc_setProperty_nonatomic_copy","_objc_setProperty_atomic_copy":
+            let offset = cpu.x[3]
+            guard objects[id] != nil, (0...504).contains(offset) else { throw Stop("コピー先の範囲外") }
+            var copied = arg
+            if arg != 0 {
+                if arg >= cpu.low && arg < cpu.low + cpu.stack.count {
+                    copied = try copyGuestBlock(arg).1
+                } else if type(arg) != "?" {
+                    let saved = cpu.x, pc = cpu.pc
+                    defer { cpu.x = saved; cpu.pc = pc }
+                    cpu.x[0] = arg
+                    cpu.x[2] = 0
+                    if try foundation("copyWithZone:",arg,type(arg),0) { copied = cpu.x[0] }
+                    else if let cls = classIDs[type(arg)], let imp = try inheritedMethod(cls,"copyWithZone:",isClass:false) {
+                        guard initializationDepth < 32 else { throw Stop("コピーの再帰上限") }
+                        initializationDepth += 1
+                        defer { initializationDepth -= 1 }
+                        try cpu.execute(imp,call:dispatch)
+                        copied = cpu.x[0]
+                    } else { throw Stop("未対応のプロパティコピー " + type(arg)) }
+                }
+            }
+            try cpu.write(id &+ offset,copied,8)
         case "_objc_setProperty_nonatomic","_objc_setProperty_atomic":
             guard objects[id] != nil, (0...504).contains(cpu.x[3]) else { throw Stop("オブジェクトの格納範囲外") }
             try cpu.write(id &+ cpu.x[3],arg,8)
@@ -522,9 +589,7 @@ final class UIKitGuest {
             else { cpu.x[0] = 0 }
         case "_class_getInstanceSize","_NSAllocateObject","_class_createInstance":
             guard classes[id] != nil else { throw Stop("不明なクラスのサイズ") }
-            let size = try image.load(ro(id) &+ 8,4)
-            guard (8...1048576).contains(size) else { throw Stop("インスタンスサイズ上限") }
-            let aligned = (size+7) & ~7
+            let aligned = try instanceSize(id)
             if symbol == "_class_getInstanceSize" { cpu.x[0] = aligned; return }
             let extra = cpu.x[1]
             guard (0...1048576).contains(extra), objects.count < cpu.objectLimit else { throw Stop("追加領域の上限") }
@@ -537,6 +602,18 @@ final class UIKitGuest {
         case "_object_isClass":
             cpu.x[0] = classes[id] != nil || metaOwners[id] != nil || image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") == true ||
                 image.imports[id]?.hasPrefix("_OBJC_METACLASS_$_") == true ? 1 : 0
+        case "_NSSearchPathForDirectoriesInDomains":
+            let array = try make("NSArray")
+            if cpu.x[1] & 1 != 0, let path = guestDirectory(id) {
+                let directory = try make("NSString")
+                stringValues[directory] = path
+                collection.arrays[array] = [directory]
+            } else { collection.arrays[array] = [] }
+            cpu.x[0] = array
+        case "_NSHomeDirectory", "_NSTemporaryDirectory":
+            let directory = try make("NSString")
+            stringValues[directory] = symbol == "_NSHomeDirectory" ? "/App" : "/App/tmp/"
+            cpu.x[0] = directory
         case "_class_getSuperclass":
             if classes[id] != nil || metaOwners[id] != nil { cpu.x[0] = try image.load(id+8) }
             else if id == 0 || kind == "NSObject" { cpu.x[0] = 0 }
@@ -639,6 +716,17 @@ final class UIKitGuest {
             let result = try make("NSString")
             stringValues[result] = string
             cpu.x[0] = result
+        case "_CFStringGetCStringPtr":
+            let encoding = cpu.x[1] & 0xffffffff
+            let bytes = Array(try text(id).utf8)
+            guard encoding == 0x08000100 || (encoding == 0x0600 && bytes.allSatisfy({ $0 < 128 })) else {
+                cpu.x[0] = 0
+                return
+            }
+            let address = try cpu.reserve(bytes.count + 1)
+            for (index, byte) in bytes.enumerated() { try cpu.write(address + index, Int(byte), 1) }
+            try cpu.write(address + bytes.count, 0, 1)
+            cpu.x[0] = address
         case "_CFStringGetLength": cpu.x[0] = try text(id).utf16.count
         case "_CFRelease", "_CFRetain": break
         case "__Znwm","__Znam","_malloc": cpu.x[0] = try cpu.reserve(id)
@@ -827,7 +915,7 @@ final class UIKitGuest {
             if symbol.hasSuffix("qos_class") { attributes[attr]?["priority"] = arg }
             cpu.x[0] = attr
         case "_dispatch_queue_create","_dispatch_queue_create_with_target":
-            let label = try id == 0 ? "" : image.cString(id)
+            let label = try id == 0 ? "" : runtimeName(id)
             let queue = try make("OS_dispatch_queue")
             attributes[queue] = attributes[cpu.x[1]] ?? [:]
             if symbol.hasSuffix("with_target") { attributes[queue]?["target"] = arg }
@@ -836,6 +924,46 @@ final class UIKitGuest {
         case "_dispatch_set_target_queue":
             guard queues[id] != nil, id != cpu.x[1] else { throw Stop("キュー参照不正") }
             attributes[id,default:[:]]["target"] = cpu.x[1]
+        case "_dispatch_source_create":
+            guard image.imports[id] == "__dispatch_source_type_memorypressure" else {
+                throw Stop("未対応のイベントソース " + (image.imports[id] ?? "?"))
+            }
+            let source = try make("OS_dispatch_source")
+            pressureSources.insert(source)
+            attributes[source] = ["mask":arg,"queue":cpu.x[3],"depth":1,"data":1]
+            cpu.x[0] = source
+        case "_dispatch_source_set_event_handler","_dispatch_source_set_cancel_handler":
+            guard pressureSources.contains(id) else { throw Stop("不明なイベントソース") }
+            let block = cpu.x[1]
+            let key = symbol.contains("cancel") ? "cancel" : "handler"
+            attributes[id]?[key] = try block == 0 ? nil : copyGuestBlock(block).1
+        case "_dispatch_source_get_data": cpu.x[0] = attributes[id]?["data"] ?? 0
+        case "_dispatch_source_testcancel": cpu.x[0] = attributes[id]?["cancelled"] ?? 0
+        case "_dispatch_source_cancel":
+            if pressureSources.remove(id) != nil {
+                attributes[id]?["cancelled"] = 1
+                if let block = attributes[id]?["cancel"] { try enqueueCallback(block,argument:0) }
+            }
+        case "_dispatch_resume","_dispatch_suspend","_dispatch_activate":
+            guard pressureSources.contains(id), let depth = attributes[id]?["depth"] else { throw Stop("不明なイベントソース") }
+            let next = depth + (symbol == "_dispatch_suspend" ? 1 : -1)
+            guard next >= 0 else { throw Stop("イベントソースの再開回数超過") }
+            attributes[id]?["depth"] = next
+        case "_dispatch_queue_set_specific":
+            guard queues[id] != nil || image.imports[id] == "__dispatch_main_q", cpu.x[1] != 0,
+                  (queueSpecific[id]?.count ?? 0) < 1024 else { throw Stop("キュー固有値の上限") }
+            queueSpecific[id,default:[:]][cpu.x[1]] = arg == 0 ? nil : arg
+        case "_dispatch_queue_get_specific":
+            cpu.x[0] = queueSpecific[id]?[cpu.x[1]] ?? 0
+        case "_dispatch_get_specific":
+            var queue = currentQueue
+            if queue == 0 && !inBackgroundBlock { queue = image.imports.first(where:{ $0.value == "__dispatch_main_q" })?.key ?? 0 }
+            cpu.x[0] = 0
+            for _ in 0..<64 {
+                if let value = queueSpecific[queue]?[id] { cpu.x[0] = value; break }
+                guard let target = attributes[queue]?["target"] else { break }
+                queue = target
+            }
         case "_dispatch_queue_get_label":
             guard let label = id == 0 ? currentQueueLabel : queues[id] else { throw Stop("未対応のキュー参照") }
             guard label.utf8.count < 512 else { throw Stop("キュー名の容量超過") }
@@ -853,7 +981,7 @@ final class UIKitGuest {
             let (entry,copy) = try copyGuestBlock(grouped ? arg : cpu.x[1])
             let member = symbol == "_dispatch_group_async"
             let item:WorkItem = (entry,copy,image.imports[queue] == "__dispatch_main_q",
-                                 queues[queue] ?? "com.apple.main-thread",member ? id : nil,nil)
+                                 queues[queue] ?? "com.apple.main-thread",member ? id : nil,nil,queue)
             if member { groups[id,default:0] += 1 }
             if symbol == "_dispatch_group_notify", groups[id] != 0 {
                 notifications[id,default:[]].append(item)
@@ -863,8 +991,18 @@ final class UIKitGuest {
             let block = cpu.x[1]
             let entry = try cpu.read(block &+ 16,8)
             guard entry != 0 else { throw Stop("無効な同期ブロック") }
+            guard initializationDepth < 32 else { throw Stop("同期キューの深さ上限") }
+            let saved = cpu.x, pc = cpu.pc, label = currentQueueLabel, previous = currentQueue
+            initializationDepth += 1
+            defer {
+                cpu.x = saved; cpu.pc = pc
+                currentQueue = previous; currentQueueLabel = label
+                initializationDepth -= 1
+            }
+            currentQueue = id
+            currentQueueLabel = queues[id] ?? label
             cpu.x[0] = block
-            cpu.continuation = entry
+            try cpu.execute(entry,call:dispatch)
         case "_asprintf":
             try formatGuestString(id,cpu.x[1],cpu.x[31])
         case "__ZNSt3__112__next_primeEm":
@@ -1266,11 +1404,10 @@ final class UIKitGuest {
                 // Guest class methods are stored on the metaclass. Tail-call
                 // their implementation with the caller's arguments and return PC.
                 if let cls = classIDs[kind] {
-                    let receiver = try classes[id] != nil ? image.load(id) : cls
-                    var implementation = try method(receiver,selector)
+                    var implementation = try inheritedMethod(cls,selector,isClass:isClass)
                     if implementation == nil, selector == "copy" || selector == "mutableCopy" {
                         cpu.x[2] = 0
-                        implementation = try method(receiver,selector + "WithZone:")
+                        implementation = try inheritedMethod(cls,selector + "WithZone:",isClass:isClass)
                     }
                     if let implementation {
                         cpu.continuation = implementation
@@ -1281,10 +1418,6 @@ final class UIKitGuest {
                     var parent = try image.load(cls+8)
                     for _ in 0..<64 {
                         guard classes[parent] != nil else { break }
-                        if let imp = try method(isClass ? image.load(parent) : parent,selector) {
-                            cpu.continuation = imp
-                            return
-                        }
                         parent = try image.load(parent+8)
                     }
                     if parent != 0, try foundation(selector,id,type(parent),arg) { return }
@@ -1319,8 +1452,16 @@ final class UIKitGuest {
         let role = try make("NSString")
         stringValues[role] = "UIWindowSceneSessionRoleApplication"
         sceneRole = role
-        for (site,symbol) in image.imports where symbol == "_UIWindowSceneSessionRoleApplication" {
-            image.relocated[site] = role
+        let bundleKeys = ["_kCFBundleVersionKey":"CFBundleVersion","_kCFBundleNameKey":"CFBundleName",
+                          "_kCFBundleExecutableKey":"CFBundleExecutable","_kCFBundleIdentifierKey":"CFBundleIdentifier"]
+        var constants = ["_UIWindowSceneSessionRoleApplication":role]
+        for (site,symbol) in image.imports {
+            if let key = bundleKeys[symbol], constants[symbol] == nil {
+                let id = try make("NSString")
+                stringValues[id] = key
+                constants[symbol] = id
+            }
+            if let id = constants[symbol] { image.relocated[site] = id }
         }
         try runInitializers()
         do {

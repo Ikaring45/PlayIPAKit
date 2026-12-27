@@ -283,6 +283,22 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.background.pending.count,0)
     }
 
+    func testFloatingMinMax() throws {
+        var data = Data(count:32)
+        let words:[UInt32] = [0x1e287800,0x1e626821,0xd65f03c0]
+        for var word in words { withUnsafeBytes(of:&word) { data.append(contentsOf:$0) } }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,12))
+        let cpu = g.cpu
+        cpu.fp[0] = Int(Float.nan.bitPattern)
+        cpu.fp[8] = Int(Float(1).bitPattern)
+        cpu.fp[1] = Int(Double(2).bitPattern)
+        cpu.fp[2] = Int(Double(3).bitPattern)
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[0],Int(Float(1).bitPattern))
+        XCTAssertEqual(cpu.fp[1],Int(Double(3).bitPattern))
+    }
+
     func testFloatingConversions() throws {
         var data = Data(count:32)
         let words:[UInt32] = [0x9e780001,0x1e390022,0xd65f03c0]
@@ -297,6 +313,55 @@ final class GuestRuntimeTests: XCTestCase {
             XCTAssertEqual(cpu.x[1],expected)
             XCTAssertEqual(cpu.x[2],0xffffffff)
         }
+    }
+
+    func testQueueContextAndGuestStorage() throws {
+        let g = try guest()
+        let cpu = g.cpu
+        let label = try cpu.reserve(8)
+        try cpu.write(label,65,1)
+        cpu.x[0] = label
+        try g.dispatch("_dispatch_queue_create")
+        let queue = cpu.x[0]
+        XCTAssertEqual(g.queues[queue],"A")
+        cpu.x[1] = 99
+        cpu.x[2] = 42
+        try g.dispatch("_dispatch_queue_set_specific")
+        cpu.x[0] = 99
+        try g.dispatch("_dispatch_get_specific")
+        XCTAssertEqual(cpu.x[0],0)
+        g.currentQueue = queue
+        cpu.x[0] = 99
+        try g.dispatch("_dispatch_get_specific")
+        XCTAssertEqual(cpu.x[0],42)
+        let manager = try g.make("NSFileManager")
+        XCTAssertTrue(try g.foundation("containerURLForSecurityApplicationGroupIdentifier:",manager,"NSFileManager",label))
+        XCTAssertEqual(cpu.x[0],0)
+    }
+
+    func testInheritedStorage() throws {
+        var data = Data(count:32+256)
+        func store(_ offset:Int,_ n:Int,_ width:Int = 8) {
+            for i in 0..<width { data[32+offset+i] = UInt8(truncatingIfNeeded:n >> (8*i)) }
+        }
+        store(32,4096+128)
+        store(64+8,4096)
+        store(64+32,4096+192)
+        store(128+4,8,4)
+        store(128+8,68,4)
+        store(192+4,8,4)
+        store(192+8,8,4)
+        let g = UIKitGuest(try MachImage(data))
+        g.image.segments.append((4096,32,256))
+        g.classes = [4096:"BaseRecord",4160:"ChildRecord"]
+        XCTAssertEqual(try g.instanceSize(4160),72)
+        g.cpu.x[0] = 4160
+        g.cpu.x[1] = 600
+        try g.dispatch("_NSAllocateObject")
+        let obj = g.cpu.x[0]
+        try g.cpu.write(obj+72,99,8)
+        XCTAssertEqual(try g.cpu.read(obj+8,8),0)
+        XCTAssertEqual(try g.cpu.read(obj+72,8),99)
     }
 
     func testGuestInstructions() throws {

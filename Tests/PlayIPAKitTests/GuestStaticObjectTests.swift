@@ -26,6 +26,124 @@ final class GuestStaticObjectTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    // A file-backed StaticString array. Keep the literal bytes separate from
+    // the 24-byte records so the guest has to follow each pointer and length.
+    private func caseTable(_ names:[String]) throws -> (UIKitGuest,Int) {
+        let p = data+8
+        var bytes = Data(count:32+1024)
+        func word(_ address:Int,_ value:Int) {
+            for i in 0..<8 { bytes[32+address-data+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        word(p+16,names.count)
+        word(p+24,(names.count << 1) | 1)
+        var literal = data+512
+        for (i,name) in names.enumerated() {
+            let entry = p+32+24*i
+            word(entry,literal)
+            word(entry+8,name.utf8.count)
+            word(entry+16,name.utf8.allSatisfy { $0 < 128 } ? 2 : 0)
+            for byte in name.utf8 {
+                bytes[32+literal-data] = byte
+                literal += 1
+            }
+            literal += 1
+        }
+        let g = try UIKitGuest(MachImage(bytes))
+        g.image.segments.append((data,32,1024))
+        g.image.sections["__data"] = (data,1024)
+        let metadata = try g.make("Swift.Type")+8
+        XCTAssertEqual(try initialize(g,metadata,p),p)
+        return (g,p)
+    }
+
+    private func find(_ g:UIKitGuest,_ p:Int,_ query:String) throws -> Int {
+        let pair = try g.encodeString(query)
+        g.cpu.x[0] = p
+        g.cpu.x[1] = pair.0
+        g.cpu.x[2] = pair.1
+        try g.dispatch("_$ss21_findStringSwitchCase5cases6stringSiSays06StaticB0VG_SStF")
+        return g.cpu.x[0]
+    }
+
+    func testStaticStringSwitchFindsFirstMatchAndNormalizesUnicode() throws {
+        let (g,p) = try caseTable(["first","café","first","","文字列の長い選択肢"])
+        XCTAssertEqual(try find(g,p,"first"),0)
+        XCTAssertEqual(try find(g,p,"cafe\u{301}"),1)
+        XCTAssertEqual(try find(g,p,""),3)
+        XCTAssertEqual(try find(g,p,"文字列の長い選択肢"),4)
+        XCTAssertEqual(try find(g,p,"FIRST"),-1)
+        XCTAssertEqual(try find(g,p,"fir"),-1)
+    }
+
+    func testStaticStringSwitchEmptyTableAndInvalidCapacity() throws {
+        let (empty,table) = try caseTable([])
+        XCTAssertEqual(try find(empty,table,""),-1)
+        let (g,p) = try caseTable(["a","b"])
+        try g.cpu.write(p+24,3,8) // Capacity one, count two.
+        XCTAssertThrowsError(try find(g,p,"b"))
+    }
+
+    func testStaticStringSwitchRejectsInvalidFlagsAndLengths() throws {
+        let (g,p) = try caseTable(["abc"])
+        try g.cpu.write(p+48,1,1)
+        XCTAssertThrowsError(try find(g,p,"abc"))
+        try g.cpu.write(p+48,2,1)
+        for length in [-1,Int.max] {
+            try g.cpu.write(p+40,length,8)
+            XCTAssertThrowsError(try find(g,p,"abc"))
+        }
+    }
+
+    func testStaticStringSwitchRejectsInvalidEncodingAndTruncatedStorage() throws {
+        let (g,p) = try caseTable(["é"])
+        try g.cpu.write(p+48,2,1) // Non-ASCII bytes marked ASCII.
+        XCTAssertThrowsError(try find(g,p,"é"))
+        try g.cpu.write(p+48,0,1)
+        try g.cpu.write(p+40,1,8) // Truncate a two-byte UTF-8 scalar.
+        XCTAssertThrowsError(try find(g,p,"é"))
+        try g.cpu.write(p+40,2,8)
+        try g.cpu.write(p+16,42,8)
+        try g.cpu.write(p+24,85,8) // The declared records extend past __data.
+        XCTAssertThrowsError(try find(g,p,"é"))
+        try g.cpu.write(p+16,1,8)
+        try g.cpu.write(p+24,3,8)
+        try g.cpu.write(p,0,8)
+        XCTAssertThrowsError(try find(g,p,"é"))
+    }
+
+    func testStackObjectUsesCallerStorageAndCanReuseTheSlot() throws {
+        let g = try guest(), cpu = g.cpu
+        let p = cpu.x[31]+32, metadata = try g.make("Swift.Type")+8
+        try cpu.write(p-8,42,8)
+        try cpu.write(p+16,99,8)
+        for _ in 0..<2 {
+            cpu.x[0] = metadata
+            cpu.x[1] = p
+            try g.dispatch("_swift_initStackObject")
+            XCTAssertEqual(cpu.x[0],p)
+            XCTAssertEqual(try cpu.read(p-8,8),42)
+            XCTAssertEqual(try cpu.read(p,8),metadata)
+            XCTAssertEqual(try cpu.read(p+8,8),5)
+            XCTAssertEqual(try cpu.read(p+16,8),99)
+            XCTAssertThrowsError(try g.dispatch("_swift_verifyEndOfLifetime"))
+            try g.dispatch("_swift_release")
+            try g.dispatch("_swift_verifyEndOfLifetime")
+            XCTAssertNil(g.ui.nativeCounts[p])
+        }
+    }
+
+    func testInvalidStackStorageDoesNotSpillIntoOtherFramesOrHeap() throws {
+        let g = try guest(), cpu = g.cpu
+        let metadata = try g.make("Swift.Type")+8
+        for address in [cpu.heapBase,cpu.x[31]-8,cpu.x[31]+1,cpu.low+cpu.stack.count-8,
+                        data+8,Int.min,Int.max] {
+            cpu.x[0] = metadata
+            cpu.x[1] = address
+            XCTAssertThrowsError(try g.dispatch("_swift_initStackObject"))
+        }
+        XCTAssertEqual(try cpu.read(cpu.low+cpu.stack.count-8,8),0)
+    }
+
     func testFileBackedObjectPreservesPayloadAndImmortalHeader() throws {
         let g = try guest(), p = data+8
         let metadata = try g.make("Swift.Type")+8

@@ -112,6 +112,9 @@ final class UIKitGuest {
     var inBackgroundBlock = false
     private var byrefCounts = [Int:Int]()
     private var blockCounts = [Int:Int]()
+    func isStableBlock(_ ref:Int) -> Bool {
+        blockCounts[ref] != nil || image.imports[ref] == "__NSConcreteGlobalBlock"
+    }
 
     func releaseCopiedBlock(_ block:Int) throws {
         guard let count = blockCounts[block] else { return }
@@ -730,7 +733,7 @@ final class UIKitGuest {
         guard id != 0, target != 0 else { return false }
         let expected = type(target)
         guard expected != "?" else { return false }
-        var actual = namedColors.contains(id) ? "UIColor" : type(id)
+        var actual = isStableBlock(id) ? "NSBlock" : (namedColors.contains(id) ? "UIColor" : type(id))
         for _ in 0..<64 {
             if actual == expected { return true }
             if let cls = classIDs[actual] {
@@ -1300,7 +1303,9 @@ final class UIKitGuest {
             } else {
                 cpu.x[0] = try matches(id,target) ? id : 0
             }
-        case "_swift_dynamicCastObjCClass", "_swift_dynamicCastClass":
+        case "_swift_dynamicCastObjCClass":
+            cpu.x[0] = try matches(id,cpu.x[1]) ? id : 0
+        case "_swift_dynamicCastClass":
             cpu.x[0] = kind == type(cpu.x[1]) ? id : 0
         case "_swift_getObjectType":
             cpu.x[0] = try guestObjectType(id)

@@ -1,4 +1,4 @@
-# PlayIPAKit 0.16
+# PlayIPAKit 0.17
 
 Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命令を解釈して、対応するアプリの画面を表示します。ボタンを押すとゲスト側の処理を実行します。外部ランチャーやゲスト専用の SDK は不要です。汎用の iOS 実行環境としては開発途中です。
 
@@ -11,7 +11,7 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.16.0 以降を選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.17.0 以降を選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 
@@ -24,6 +24,7 @@ MyApp.swift が ContentView() を呼んでいる場合は、ContentView.swift �
 
 | IPA | 使用する機能 | 期待する結果 |
 | --- | --- | --- |
+| Static | Swift、最適化された整数配列 | 配列の6番目の値を読み取り「Static OK」を表示します |
 | Title | Swift、属性キー、Any、NSDictionary | 青い太字の「Title OK」を表示します |
 | Paint | UIKit、UIGraphicsImageRenderer と UIImageView | 白地に、上半分が赤で下半分が青の長方形を表示します |
 | Frames | UIKit、AVPlayerLayer と同梱 MP4 | 6秒の無音テスト映像を再生し、Pause と Resume で切り替えます |
@@ -59,6 +60,14 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - 完全な Swift ランタイム、一般的な SwiftUI 修飾子、任意のフレームワーク、システムコール、暗号化された実行ファイルには対応していません。未対応の命令や API では停止するか、実機と異なる動作をする場合があります。
 
 ゲストの端末名とモデルは iPad 固定です。画面寸法は仮想的に390×844ポイント、3倍スケールとし、実機の寸法とは異なります。端末識別子は渡しません。ファイルと設定はセッション内で管理し、App Group は共有しません。Dispatch キューは逐次処理で、実際の並列動作や端末のメモリ状況は再現しません。ゲストのネットワーク通信は未対応です。動画は下記のローカル MP4 に限定しています。
+
+## 0.17 の Swift 静的オブジェクト
+
+- `_swift_initStaticObject` はメインイメージの書き込み可能な領域で、型情報と参照カウントを一度だけ初期化します。元の IPA とオブジェクトの後続データは変更しません。対象は解決済みのゲストクラスと、ゲスト内で生成した型メタデータです。
+- `_findStringSwitchCase` は静的な UTF-8 文字列の配列から最初の一致を探します。文字列は1件あたり最大65,536バイト、配列は最大4,096件です。キャッシュ付きの別の関数には未対応です。
+- NSDictionary のキーに使われるグローバルブロックは、コピー後も同一の参照として扱います。Swift から Objective-C の型へ変換するときは、コピー済みのブロックやグローバルブロックを NSObject として扱えます。
+- `_swift_initStackObject` はゲストが確保したスタック領域内にヘッダーを作ります。直接の retain と release を記録し、`_swift_verifyEndOfLifetime` が呼ばれた場合に参照が残っていないか確認します。Swift 全体の参照カウントやデストラクターの実行は再現していません。
+- [Static の試験](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/static.yml) は Swift の最適化を有効にして自作 IPA をビルドし、初期化関数のインポート、ゲストでの実際の呼び出し、ラベルの文字と位置を検査します。
 
 ## 0.16 の Swift 辞書と周辺機能
 

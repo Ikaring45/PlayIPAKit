@@ -67,7 +67,7 @@ final class GuestCPU {
     private var globals = [Int:GlobalPage]()
     var continuation: Int?
     var ivarOffsets = [Int:Int]()
-    private func isGlobal(_ a: Int, _ size: Int) -> Bool {
+    func isGlobal(_ a: Int, _ size: Int) -> Bool {
         for key in ["__data","__bss","__common"] {
             if let s = image.sections[key], a >= s.address && a <= s.address+s.size-size { return true }
         }

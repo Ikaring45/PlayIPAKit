@@ -333,6 +333,25 @@ extension UIKitGuest {
             let binding = taskBindings.last(where:{ $0.key == x[20] })
             let value = try binding.map { try cpu.read($0.value,8) } ?? initial
             try cpu.write(x[8],value,8)
+        case "_$ss21_findStringSwitchCase5cases6stringSiSays06StaticB0VG_SStF":
+            cpu.x[0] = try staticStringCase(in:x[0],matching:swiftString(x[1],x[2]))
+        case "_swift_initStackObject":
+            let p = x[1]
+            guard knownHeapMetadata(x[0]), p & 7 == 0, p >= cpu.low, p >= x[31],
+                  p <= cpu.low + cpu.stack.count - 16 else {
+                throw Stop("Swift スタックオブジェクトの型または範囲が不正です")
+            }
+            // initForNotFreeing: extra strong 0, unowned 2, pure Swift bit 1.
+            // These slots are reusable and have no preceding once token.
+            try cpu.write(p,x[0],8)
+            try cpu.write(p+8,5,8)
+            ui.nativeCounts[p] = 1
+            cpu.x[0] = p
+        case "_swift_verifyEndOfLifetime":
+            guard x[0] >= cpu.low, ui.nativeCounts[x[0]] == 0 else {
+                throw Stop("Swift スタックオブジェクトが解放されていません")
+            }
+            ui.nativeCounts[x[0]] = nil
         case "_swift_initStaticObject":
             cpu.x[0] = try initializeStaticObject(metadata:x[0],at:x[1])
             cpu.frameworkCalls[symbol,default:0] += 1
@@ -641,13 +660,48 @@ extension UIKitGuest {
 }
 
 extension UIKitGuest {
+    // arm64 StaticString has two words, a flag byte and seven padding bytes.
+    // Compare as Swift Strings, including canonical Unicode equivalence.
+    private func staticStringCase(in p:Int,matching target:String) throws -> Int {
+        if image.imports[p] == "__swiftEmptyArrayStorage" { return -1 }
+        guard let metadata = ui.staticObjects[p], try cpu.read(p,8) == metadata,
+              try cpu.read(p+8,8) == SwiftUIRuntime.immortalRefCounts,
+              p <= Int.max - 32 else { throw Stop("Swift の静的な文字列配列がありません") }
+        let count = try cpu.read(p+16,8), capacity = try cpu.read(p+24,8) >> 1
+        guard (0...4096).contains(count), count <= capacity, capacity <= 4096,
+              cpu.isGlobal(p,32+count*24), cpu.remainingTransfer >= count*24 else {
+            throw Stop("Swift の文字列分岐表の範囲が不正です")
+        }
+        cpu.remainingTransfer -= count*24
+        for i in 0..<count {
+            let entry = p+32+24*i
+            let ptr = try cpu.read(entry,8), n = try cpu.read(entry+8,8)
+            let flags = try cpu.read(entry+16,1)
+            guard flags == 0 || flags == 2, (0...65536).contains(n),
+                  ptr > 0, ptr <= Int.max-n, n <= cpu.remainingTransfer else {
+                throw Stop("Swift の静的文字列が不正です")
+            }
+            cpu.remainingTransfer -= n
+            let bytes = try (0..<n).map { UInt8(try cpu.read(ptr+$0,1)) }
+            guard flags != 2 || bytes.allSatisfy({ $0 < 128 }),
+                  let candidate = String(bytes:bytes,encoding:.utf8) else {
+                throw Stop("Swift の静的文字列の UTF-8 が不正です")
+            }
+            if candidate == target { return i }
+        }
+        return -1
+    }
+
+    private func knownHeapMetadata(_ metadata:Int) -> Bool {
+        metadata >= 8 && metadata & 7 == 0 &&
+            (objects[metadata-8] == "Swift.Type" || classes[metadata] != nil)
+    }
+
     // ARM64 swift_initStaticObject takes metadata, then a preallocated
     // object. The preceding word is the once token. No guest callbacks or
     // suspension occur between validation and publication of the header.
     private func initializeStaticObject(metadata:Int,at object:Int) throws -> Int {
-        guard metadata >= 8, metadata & 7 == 0,
-              objects[metadata-8] == "Swift.Type" || classes[metadata] != nil,
-              object >= 8, object & 7 == 0, object <= Int.max-16 else {
+        guard knownHeapMetadata(metadata), object >= 8, object & 7 == 0, object <= Int.max-16 else {
             throw Stop("Swift 静的オブジェクトの型またはアドレスが不正です")
         }
         let token = object-8

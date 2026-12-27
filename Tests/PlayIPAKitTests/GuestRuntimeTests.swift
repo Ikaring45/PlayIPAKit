@@ -781,6 +781,36 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(try describe(999,64),22)
     }
 
+    func testSwiftObjCCastChecksLiveBlockIdentityAndClassInheritance() throws {
+        let g = try guest(), cpu = g.cpu
+        let global = 8200, object = 8224, string = 8232, controller = 8240
+        g.image.imports[global] = "__NSConcreteGlobalBlock"
+        g.image.imports[object] = "_OBJC_CLASS_$_NSObject"
+        g.image.imports[string] = "_OBJC_CLASS_$_NSString"
+        g.image.imports[controller] = "_OBJC_CLASS_$_UIViewController"
+        func cast(_ address:Int,_ target:Int) throws -> Int {
+            cpu.x[0] = address
+            cpu.x[1] = target
+            try g.dispatch("_swift_dynamicCastObjCClass")
+            return cpu.x[0]
+        }
+        let block = cpu.x[31]+64, descriptor = try cpu.reserve(16)
+        try cpu.write(block+16,4096,8)
+        try cpu.write(block+24,descriptor,8)
+        try cpu.write(descriptor+8,32,8)
+        let copy = try g.copyGuestBlock(block).1
+        for ref in [copy,global] {
+            XCTAssertEqual(try cast(ref,object),ref)
+            XCTAssertEqual(try cast(ref,string),0)
+        }
+        try g.releaseCopiedBlock(copy)
+        XCTAssertEqual(try cast(copy,object),0)
+        XCTAssertEqual(try cast(0,object),0)
+        XCTAssertEqual(try cast(10000,10001),0)
+        let navigation = try g.make("UINavigationController")
+        XCTAssertEqual(try cast(navigation,controller),navigation)
+    }
+
     func testSwiftClosureBlockCopyAndDispose() throws {
         var image = Data(count:32)
         // Copy retains the reference captured at source+32. Dispose releases it.
@@ -2464,6 +2494,28 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertTrue(try g.foundation("filteredArrayUsingPredicate:",list,"NSArray",predicate))
         XCTAssertEqual(g.collection.arrays[cpu.x[0]],[wanted])
         XCTAssertEqual(g.collection.arrays[list],[other,wanted,other])
+    }
+
+    func testGlobalBlockKeysKeepPointerIdentity() throws {
+        let g = try guest(), cpu = g.cpu
+        let keys = try cpu.reserve(16), values = try cpu.reserve(16)
+        let first = try g.make("NSObject"), second = try g.make("NSObject")
+        for i in 0..<2 {
+            let block = 8192+32*i
+            g.image.imports[block] = "__NSConcreteGlobalBlock"
+            try cpu.write(keys+8*i,block,8)
+            try cpu.write(values+8*i,i == 0 ? first : second,8)
+        }
+        cpu.x[3] = keys
+        cpu.x[4] = 2
+        XCTAssertTrue(try g.foundation("dictionaryWithObjects:forKeys:count:",0,"NSDictionary",values))
+        let dict = cpu.x[0]
+        XCTAssertTrue(try g.foundation("objectForKey:",dict,"NSDictionary",8192))
+        XCTAssertEqual(cpu.x[0],first)
+        XCTAssertTrue(try g.foundation("objectForKey:",dict,"NSDictionary",8224))
+        XCTAssertEqual(cpu.x[0],second)
+        XCTAssertTrue(try g.foundation("allKeys",dict,"NSDictionary",0))
+        XCTAssertEqual(g.collection.arrays[cpu.x[0]]?.sorted(),[8192,8224])
     }
 
     func testGuestVariadicDictionary() throws {

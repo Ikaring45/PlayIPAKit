@@ -6,7 +6,8 @@ let package = Package(
     products: [.library(name: "PlayIPAKit", targets: ["PlayIPAKit"])],
     dependencies: [.package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.21")],
     targets: [
-        .target(name: "PlayIPAKit", dependencies: ["ZIPFoundation"]),
+        .target(name: "GuestSIMD"),
+        .target(name: "PlayIPAKit", dependencies: ["ZIPFoundation", "GuestSIMD"]),
         .testTarget(name: "PlayIPAKitTests", dependencies: ["PlayIPAKit"], resources: [.copy("Prism.ipa")])
     ]
 )

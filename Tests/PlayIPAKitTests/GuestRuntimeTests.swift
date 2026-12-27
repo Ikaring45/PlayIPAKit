@@ -26,7 +26,7 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(other.cpu.x[0],0)
     }
 
-    func testAllocationAndUnsupportedType() throws {
+    func testAllocationAndInvalidDestination() throws {
         let runtime = try guest()
         let p = try runtime.cpu.reserve(65)
         try runtime.cpu.write(p+64,123,1)
@@ -36,5 +36,51 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try runtime.cpu.reserve(-1))
         XCTAssertThrowsError(try runtime.cpu.reserve(Int.max))
         XCTAssertThrowsError(try runtime.swiftCall("_$ss018_bridgeAnyObjectToB0yypyXlSgF"))
+    }
+
+    func testNilBridgeAndCopy() throws {
+        let guest = try guest()
+        let cpu = guest.cpu
+        let address = try cpu.reserve(64)
+        try cpu.write(address,99,8)
+        cpu.x[8] = address
+        try guest.dispatch("_$ss018_bridgeAnyObjectToB0yypyXlSgF")
+        let metadata = try cpu.read(address+24,8)
+        XCTAssertNotEqual(metadata,0)
+        XCTAssertEqual(try cpu.read(metadata,8),0x202)
+        XCTAssertEqual(try cpu.read(address,8),0)
+        let table = try cpu.read(metadata-8,8)
+        XCTAssertEqual(try cpu.read(table+64,8),8)
+        let dest = address+32
+        try cpu.write(dest,123,8)
+        cpu.x[0] = dest
+        cpu.x[1] = address
+        try cpu.execute(cpu.read(table+16,8),call:guest.dispatch)
+        XCTAssertEqual(try cpu.read(dest,8),0)
+        cpu.x[0] = dest
+        try cpu.execute(cpu.read(table+88,8),call:guest.dispatch)
+        XCTAssertEqual(cpu.x[0],1)
+        cpu.x[0] = dest
+        cpu.x[1] = metadata
+        try guest.dispatch("_$ss27_bridgeAnythingToObjectiveCyyXlxlF")
+        XCTAssertEqual(guest.type(cpu.x[0]),"NSNull")
+        #if canImport(ObjectiveC)
+        let native = Swift._bridgeAnyObjectToAny(nil)
+        XCTAssertTrue((native as AnyObject) is NSNull)
+        XCTAssertEqual(ObjectIdentifier(type(of:native)),ObjectIdentifier(Optional<AnyObject>.self))
+        #endif
+    }
+
+    func testGuestInstructions() throws {
+        var data = Data(count:32)
+        let instructions:[UInt32] = [0x9360fd28,0x4e284800,0xd65f03c0]
+        for var word in instructions { withUnsafeBytes(of:&word) { data.append(contentsOf:$0) } }
+        let guest = try UIKitGuest(MachImage(data))
+        guest.image.segments.append((4096,32,12))
+        guest.cpu.x[9] = -1
+        try guest.cpu.execute(4096,call:guest.dispatch)
+        XCTAssertEqual(guest.cpu.x[8],-1)
+        XCTAssertEqual(guest.cpu.fp[0],0x6363636363636363)
+        XCTAssertEqual(guest.cpu.fpHigh[0],0x6363636363636363)
     }
 }

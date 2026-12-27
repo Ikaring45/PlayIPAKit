@@ -6,6 +6,8 @@ final class SwiftUIRuntime {
         let entry, context: Int
         init(_ entry: Int, _ context: Int) { self.entry = entry; self.context = context }
     }
+    var bridgedClasses = [String:Int]()
+    var optionalObject = 0, nullObject = 0
     var emptySet = 0
     var mainActorType = 0, mainActor = 0
     var conformance: Int?
@@ -160,7 +162,7 @@ extension UIKitGuest {
             ui.conformance = x[1]
             ui.metadata = x[0]
             cpu.x[30] = 0
-        case "_swift_getTypeByMangledNameInContext","_swift_getTypeByMangledNameInContextInMetadataState":
+        case "_swift_getTypeByMangledNameInContext2", "_swift_getTypeByMangledNameInContext","_swift_getTypeByMangledNameInContextInMetadataState":
             // Guest-only storage for opaque values during WindowGroup construction.
             let storage = try make("Swift.Type")
             try cpu.write(storage,storage+128,8)
@@ -173,6 +175,13 @@ extension UIKitGuest {
             try cpu.write(storage+128+16,copy,8)
             try cpu.write(storage+8+44,24,4)
             try cpu.write(storage+8+48,32 + 56 * max(0,ui.vertical-1),4)
+            if (4...256).contains(x[1]), let p = try? image.offset(x[0]),
+               let raw = try? image.string(p,limit:x[1]), raw.hasPrefix("So"), raw.hasSuffix("_p") {
+                let body = raw.dropFirst(2).dropLast(2)
+                let digits = body.prefix(while:{ $0.isNumber })
+                let name = String(body.dropFirst(digits.count))
+                if Int(digits) == name.utf8.count { objects[storage+8] = name }
+            }
             cpu.x[0] = storage+8
         case "PlayIPA.destroy": break
         case "PlayIPA.copy":
@@ -203,7 +212,7 @@ extension UIKitGuest {
                 cpu.x[0] = x[1]
                 cpu.continuation = entry
             }
-        case "_$sSS15reserveCapacityyySiF":
+        case "_$ss11_StringGutsV4growyySiF", "_$sSS15reserveCapacityyySiF":
             // Guest strings use copy-on-append storage.
             guard (0...65536).contains(x[0]) else { throw Stop("Swift 文字列の容量上限") }
         case "_$sSS6appendyySSF", "_$sSS2peoiyySSz_SStFZ":
@@ -218,15 +227,39 @@ extension UIKitGuest {
             cpu.x[0] = lo
             cpu.x[1] = hi
         case "_$sSh10FoundationE36_unconditionallyBridgeFromObjectiveCyShyxGSo5NSSetCSgFZ":
-            guard x[0] == 0 || objects[x[0]] == "NSSet" else { throw Stop("未対応の NSSet") }
+            guard x[0] == 0 || (objects[x[0]] == "NSSet" && collection.arrays[x[0],default:[]].isEmpty) else { throw Stop("未対応の NSSet") }
             // Only empty connection options are produced by the guest scene.
             if ui.emptySet == 0 { ui.emptySet = try make("Swift.EmptySet") }
             cpu.x[0] = ui.emptySet
         case "_$ss018_bridgeAnyObjectToB0yypyXlSgF":
-            guard x[0] != 0 else {
-                throw Stop("Swift の Optional.none を Any に変換する型情報が未対応です")
+            try bridgeObject(x[0],into:x[8])
+        case "_$ss27_bridgeAnythingToObjectiveCyyXlxlF":
+            guard (ui.optionalObject != 0 && x[1] == ui.optionalObject) ||
+                  ui.bridgedClasses.values.contains(x[1]) || classes[x[1]] != nil else {
+                throw Stop("未対応の Swift 逆変換")
             }
-            throw Stop("Any への変換に必要な型情報が未対応です（" + type(x[0]) + "）")
+            let value = try cpu.read(x[0],8)
+            if value == 0 {
+                if ui.nullObject == 0 { ui.nullObject = try make("NSNull") }
+                cpu.x[0] = ui.nullObject
+            } else { cpu.x[0] = value }
+        case "PlayIPA.objectCopy":
+            try cpu.write(x[0],cpu.read(x[1],8),8)
+        case "PlayIPA.objectTag":
+            cpu.x[0] = try cpu.read(x[0],8) == 0 ? 1 : 0
+        case "_$ss9_typeName_9qualifiedSSypXp_SbtF":
+            let name = type(x[0])
+            guard name != "?" else { throw Stop("未対応の型名") }
+            let (lo,hi) = try encodeString(name)
+            cpu.x[0] = lo
+            cpu.x[1] = hi
+        case "_$ss17_assertionFailure__4file4line5flagss5NeverOs12StaticStringV_SSAHSus6UInt32VtF":
+            let message = (try? swiftString(x[3],x[4])) ?? "Swift assertion failure"
+            throw Stop("アプリ側で停止: " + String(message.prefix(240)))
+        case "_swift_getFunctionReplacement":
+            // This interpreter does not install dynamic replacements.
+            guard image.sections["__swift5_replace"] == nil else { throw Stop("動的置換は未対応です") }
+            cpu.x[0] = 0
         case "_swift_once":
             if try cpu.read(x[0],8) != -1 {
                 guard x[1] != 0 else { throw Stop("Swift 初期化関数がありません") }

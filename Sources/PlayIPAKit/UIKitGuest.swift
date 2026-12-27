@@ -26,13 +26,40 @@ final class UIKitGuest {
     var stringValues = [Int:String]()
     var processInfo = 0, notificationCenter = 0, application = 0
     var collection = Collections()
+    struct Observer {
+        let activities:Int, repeats:Bool, order:Int, callback:Int, context:Int
+    }
+    var observers = [Int:Observer]()
+    var loopObservers = [Int:[Int]]()
+    func notifyRunLoop(_ activity:Int) throws {
+        guard let main = loops[true] else { return }
+        let registers = cpu.x
+        defer { cpu.x = registers }
+        let entries = loopObservers[main,default:[]].sorted { (observers[$0]?.order ?? 0) < (observers[$1]?.order ?? 0) }
+        for id in entries {
+            guard let observer = observers[id], observer.activities & activity != 0 else { continue }
+            if !observer.repeats { observers.removeValue(forKey:id) }
+            cpu.x[31] = argv
+            cpu.x[0] = id
+            cpu.x[1] = activity
+            cpu.x[2] = observer.context
+            try cpu.execute(observer.callback,call:dispatch)
+        }
+    }
+    var loops = [Bool:Int]()
+    var tls = [Bool:Int]()
+    var threads = [Bool:Int]()
+    var initializing = Set<Int>()
+    var exitHandlers = [(Int,Int)]()
+    var monitors = [Int:Int]()
     var locks = Set<Int>()
+    var currentQueueLabel = "com.apple.main-thread"
     var inBackgroundBlock = false
-    private var pendingBlocks = [(entry:Int,context:Int,main:Bool)]()
+    private var pendingBlocks = [(entry:Int,context:Int,main:Bool,label:String)]()
     private func drainBlocks() throws {
         guard !pendingBlocks.isEmpty else { return }
-        inBackgroundBlock = true
-        defer { inBackgroundBlock = false }
+        let originalLabel = currentQueueLabel
+        defer { inBackgroundBlock = false; currentQueueLabel = originalLabel }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh
         defer { cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high }
         var index = 0
@@ -40,6 +67,7 @@ final class UIKitGuest {
             let block = pendingBlocks[index]
             index += 1
             cpu.x[31] = argv
+            currentQueueLabel = block.label
             inBackgroundBlock = !block.main
             cpu.x[0] = block.context
             do { try cpu.execute(block.entry,call:dispatch) }
@@ -55,6 +83,10 @@ final class UIKitGuest {
     var applicationState = 1
     var classIDs = [String:Int]()
     var classes = [Int:String]()
+    var categories = [String:[Int]]()
+    var addedMethods = [String:[String:Int]]()
+    var methodTypes = [Int:Int]()
+    var methodHandles = [Int:(key:Int,entry:Int)]()
     var selectors = [Int:String]()
     var objects = [Int:String]()
     var associations = [Int:[Int:Int]]()
@@ -68,7 +100,10 @@ final class UIKitGuest {
     var argv = 0, guestErrno = 0
     var pendingOutlets = [(Int,String,Int)]()
 
-    init(_ image: MachImage) {
+    let info:[String:Any]
+    var mainBundle = 0, infoDictionary = 0
+    init(_ image: MachImage,info:[String:Any] = [:]) {
+        self.info = info
         self.image = image
         cpu = GuestCPU(image)
     }
@@ -90,7 +125,15 @@ final class UIKitGuest {
     }
     func ro(_ id: Int) throws -> Int { try image.load(id &+ 32) & ~7 }
     func method(_ id: Int, _ selector: String) throws -> Int? {
-        let list = try image.load(ro(id) &+ 32) & ~3
+        let name = type(id)
+        if let imp = addedMethods[name]?[selector] { return imp }
+        for list in (categories[name] ?? []).reversed() {
+            if let imp = try lookupMethod(list,selector) { return imp }
+        }
+        guard image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") != true else { return nil }
+        return try lookupMethod(image.load(ro(id) &+ 32) & ~3,selector)
+    }
+    func lookupMethod(_ list:Int,_ selector:String) throws -> Int? {
         if list == 0 { return nil }
         let flags = try image.load(list,4), count = try image.load(list &+ 4,4)
         let relative = flags & 0x80000000 != 0, step = flags & 0xfffc
@@ -104,8 +147,11 @@ final class UIKitGuest {
             if relative && flags & 0x40000000 == 0 { key = try image.load(key) }
             if try image.cString(key) == selector {
                 selectors[key] = selector
+                let imp = try relative ? relativeAddress(p &+ 8) : image.load(p &+ 16)
+                methodHandles[p] = (key,imp)
+                methodTypes[p] = try relative ? relativeAddress(p &+ 4) : image.load(p &+ 8)
                 cpu.x[1] = key
-                return try relative ? relativeAddress(p &+ 8) : image.load(p &+ 16)
+                return imp
             }
         }
         return nil
@@ -157,7 +203,6 @@ final class UIKitGuest {
 
     private func conforms(_ id:Int, to target:Int) throws -> Bool {
         guard id != 0, target != 0 else { return false }
-        guard var cls = classIDs[type(id)] else { throw Stop("未知の準拠型") }
         // Different compilations may emit distinct copies of the same
         // Objective-C protocol. Canonicalize by its runtime name.
         func name(_ proto:Int) throws -> String? {
@@ -166,6 +211,10 @@ final class UIKitGuest {
             return value.isEmpty ? nil : value
         }
         let expected = try name(target)
+        if type(id) == "NSNull", let expected {
+            return ["NSObject","NSCopying","NSSecureCoding","NSCoding"].contains(expected)
+        }
+        guard var cls = classIDs[type(id)] else { throw Stop("未知の準拠型 " + type(id)) }
         var visited = Set<Int>()
         var lists = [Int]()
         while classes[cls] != nil {
@@ -189,6 +238,21 @@ final class UIKitGuest {
             }
         }
         return false
+    }
+
+    private func responds(_ id:Int,_ key:Int, instance:Bool = false) throws -> Bool {
+        guard id != 0, key != 0 else { return false }
+        let selector = try image.cString(key)
+        let saved = cpu.x[1]
+        defer { cpu.x[1] = saved }
+        var cls = classIDs[type(id)] ?? 0
+        for _ in 0..<64 {
+            guard classes[cls] != nil else { break }
+            let receiver = try instance || classes[id] == nil ? cls : image.load(cls)
+            if try method(receiver,selector) != nil { return true }
+            cls = try image.load(cls &+ 8)
+        }
+        return ["init","class","description","isKindOfClass:","respondsToSelector:","conformsToProtocol:"].contains(selector)
     }
 
     private func matches(_ id:Int, _ target:Int) throws -> Bool {
@@ -225,6 +289,36 @@ final class UIKitGuest {
             if symbol.hasPrefix("_objc_") && symbol != "_objc_storeStrong" { cpu.x[0] = cpu.x[1] }
         case "_swift_unknownObjectWeakLoadStrong", "_objc_loadWeakRetained", "_objc_loadWeak":
             cpu.x[0] = try cpu.read(id,8)
+        case "_objc_setProperty_nonatomic","_objc_setProperty_atomic":
+            guard objects[id] != nil, (0...504).contains(cpu.x[3]) else { throw Stop("オブジェクトの格納範囲外") }
+            try cpu.write(id &+ cpu.x[3],arg,8)
+        case "_objc_getProperty":
+            guard objects[id] != nil, (0...504).contains(arg) else { throw Stop("オブジェクトの参照範囲外") }
+            cpu.x[0] = try cpu.read(id &+ arg,8)
+        case "_class_addMethod","_class_replaceMethod":
+            let name = try image.cString(cpu.x[1])
+            guard id != 0, kind != "?", arg != 0 else { cpu.x[0] = 0; return }
+            let old = try method(id,name)
+            if symbol == "_class_addMethod" && old != nil { cpu.x[0] = 0; return }
+            addedMethods[kind,default:[:]][name] = arg
+            cpu.x[0] = symbol == "_class_addMethod" ? 1 : (old ?? 0)
+        case "_class_getInstanceMethod", "_class_getClassMethod":
+            let selector = try image.cString(cpu.x[1])
+            var cls = id
+            cpu.x[0] = 0
+            for _ in 0..<64 {
+                guard classes[cls] != nil || (symbol == "_class_getInstanceMethod" && type(cls) != "?") else { break }
+                let receiver = try symbol == "_class_getInstanceMethod" ? cls : image.load(cls)
+                if let imp = try method(receiver,selector) {
+                    cpu.x[0] = methodHandles.first(where: { $0.value.entry == imp && $0.value.key == cpu.x[1] })?.key ?? 0
+                    break
+                }
+                guard classes[cls] != nil else { break }
+                cls = try image.load(cls &+ 8)
+            }
+        case "_method_getImplementation": cpu.x[0] = methodHandles[id]?.entry ?? 0
+        case "_method_getTypeEncoding": cpu.x[0] = methodTypes[id] ?? 0
+        case "_method_getName": cpu.x[0] = methodHandles[id]?.key ?? 0
         case "_objc_getAssociatedObject": cpu.x[0] = associations[id]?[cpu.x[1]] ?? 0
         case "_objc_removeAssociatedObjects": associations.removeValue(forKey:id)
         case "_objc_setAssociatedObject":
@@ -241,14 +335,13 @@ final class UIKitGuest {
         case "_swift_dynamicCastObjCClass", "_swift_dynamicCastClass":
             cpu.x[0] = kind == type(cpu.x[1]) ? id : 0
         case "_swift_getObjectType":
-            guard let metadata = classes.first(where: { $0.value == kind })?.key else {
-                throw Stop("未対応のゲスト型 \(kind)")
-            }
-            cpu.x[0] = metadata
+            cpu.x[0] = try guestObjectType(id)
         case "_objc_msgSendSuper2":
             let selector = try image.cString(cpu.x[1])
             guard ["init","viewDidLoad","viewWillAppear:","viewDidAppear:","viewWillDisappear:","viewDidDisappear:"].contains(selector) else { throw Stop("未対応の super 呼び出し \(selector)") }
             cpu.x[0] = try cpu.read(id,8)
+        case "_objc_opt_respondsToSelector":
+            cpu.x[0] = try responds(id,cpu.x[1]) ? 1 : 0
         case "_objc_opt_isKindOfClass":
             cpu.x[0] = try matches(id,cpu.x[1]) ? 1 : 0
         case "_objc_opt_self", "_swift_getObjCClassMetadata", "_swift_getObjCClassFromMetadata", "_swift_bridgeObjectRetain",
@@ -269,6 +362,21 @@ final class UIKitGuest {
             let result = try make("NSString")
             stringValues[result] = try swiftString(id,cpu.x[1])
             cpu.x[0] = result
+        case "_CFRunLoopObserverCreate":
+            guard cpu.x[4] != 0, observers.count < 256 else { throw Stop("RunLoop 登録上限") }
+            let context = try cpu.x[5] == 0 ? 0 : cpu.read(cpu.x[5] &+ 8,8)
+            let ref = try make("CFRunLoopObserver")
+            observers[ref] = Observer(activities:cpu.x[1],repeats:arg != 0,order:cpu.x[3],callback:cpu.x[4],context:context)
+            cpu.x[0] = ref
+        case "_CFRunLoopAddObserver":
+            guard loops.values.contains(id), observers[cpu.x[1]] != nil else { throw Stop("不明な RunLoop") }
+            if !loopObservers[id,default:[]].contains(cpu.x[1]) { loopObservers[id,default:[]].append(cpu.x[1]) }
+        case "_CFRunLoopRemoveObserver": loopObservers[id]?.removeAll { $0 == cpu.x[1] }
+        case "_CFRunLoopObserverInvalidate": observers.removeValue(forKey:id)
+        case "_CFRunLoopGetMain","_CFRunLoopGetCurrent":
+            let main = symbol == "_CFRunLoopGetMain" || !inBackgroundBlock
+            if loops[main] == nil { loops[main] = try make("CFRunLoop") }
+            cpu.x[0] = loops[main] ?? 0
         case "_CFStringCreateWithBytesNoCopy","_CFStringCreateWithBytes":
             guard (0...8192).contains(arg) else { throw Stop("CFString サイズ超過") }
             let encoding:String.Encoding
@@ -291,6 +399,26 @@ final class UIKitGuest {
             guard !overflow, id >= 0, cpu.x[1] >= 0 else { throw Stop("無効な領域サイズ") }
             cpu.x[0] = try cpu.reserve(size)
         case "__ZdlPv","__ZdaPv","__ZdlPvm","__ZdaPvm","_free": try cpu.release(id)
+        case "___cxa_guard_acquire":
+            if try cpu.read(id,1) != 0 { cpu.x[0] = 0 }
+            else {
+                guard initializing.insert(id).inserted else { throw Stop("静的初期化の再入") }
+                cpu.x[0] = 1
+            }
+        case "___cxa_guard_release","___cxa_guard_abort":
+            guard initializing.remove(id) != nil else { throw Stop("静的初期化の順序不正") }
+            try cpu.write(id,symbol.hasSuffix("release") ? 1 : 0,1)
+        case "___cxa_atexit","_atexit":
+            guard exitHandlers.count < 16384 else { throw Stop("終了処理の上限") }
+            exitHandlers.append((id,symbol == "_atexit" ? 0 : cpu.x[1]))
+            cpu.x[0] = 0
+        case "_objc_sync_enter","_objc_sync_exit":
+            if id != 0 {
+                let count = monitors[id,default:0] + (symbol.hasSuffix("enter") ? 1 : -1)
+                guard count >= 0 else { throw Stop("未取得の同期モニター") }
+                monitors[id] = count == 0 ? nil : count
+            }
+            cpu.x[0] = 0
         case "_os_unfair_lock_lock", "_os_unfair_lock_trylock", "_os_unfair_lock_unlock":
             guard id != 0, id & 3 == 0 else { throw Stop("無効なロック") }
             if symbol == "_os_unfair_lock_unlock" {
@@ -323,13 +451,24 @@ final class UIKitGuest {
                 globalsByPriority[id] = queue
                 cpu.x[0] = queue
             }
-        case "_dispatch_queue_create":
+        case "_dispatch_queue_attr_make_with_qos_class","_dispatch_queue_attr_make_with_autorelease_frequency":
+            let attr = try make("OS_dispatch_queue_attr")
+            attributes[attr] = attributes[id] ?? [:]
+            attributes[attr]?[symbol] = cpu.x[1]
+            if symbol.hasSuffix("qos_class") { attributes[attr]?["priority"] = arg }
+            cpu.x[0] = attr
+        case "_dispatch_queue_create","_dispatch_queue_create_with_target":
             let label = try id == 0 ? "" : image.cString(id)
             let queue = try make("OS_dispatch_queue")
+            attributes[queue] = attributes[cpu.x[1]] ?? [:]
+            if symbol.hasSuffix("with_target") { attributes[queue]?["target"] = arg }
             queues[queue] = label
             cpu.x[0] = queue
+        case "_dispatch_set_target_queue":
+            guard queues[id] != nil, id != cpu.x[1] else { throw Stop("キュー参照不正") }
+            attributes[id,default:[:]]["target"] = cpu.x[1]
         case "_dispatch_queue_get_label":
-            guard let label = queues[id] else { throw Stop("未対応のキュー参照") }
+            guard let label = id == 0 ? currentQueueLabel : queues[id] else { throw Stop("未対応のキュー参照") }
             guard label.utf8.count < 512 else { throw Stop("キュー名の容量超過") }
             let storage = try make("Dispatch.Label")
             for (i,b) in label.utf8.enumerated() { try cpu.write(storage+i,Int(b),1) }
@@ -348,7 +487,7 @@ final class UIKitGuest {
                 let width = min(8,size-i)
                 try cpu.write(copy+i,cpu.read(block &+ i,width),width)
             }
-            pendingBlocks.append((entry,copy,image.imports[id] == "__dispatch_main_q"))
+            pendingBlocks.append((entry,copy,image.imports[id] == "__dispatch_main_q",queues[id] ?? "com.apple.main-thread"))
         case "_dispatch_sync","_dispatch_barrier_sync":
             guard queues[id] != nil else { throw Stop("未対応の同期キュー") }
             let block = cpu.x[1]
@@ -356,6 +495,95 @@ final class UIKitGuest {
             guard entry != 0 else { throw Stop("無効な同期ブロック") }
             cpu.x[0] = block
             cpu.continuation = entry
+        case "_memchr","_strchr","_strrchr":
+            let bound = symbol == "_memchr" ? arg : Int.max
+            guard bound >= 0 else { throw Stop("文字列範囲不正") }
+            let needle = cpu.x[1] & 255
+            cpu.x[0] = 0
+            for i in 0..<bound {
+                guard cpu.remainingTransfer > 0 else { throw Stop("検索上限") }
+                cpu.remainingTransfer -= 1
+                let byte = try cpu.read(id &+ i,1)
+                if byte == needle {
+                    cpu.x[0] = id &+ i
+                    if symbol != "_strrchr" { break }
+                }
+                if byte == 0 && symbol != "_memchr" { break }
+            }
+        case "_strcmp","_strncmp","_memcmp","_strlen","_strnlen":
+            let length = symbol == "_strlen" || symbol == "_strnlen"
+            let bound = symbol == "_strcmp" || symbol == "_strlen" ? Int.max : (length ? cpu.x[1] : arg)
+            guard bound >= 0 else { throw Stop("比較サイズ不正") }
+            var index = 0, delta = 0
+            while index < bound {
+                guard cpu.remainingTransfer > 0 else { throw Stop("文字列比較上限") }
+                cpu.remainingTransfer -= 1
+                let left = try cpu.read(id &+ index,1)
+                if !length {
+                    delta = try left - cpu.read(cpu.x[1] &+ index,1)
+                    if delta != 0 { break }
+                }
+                if symbol != "_memcmp" && left == 0 { break }
+                index += 1
+            }
+            cpu.x[0] = length ? index : delta & 0xffffffff
+        case "_bzero","_memset","_memcpy","_memmove","___memcpy_chk","___memmove_chk","___memset_chk":
+            let count = symbol == "_bzero" ? cpu.x[1] : arg
+            guard (0...cpu.remainingTransfer).contains(count),
+                  !symbol.hasSuffix("_chk") || UInt(bitPattern:cpu.x[3]) >= UInt(count) else {
+                throw Stop("ゲストメモリ転送上限")
+            }
+            cpu.remainingTransfer -= count
+            let source = cpu.x[1]
+            let fill = symbol == "_bzero" || symbol.contains("memset")
+            let byte = symbol == "_bzero" ? 0 : source & 255
+            for i in 0..<count {
+                let offset = !fill && id > source ? count-i-1 : i
+                let value = try fill ? byte : cpu.read(source &+ offset,1)
+                try cpu.write(id &+ offset,value,1)
+            }
+        case "_backtrace":
+            // Return only guest return addresses, never the host stack.
+            let limit = min(128,max(0,Int(Int32(truncatingIfNeeded:cpu.x[1]))))
+            var fp = cpu.x[29], pc = cpu.x[30], count = 0
+            while count < limit && pc != 0 {
+                try cpu.write(id &+ (8*count),pc,8)
+                count += 1
+                guard fp >= cpu.low, fp <= cpu.low+cpu.stack.count-16, fp & 15 == 0 else { break }
+                pc = try cpu.read(fp+8,8)
+                let next = try cpu.read(fp,8)
+                guard next > fp else { break }
+                fp = next
+            }
+            cpu.x[0] = count
+        case "_os_log_create":
+            let logger = try make("OS_os_log")
+            attributes[logger] = ["subsystem":id,"category":cpu.x[1]]
+            cpu.x[0] = logger
+        case "_os_log_type_enabled","_os_signpost_enabled":
+            // Guest diagnostics are not routed into the host OS log.
+            cpu.x[0] = 0
+        case "__os_log_impl","__os_log_error_impl","__os_log_debug_impl","__os_log_fault_impl": break
+        case let s where s.hasPrefix("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE"):
+            try cppString(String(s.dropFirst("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE".count)))
+        case "__tlv_bootstrap":
+            guard let descriptors = image.sections["__thread_vars"], id >= descriptors.address,
+                  id <= descriptors.address + descriptors.size - 24 else { throw Stop("未対応のスレッド変数") }
+            let data = image.sections["__thread_data"], bss = image.sections["__thread_bss"]
+            let base = data?.address ?? bss?.address ?? 0
+            let size = max(data?.size ?? 0,(bss?.address ?? base)-base + (bss?.size ?? 0))
+            let offset = try image.load(id &+ 16)
+            guard offset >= 0, offset < size, size <= 1<<20 else { throw Stop("スレッド変数の範囲外") }
+            if tls[inBackgroundBlock] == nil {
+                let storage = try cpu.reserve(size)
+                for i in stride(from:0,to:data?.size ?? 0,by:8) {
+                    let width = min(8,(data?.size ?? 0)-i)
+                    try cpu.write(storage+i,image.load(base+i,width),width)
+                }
+                tls[inBackgroundBlock] = storage
+            }
+            cpu.x[0] = (tls[inBackgroundBlock] ?? 0) + offset
+        case "_getpid": cpu.x[0] = 1 // One process within this guest.
         case "___error", "_sysctl", "_sysctlbyname":
             // Keep system queries inside the interpreter. No host sysctl access.
             if guestErrno == 0 { guestErrno = try make("errno") }
@@ -381,10 +609,13 @@ final class UIKitGuest {
             try cpu.write(id &+ 4,1,4)
             cpu.x[0] = 0
         case "_objc_autoreleasePoolPush": cpu.x[0] = 1
-        case "_objc_autoreleasePoolPop", "_objc_release", "_objc_retain", "_objc_retainAutoreleasedReturnValue",
+        case "_objc_retainAutorelease", "_objc_autorelease", "_objc_retainBlock", "_objc_autoreleasePoolPop", "_objc_release", "_objc_retain", "_objc_retainAutoreleasedReturnValue",
              "_objc_claimAutoreleasedReturnValue", "_objc_unsafeClaimAutoreleasedReturnValue", "_objc_autoreleaseReturnValue",
              "_objc_retainAutoreleaseReturnValue", "_objc_opt_class": break
-        case "_objc_allocWithZone", "_objc_alloc", "_objc_alloc_init", "_objc_opt_new": cpu.x[0] = try make(kind)
+        case "_objc_allocWithZone", "_objc_alloc": cpu.x[0] = try make(kind)
+        case "_objc_alloc_init", "_objc_opt_new":
+            cpu.x[0] = try make(kind)
+            if let cls = classIDs[kind] { cpu.continuation = try method(cls,"init") }
         case "_NSStringFromClass": cpu.x[0] = try make(kind)
         case "_UIApplicationMain", "_$s5UIKit17UIApplicationMainys5Int32VAD_SpySpys4Int8VGGSgSSSgAJtF":
             let name = try symbol == "_UIApplicationMain" ? text(cpu.x[3]) : swiftString(cpu.x[4],cpu.x[5])
@@ -410,9 +641,14 @@ final class UIKitGuest {
             if let value = try navigation.route(id,selector,arg) { cpu.x[0] = value; return }
             switch selector {
             case "conformsToProtocol:": cpu.x[0] = try conforms(id,to:arg) ? 1 : 0
+            case "instancesRespondToSelector:": cpu.x[0] = try responds(id,arg,instance:true) ? 1 : 0
+            case "respondsToSelector:": cpu.x[0] = try responds(id,arg) ? 1 : 0
             case "isKindOfClass:": cpu.x[0] = try matches(id,arg) ? 1 : 0
-            case "class", "init", "retain", "release", "autorelease": break
-            case "new", "alloc": cpu.x[0] = try make(kind)
+            case "class", "retain", "release", "autorelease": break
+            case "alloc": cpu.x[0] = try make(kind)
+            case "new","init":
+                if selector == "new" { cpu.x[0] = try make(kind) }
+                if let cls = classIDs[kind] { cpu.continuation = try method(cls,"init") }
             case "initWithWindowScene:":
                 guard type(arg) == "UIWindowScene" else { throw Stop("UIWindowScene が必要です") }
                 attributes[id,default:[:]]["windowScene"] = arg
@@ -462,8 +698,12 @@ final class UIKitGuest {
                 // their implementation with the caller's arguments and return PC.
                 if let cls = classIDs[kind] {
                     let receiver = try classes[id] != nil ? image.load(id) : cls
-                    if let implementation = try method(receiver,selector) {
-                        cpu.x[1] = selectors.first(where: { $0.value == selector })?.key ?? cpu.x[1]
+                    var implementation = try method(receiver,selector)
+                    if implementation == nil, selector == "copy" || selector == "mutableCopy" {
+                        cpu.x[2] = 0
+                        implementation = try method(receiver,selector + "WithZone:")
+                    }
+                    if let implementation {
                         cpu.continuation = implementation
                         return
                     }
@@ -490,6 +730,7 @@ final class UIKitGuest {
         cpu.x[1] = sp
         try cpu.write(sp,sp+32,8)
         try cpu.write(sp+32,0x707061,4)
+        try runInitializers()
         do {
             try cpu.execute(image.start,call:dispatch)
             try drainBlocks()
@@ -519,6 +760,7 @@ final class UIKitGuest {
             cpu.x[0] = 1
         } else { throw Stop("起動メソッドがありません") }
         let launched = cpu.x[0]
+        try notifyRunLoop(1)
         if let sceneDelegate {
             let parts = sceneDelegate.split(separator:".")
             let mangled = "_TtC" + parts.map { String($0.utf8.count) + $0 }.joined()
@@ -550,7 +792,9 @@ final class UIKitGuest {
             try invoke(controller,setter,value)
         }
         try drainBlocks()
+        try notifyRunLoop(4)
         try updateController()
+        try notifyRunLoop(32)
         try drainBlocks()
         cpu.x[0] = launched
         var frame = try snapshot()
@@ -585,7 +829,9 @@ final class UIKitGuest {
               let action = actions[button] else { throw Stop("未対応のボタン操作です") }
         try invoke(action.target,action.selector,button)
         try drainBlocks()
+        try notifyRunLoop(4)
         try updateController()
+        try notifyRunLoop(32)
         try drainBlocks()
         cpu.x[0] = 0
         return try snapshot()

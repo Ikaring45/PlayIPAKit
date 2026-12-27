@@ -80,7 +80,7 @@ struct Library: Sendable {
                 return try read(archive,dir+file,limit:8<<20)
             }
         }
-        return try Interpreter.run(read(archive,item.executable,limit:256<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate) { relative in
+        return try Interpreter.run(read(archive,item.executable,limit:256<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate,info:info ?? [:]) { relative in
             let path = folder+"Frameworks/"+relative
             guard archive[path] != nil else { return nil }
             return try read(archive,path,limit:64<<20)

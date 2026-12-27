@@ -1,4 +1,5 @@
 import Foundation
+import GuestSIMD
 
 final class GuestCPU {
     let image: MachImage
@@ -35,6 +36,8 @@ final class GuestCPU {
         self.image = image
         x[31] = low + stack.count - 256
     }
+    var reservation:(address:Int,size:Int)?
+    var remainingTransfer = 8 << 20
     var globals = [Int:UInt8]()
     var continuation: Int?
     private func isGlobal(_ a: Int, _ size: Int) -> Bool {
@@ -67,6 +70,7 @@ final class GuestCPU {
         return try image.load(a,size)
     }
     func write(_ a: Int, _ v: Int, _ size: Int) throws {
+        if let r = reservation, a < r.address &+ r.size, a &+ size > r.address { reservation = nil }
         if a >= heapBase && a <= heapBase+heap.count-size {
             for i in 0..<size { heap[a-heapBase+i] = UInt8(truncatingIfNeeded:v >> (8*i)) }
             return
@@ -110,6 +114,12 @@ final class GuestCPU {
             func set(_ value: Int) { if d != 31 { x[d] = value & mask } }
             switch op {
             case 0xd503201f,0xd503245f,0xd503233f,0xd50323bf: break
+            case _ where op & 0xffffcc00 == 0x4e284800:
+                var lanes = [UInt64(truncatingIfNeeded:fp[d]), UInt64(truncatingIfNeeded:fpHigh[d])]
+                guard guest_aesd(&lanes,UInt64(truncatingIfNeeded:fp[n]),UInt64(truncatingIfNeeded:fpHigh[n]),Int32((op>>12) & 3)) != 0
+                else { throw Stop("この CPU は AESD に非対応です") }
+                fp[d] = Int(truncatingIfNeeded:lanes[0])
+                fpHigh[d] = Int(truncatingIfNeeded:lanes[1])
             case 0xd65f03c0: pc = x[30]
             case _ where op & 0xfffffc1f == 0xd61f0000 || op & 0xfffffc1f == 0xd63f0000:
                 if op & 0x200000 != 0 { x[30] = pc }
@@ -163,10 +173,27 @@ final class GuestCPU {
                 set(a &- (b >> 32))
             case _ where op & 0xffe0fc00 == 0x8b20c000:
                 set(x[n] &+ signed(b,32))
+            case _ where op & 0xffe0fc00 == 0x9bc07c00:
+                set(Int(bitPattern:UInt(bitPattern:a).multipliedFullWidth(by:UInt(bitPattern:b)).high))
+            case _ where op & 0xffe0fc00 == 0x9b407c00:
+                set(a.multipliedFullWidth(by:b).high)
+            case _ where op & 0xff600000 == 0x9b200000:
+                let signedOperands = op & 0x800000 == 0
+                let left = signedOperands ? signed(a,32) : a & 0xffffffff
+                let right = signedOperands ? signed(b,32) : b & 0xffffffff
+                let accumulator = op>>10 & 31
+                let c = accumulator == 31 ? 0 : x[accumulator]
+                set(op & 0x8000 == 0 ? c &+ (left &* right) : c &- (left &* right))
             case _ where op & 0x7fe00000 == 0x1b000000:
                 let accumulator = op>>10 & 31
                 let v = accumulator == 31 ? 0 : x[accumulator]
                 set(op & 0x8000 == 0 ? v &+ (a &* b) : v &- (a &* b))
+            case _ where op & 0x7fe0f800 == 0x1ac00800:
+                if b & mask == 0 { set(0) }
+                else if op & 0x400 != 0 {
+                    let lhs = signed(a,wide ? 64 : 32), rhs = signed(b,wide ? 64 : 32)
+                    set(lhs.dividedReportingOverflow(by:rhs).partialValue)
+                } else { set(Int(bitPattern:UInt(bitPattern:a & mask) / UInt(bitPattern:b & mask))) }
             case _ where op & 0x7fe0f000 == 0x1ac02000:
                 let width = wide ? 64 : 32
                 let shift = b & (width-1)
@@ -186,20 +213,23 @@ final class GuestCPU {
             case _ where op & 0x3fe00800 == 0x1a800000:
                 let other = op & 0x40000000 == 0 ? b : ~b
                 set(condition(op>>12 & 15) ? a : other &+ (op >> 10 & 1))
-            case _ where op & 0x7fe00c10 == 0x7a400800:
+            case _ where op & 0x3fe00410 == 0x3a400000:
                 if condition(op>>12 & 15) {
-                    let u = a & mask, v = (u &- m) & mask
+                    let u = a & mask, rhs = op & 0x800 != 0 ? m : (b & mask)
+                    let sub = op & 0x40000000 != 0
+                    let v = (sub ? u &- rhs : u &+ rhs) & mask
                     zero = v == 0
                     negative = v & (1 << (wide ? 63 : 31)) != 0
-                    carry = UInt(bitPattern:u) >= UInt(m)
-                    overflow = (u & ~v & (1 << (wide ? 63 : 31))) != 0
+                    carry = sub ? UInt(bitPattern:u) >= UInt(bitPattern:rhs) : UInt(bitPattern:v) < UInt(bitPattern:u)
+                    let sign = 1 << (wide ? 63 : 31)
+                    overflow = ((u ^ rhs) & sign != 0) == sub && (u ^ v) & sign != 0
                 } else {
                     negative = op & 8 != 0
                     zero = op & 4 != 0
                     carry = op & 2 != 0
                     overflow = op & 1 != 0
                 }
-            case _ where op & 0x7f800000 == 0x33000000 || op & 0x7f800000 == 0x53000000:
+            case _ where op & 0x7f800000 == 0x13000000 || op & 0x7f800000 == 0x33000000 || op & 0x7f800000 == 0x53000000:
                 let r = op>>16 & 63, s = op>>10 & 63, bits = wide ? 64 : 32
                 guard r < bits, s < bits else { throw Stop("ビット範囲不正") }
                 let base = op & 0x60000000 == 0x20000000 ? x[d] : 0
@@ -207,7 +237,8 @@ final class GuestCPU {
                 let k = s >= r ? 0 : bits-r
                 let fieldMask = Int(bitPattern:UInt.max >> (64-width)) << k
                 let value = s >= r ? Int(bitPattern:UInt(bitPattern:a) >> r) : a << k
-                set((base & ~fieldMask) | (value & fieldMask))
+                let field = (base & ~fieldMask) | (value & fieldMask)
+                set(op & 0x60000000 == 0 ? signed(field,width+k) : field)
             case _ where op & 0x1f000000 == 0x0a000000:
                 let width = wide ? 64 : 32, shift = op>>10 & 63
                 guard shift < width else { throw Stop("不正なシフト") }
@@ -232,10 +263,27 @@ final class GuestCPU {
                     overflow = false
                     set(value)
                 }
-            case _ where op & 0x1f000000 == 0x11000000 || op & 0x1fe0fc00 == 0x0b000000:
+            case _ where op & 0x1f000000 == 0x11000000 || op & 0x1f000000 == 0x0b000000:
                 let immediate = op & 0x10000000 != 0
-                let left = (immediate ? x[n] : a) & mask
-                let right = immediate ? (op>>10 & 4095) << (op & 0x400000 == 0 ? 0 : 12) : b & mask
+                let extended = !immediate && op & 0x200000 != 0
+                let left = (immediate || extended ? x[n] : a) & mask
+                let right:Int
+                if immediate { right = (op>>10 & 4095) << (op & 0x400000 == 0 ? 0 : 12) }
+                else if extended {
+                    let width = 8 << (op>>13 & 3), shift = op>>10 & 7
+                    guard shift <= 4 else { throw Stop("不正な拡張シフト") }
+                    let value = op & 0x8000 == 0 ? b & Int(bitPattern:UInt.max >> (64-width)) : signed(b,width)
+                    right = (value << shift) & mask
+                } else {
+                    let shift = op>>10 & 63
+                    guard wide || shift < 32 else { throw Stop("不正なシフト") }
+                    switch op>>22 & 3 {
+                    case 0: right = (b << shift) & mask
+                    case 1: right = Int(bitPattern:UInt(bitPattern:b & mask) >> shift)
+                    case 2: right = (signed(b,wide ? 64 : 32) >> shift) & mask
+                    default: throw Stop("不正なシフト種別")
+                    }
+                }
                 let sub = op & 0x40000000 != 0
                 let result = (sub ? left &- right : left &+ right) & mask
                 if op & 0x20000000 != 0 {
@@ -245,7 +293,19 @@ final class GuestCPU {
                     carry = sub ? UInt(bitPattern:left) >= UInt(bitPattern:right) : UInt(bitPattern:result) < UInt(bitPattern:left)
                     overflow = ((left ^ right) & sign != 0) == sub && (left ^ result) & sign != 0
                     set(result)
-                } else if immediate { x[d] = result } else { set(result) }
+                } else if immediate || extended { x[d] = result } else { set(result) }
+            case _ where op & 0x3fff7c00 == 0x085f7c00:
+                let size = 1 << (op>>30)
+                let value = try read(x[n],size)
+                reservation = (x[n],size)
+                if d != 31 { x[d] = value }
+            case _ where op & 0x3fe07c00 == 0x08007c00:
+                let size = 1 << (op>>30)
+                let success = reservation?.address == x[n] && reservation?.size == size
+                reservation = nil
+                if success { try write(x[n],d == 31 ? 0 : x[d],size) }
+                if m != 31 { x[m] = success ? 0 : 1 }
+            case _ where op & 0xfffff0ff == 0xd503305f: reservation = nil
             case _ where op & 0x3fbffc00 == 0x089ffc00:
                 // LDAR/STLR. Guest execution is serialized.
                 let size = 1 << (op >> 30)
@@ -275,7 +335,10 @@ final class GuestCPU {
                     } else { try write(pos,simd ? fp[r] : (r == 31 ? 0 : x[r]),size) }
                 }
                 if mode == 1 || mode == 3 { x[n] &+= delta }
-            case _ where op & 0x3fa04c00 == 0x38204800:
+            case _ where op & 0xffe00c00 == 0xf8a00800 || op & 0xffc00000 == 0xf9800000:
+                break // PRFM is a cache hint.
+            case _ where op & 0x3ba04c00 == 0x38204800 || op & 0x3fa04c00 == 0x38a04800:
+                let simd = op & 0x4000000 != 0
                 let size = 1 << (op>>30)
                 let index:Int
                 switch (op>>13) & 7 {
@@ -284,10 +347,14 @@ final class GuestCPU {
                 default: index = b
                 }
                 let address = x[n] &+ (index &* (op & 4096 != 0 ? size : 1))
-                if op & 0x400000 != 0 {
+                if op & 0x800000 != 0 {
+                    let value = signed(try read(address,size),size*8)
+                    if d != 31 { x[d] = op & 0x400000 == 0 ? value : (value & 0xffffffff) }
+                } else if op & 0x400000 != 0 {
                     let value = try read(address,size)
-                    if d != 31 { x[d] = value }
-                } else { try write(address,d == 31 ? 0 : x[d],size) }
+                    if simd { fp[d] = value; fpHigh[d] = 0 }
+                    else if d != 31 { x[d] = value }
+                } else { try write(address,simd ? fp[d] : (d == 31 ? 0 : x[d]),size) }
             case _ where op & 0xff800000 == 0x3d800000 || op & 0xffa00c00 == 0x3c800000:
                 let offset = op & 0x1000000 != 0 ? (op>>10 & 4095)*16 : signed(op>>12,9)
                 let address = x[n] &+ offset
@@ -313,13 +380,67 @@ final class GuestCPU {
                 if mode == 1 || mode == 3 { x[n] &+= delta }
             case _ where op & 0xff000000 == 0x58000000:
                 if d != 31 { x[d] = try read(here &+ (signed(op>>5,19)*4),8) }
+            case _ where op & 0xbffffc00 == 0x2e30a800:
+                var maximum = 0
+                for lane in 0..<(op & 0x40000000 == 0 ? 8 : 16) {
+                    let value = lane < 8 ? fp[n] : fpHigh[n]
+                    maximum = max(maximum,(value >> (8*(lane%8))) & 255)
+                }
+                fp[d] = maximum
+                fpHigh[d] = 0
+            case _ where op & 0xffe0fc00 == 0x4ee08400:
+                fp[d] = fp[n] &+ fp[m]
+                fpHigh[d] = fpHigh[n] &+ fpHigh[m]
+            case _ where op & 0xbfe0fc00 == 0x2e208c00:
+                func equalBytes(_ left:Int,_ right:Int) -> Int {
+                    let diff = left ^ right
+                    var result = 0
+                    for shift in stride(from:0,to:64,by:8) where (diff >> shift) & 255 == 0 {
+                        result |= 255 << shift
+                    }
+                    return result
+                }
+                fp[d] = equalBytes(fp[n],fp[m])
+                fpHigh[d] = op & 0x40000000 != 0 ? equalBytes(fpHigh[n],fpHigh[m]) : 0
+            case _ where op & 0xbfe0fc00 == 0x0e000400 || op & 0xbfe0fc00 == 0x0e003c00:
+                guard m & 15 != 0 else { throw Stop("不正な SIMD インデックス") }
+                let bits = 8 << m.trailingZeroBitCount
+                let shift = (m & 15) / (bits / 4) * bits
+                let source = m >= 16 ? fpHigh[n] : fp[n]
+                let element = (source >> shift) & Int(bitPattern:UInt.max >> (64-bits))
+                if op & 0x3800 != 0 { if d != 31 { x[d] = element } }
+                else {
+                    var lane = 0
+                    for i in stride(from:0,to:64,by:bits) { lane |= element << i }
+                    fp[d] = lane
+                    fpHigh[d] = op & 0x40000000 != 0 ? lane : 0
+                }
+            case _ where op & 0xffe0fc00 == 0x4e001c00:
+                guard m & 15 != 0 else { throw Stop("不正な SIMD インデックス") }
+                let bits = 8 << m.trailingZeroBitCount
+                let shift = (m & 15) / (bits / 4) * bits
+                let mask = Int(bitPattern:UInt.max >> (64-bits)) << shift
+                let old = m >= 16 ? fpHigh[d] : fp[d]
+                let result = (old & ~mask) | ((a << shift) & mask)
+                if m >= 16 { fpHigh[d] = result } else { fp[d] = result }
+            case _ where op & 0xbfe0fc00 == 0x0e000c00:
+                guard [1,2,4,8].contains(m) else { throw Stop("不正な SIMD 幅") }
+                let element = a & Int(bitPattern:UInt.max >> (64-8*m))
+                var lane = 0
+                for shift in stride(from:0,to:64,by:8*m) { lane |= element << shift }
+                fp[d] = lane
+                fpHigh[d] = op & 0x40000000 != 0 ? lane : 0
             case _ where op & 0xffe0fc00 == 0x4ea01c00:
                 fp[d] = fp[n] | fp[m]
                 fpHigh[d] = fpHigh[n] | fpHigh[m]
             case _ where op & 0xffe0fc00 == 0x6e201c00:
                 fp[d] = fp[n] ^ fp[m]
                 fpHigh[d] = fpHigh[n] ^ fpHigh[m]
-            case _ where op & 0xdfffffe0 == 0x4f00e400:
+            case _ where op & 0xbff8fc00 == 0x0f00e400:
+                let byte = (op>>16 & 7)*32 + (op>>5 & 31)
+                fp[d] = byte &* 0x0101010101010101
+                fpHigh[d] = op & 0x40000000 != 0 ? fp[d] : 0
+            case _ where op & 0xffffffe0 == 0x6f00e400:
                 fp[d] = 0
                 fpHigh[d] = 0
             case _ where op & 0xffa0fc07 == 0x1e202000:
@@ -343,6 +464,8 @@ final class GuestCPU {
                 fp[d] = op & 0x400000 == 0 ? Int(Float(value).bitPattern) : Int(truncatingIfNeeded:value.bitPattern)
                 fpHigh[d] = 0
             case _ where op & 0xfffffc00 == 0x9e670000: fp[d] = a; fpHigh[d] = 0
+            case _ where op & 0xfffffc00 == 0x1e260000: set(fp[n] & 0xffffffff)
+            case _ where op & 0xfffffc00 == 0x1e270000: fp[d] = a & 0xffffffff; fpHigh[d] = 0
             case _ where op & 0xfffffc00 == 0x9e660000: set(fp[n])
             case _ where op & 0xfffffc00 == 0x1e604000: fp[d] = fp[n]; fpHigh[d] = 0
             case _ where op & 0x7ffefc00 == 0x1e620000:

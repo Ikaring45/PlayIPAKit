@@ -84,6 +84,9 @@ final class UIKitGuest {
     var groups = [Int:Int]()
     // One interpreted thread per guest. No guest thread exit callbacks run on the host.
     var threadKeys = [Int:(value:Int,destructor:Int)]()
+    var anonymousRegions = [Int:Int]()
+    var conditionVariables = Set<Int>()
+    var mutexDepth = [Int:Int]()
     var recursiveLocks = [Int:Int]()
     var globalsByPriority = [Int:Int]()
     var queues = [Int:String]()
@@ -433,7 +436,7 @@ final class UIKitGuest {
         case "___cxa_guard_release","___cxa_guard_abort":
             guard initializing.remove(id) != nil else { throw Stop("静的初期化の順序不正") }
             try cpu.write(id,symbol.hasSuffix("release") ? 1 : 0,1)
-        case "___cxa_atexit","_atexit":
+        case "___cxa_atexit","_atexit","__tlv_atexit":
             guard exitHandlers.count < 16384 else { throw Stop("終了処理の上限") }
             exitHandlers.append((id,symbol == "_atexit" ? 0 : cpu.x[1]))
             cpu.x[0] = 0
@@ -443,6 +446,68 @@ final class UIKitGuest {
                 guard count >= 0 else { throw Stop("未取得の同期モニター") }
                 monitors[id] = count == 0 ? nil : count
             }
+            cpu.x[0] = 0
+        case "_mmap":
+            let length = cpu.x[1], prot = cpu.x[2], flags = cpu.x[3]
+            guard id == 0, length > 0, length <= 4<<20, prot == 3,
+                  flags == 0x1002, Int32(truncatingIfNeeded:cpu.x[4]) == -1, cpu.x[5] == 0 else {
+                throw Stop("未対応の mmap (size=\(length), prot=\(prot), flags=\(flags))")
+            }
+            let bytes = (length+16383) & ~16383
+            let region = try cpu.reserve(bytes,alignment:16384)
+            anonymousRegions[region] = bytes
+            cpu.x[0] = region
+        case "_munmap":
+            guard let length = anonymousRegions[id], cpu.x[1] > length-16384, cpu.x[1] <= length else {
+                throw Stop("未対応の munmap 範囲")
+            }
+            try cpu.release(id)
+            anonymousRegions[id] = nil
+            cpu.x[0] = 0
+        case "_getpagesize":
+            cpu.x[0] = 16384
+        case "_sysconf":
+            // Darwin constants, describing the guest rather than the host.
+            switch id {
+            case 3: cpu.x[0] = 100
+            case 29: cpu.x[0] = 16384
+            case 57,58: cpu.x[0] = 1
+            case 200: cpu.x[0] = (16<<20)/16384
+            default: throw Stop("未対応の sysconf 項目 " + String(id))
+            }
+        case "_pthread_cond_init":
+            guard id != 0, cpu.x[1] == 0, conditionVariables.count < 65536 else { throw Stop("未対応の pthread_cond 属性") }
+            conditionVariables.insert(id)
+            cpu.x[0] = 0
+        case "_pthread_cond_destroy","_pthread_cond_signal","_pthread_cond_broadcast":
+            // There are no waiting threads in a single-thread guest.
+            guard conditionVariables.contains(id) else { throw Stop("未登録の pthread_cond") }
+            if symbol == "_pthread_cond_destroy" { conditionVariables.remove(id) }
+            cpu.x[0] = 0
+        case "_pthread_mutex_init":
+            guard id != 0, cpu.x[1] == 0, mutexDepth.count < 65536 else { throw Stop("未対応の pthread_mutex 属性") }
+            mutexDepth[id] = 0
+            cpu.x[0] = 0
+        case "_pthread_mutex_lock","_pthread_mutex_trylock","_pthread_mutex_unlock","_pthread_mutex_destroy":
+            guard let depth = mutexDepth[id] else { throw Stop("未登録の pthread_mutex") }
+            switch symbol {
+            case "_pthread_mutex_destroy":
+                guard depth == 0 else { cpu.x[0] = 16; return }
+                mutexDepth[id] = nil
+            case "_pthread_mutex_unlock":
+                guard depth == 1 else { throw Stop("未取得の pthread_mutex") }
+                mutexDepth[id] = 0
+            default:
+                if depth == 1 && symbol == "_pthread_mutex_trylock" { cpu.x[0] = 16; return }
+                guard depth == 0 else { throw Stop("pthread_mutex の再入") }
+                mutexDepth[id] = 1
+            }
+            cpu.x[0] = 0
+        case "_pthread_self":
+            cpu.x[0] = 1
+        case "_pthread_threadid_np":
+            guard id == 0 || id == 1 else { cpu.x[0] = 3; return }
+            try cpu.write(cpu.x[1],1,8)
             cpu.x[0] = 0
         case "_pthread_key_create":
             guard let key = (1...1024).first(where:{ threadKeys[$0] == nil }) else { cpu.x[0] = 35; return }

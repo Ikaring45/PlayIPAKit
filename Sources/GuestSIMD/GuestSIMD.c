@@ -19,6 +19,7 @@ int guest_aesd(uint64_t *dst, uint64_t low, uint64_t high, int operation) {
     return 1;
 }
 #elif defined(__x86_64__) && defined(__clang__)
+#include <emmintrin.h>
 #include <wmmintrin.h>
 #include <cpuid.h>
 __attribute__((target("aes")))

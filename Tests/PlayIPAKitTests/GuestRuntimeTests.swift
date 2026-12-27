@@ -102,6 +102,27 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try runtime.cpu.write(4103,1,2))
     }
 
+    func testAnonymousRegion() throws {
+        let runtime = try guest()
+        let cpu = runtime.cpu
+        cpu.x[0] = 0
+        cpu.x[1] = 16500
+        cpu.x[2] = 3
+        cpu.x[3] = 0x1002
+        cpu.x[4] = -1
+        cpu.x[5] = 0
+        try runtime.dispatch("_mmap")
+        let region = cpu.x[0]
+        XCTAssertEqual(region % 16384,0)
+        XCTAssertEqual(try cpu.read(region+32760,8),0)
+        try runtime.dispatch("_munmap")
+        cpu.x[0] = region
+        XCTAssertThrowsError(try runtime.dispatch("_munmap"))
+        cpu.x[0] = 0
+        cpu.x[2] = 7
+        XCTAssertThrowsError(try runtime.dispatch("_mmap"))
+    }
+
     func testGuestInstructions() throws {
         var data = Data(count:32)
         let instructions:[UInt32] = [0x9360fd28,0x4e284800,0xd65f03c0]

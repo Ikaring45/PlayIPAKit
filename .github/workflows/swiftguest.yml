@@ -1,0 +1,26 @@
+name: SwiftGuest
+on: workflow_dispatch
+jobs:
+  fixtures:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for name in SwiftTap Story; do
+            app="Payload/$name.app"
+            mkdir -p "$app"
+            sed "s/Prism/$name/g;s/example.prism/example.$name/g" Examples/Info.plist > "$app/Info.plist"
+            plutil -insert MinimumOSVersion -string "16.0" "$app/Info.plist"
+            xcrun --sdk iphoneos swiftc -parse-as-library -O -module-name "$name" -target arm64-apple-ios16.0 -D "$(echo "$name" | tr a-z A-Z)" Examples/SwiftApp.swift -o "$app/$name"
+            if [ "$name" = Story ]; then
+              mkdir -p "$app/Base.lproj"
+              xcrun ibtool --compile "$app/Base.lproj/Main.storyboardc" --module Story --target-device iphone --minimum-deployment-target 16.0 Examples/Main.storyboard
+              plutil -insert UIMainStoryboardFile -string Main "$app/Info.plist"
+            fi
+            codesign --force --sign - "$app"
+            zip -r "$name.ipa" "$app"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SwiftGuests
+          path: '*.ipa'

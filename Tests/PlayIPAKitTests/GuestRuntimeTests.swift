@@ -2310,6 +2310,8 @@ final class GuestRuntimeTests: XCTestCase {
         let defaults = try runtime.make("NSUserDefaults")
         runtime.cpu.x[3] = key
         XCTAssertTrue(try runtime.foundation("setInteger:forKey:",defaults,"NSUserDefaults",42))
+        XCTAssertTrue(try runtime.foundation("synchronize",defaults,"NSUserDefaults",0))
+        XCTAssertEqual(runtime.cpu.x[0],1)
         XCTAssertTrue(try runtime.foundation("integerForKey:",defaults,"NSUserDefaults",key))
         XCTAssertEqual(runtime.cpu.x[0],42)
         let other = try guest()
@@ -2819,6 +2821,30 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertTrue(try g.foundation("currentQueue",queue,kind,0))
         XCTAssertEqual(g.cpu.x[0],queue)
         XCTAssertNotEqual(g.mainOperationQueue,queue)
+    }
+
+    func testVersionedQueueWithTarget() throws {
+        let g = try guest()
+        let cpu = g.cpu
+        cpu.x[0] = 0
+        try g.dispatch("_dispatch_queue_create")
+        let parent = cpu.x[0]
+        cpu.x[1] = 14
+        cpu.x[2] = 42
+        try g.dispatch("_dispatch_queue_set_specific")
+        for symbol in ["_dispatch_queue_create_with_target","_dispatch_queue_create_with_target$V2"] {
+            cpu.x[0] = 0
+            cpu.x[1] = 0
+            cpu.x[2] = parent
+            try g.dispatch(symbol)
+            let child = cpu.x[0]
+            XCTAssertEqual(g.attributes[child]?["target"],parent)
+            XCTAssertNotEqual(parent,child)
+            g.currentQueue = child
+            cpu.x[0] = 14
+            try g.dispatch("_dispatch_get_specific")
+            XCTAssertEqual(cpu.x[0],42)
+        }
     }
 
     func testQueueContextAndGuestStorage() throws {

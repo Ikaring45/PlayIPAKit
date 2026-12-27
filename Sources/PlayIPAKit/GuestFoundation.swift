@@ -63,6 +63,10 @@ extension UIKitGuest {
         return try image.load(id+16)
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if Self.observationCalls.contains(selector) {
+            try observationCall(selector,object,arg)
+            return true
+        }
         if kind.hasPrefix("UI") && (kind.hasSuffix("ViewController") || kind == "UINavigationController" ||
             kind == "UITabBarController" || kind == "UINavigationItem" || kind == "UIBarButtonItem") {
             if try navigationMessage(selector,object,kind,arg) { return true }
@@ -89,6 +93,7 @@ extension UIKitGuest {
         if kind.hasPrefix("BG") || kind == "UIApplication", try backgroundCall(selector,object,kind,arg) { return true }
         let second = cpu.x[3]
         func key(_ id:Int) throws -> String {
+            if let symbol = image.imports[id], let name = Self.changeKeys[symbol] { return "s"+name }
             if let number = try numberValue(id) { return "n" + String(number) }
             if classIDs[type(id)] != nil || classes[id] != nil { return "p" + String(id) }
             return "s" + (try text(id))
@@ -953,6 +958,10 @@ extension UIKitGuest {
             let values = collection.dictionaries[collection.domains[object] ?? object] ?? [:]
             collection.dictionaries[dictionary] = collection.registration.merging(values) { _,new in new }
             cpu.x[0] = dictionary
+        case ("NSUserDefaults","synchronize"):
+            // Session defaults are written directly to the shared suite store.
+            // There is no pending disk write and no host UserDefaults access.
+            cpu.x[0] = 1
         case ("NSUserDefaults","standardUserDefaults"):
             if collection.defaults == 0 { collection.defaults = try make(kind) }
             cpu.x[0] = collection.defaults

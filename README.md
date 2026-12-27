@@ -64,6 +64,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - setNeedsLayout で要求されたゲストの layoutSubviews をレイアウト時に呼びます。ビュー階層の並べ替え、透明度とラベルの行数・縮小率、一部のアクセシビリティ設定、ナビゲーション項目の保持に対応しました。独立したレイヤーの親子関係、色、線幅、不透明度はゲスト内に保持します。
 - ARM64 の FABD は単精度・倍精度のスカラーとベクトルに対応します。NSTimer でターゲットとセレクターを指定できるようになりました。Darwin 通知はゲスト内に閉じ、端末のシステム通知は扱いません。
 - NSPredicate はゲスト内のキーを最大8階層までたどる単一比較に対応しました。任意の検索式は評価しません。[UIApplication の継続タスク](https://developer.apple.com/documentation/uikit/uiapplication/beginbackgroundtask%28withname%3Aexpirationhandler%3A%29) はゲスト内の識別子とブロックの保持、終了時の解放までに対応します。実機のバックグラウンド実行時間の延長と期限切れの通知は行いません。
+- [KVO](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/KeyValueObserving/Articles/KVOBasics.html) はゲストの単一キーの登録、初回通知、手動通知、一部の標準形式のセッター、登録解除に対応します。複合キーパスやコレクションの差分通知には対応していません。dispatch_queue_create_with_target のバージョン付きシンボルでも親キューを保持します。
 - NSURLSession のデータタスクはゲスト内ファイルの読み込み、完了ブロック、一部のデリゲート、停止・再開・取り消しに対応しました。通信状態はオフラインです。HTTP と HTTPS は外部へ送信せず、NSURLErrorDomain の -1009 を返します。ホストのファイル、Cookie、認証情報は共有しません。インターネット上のフィード取得や動画の再生には対応していません。
 
 ## 0.12 の起動処理とリクエストの組み立て

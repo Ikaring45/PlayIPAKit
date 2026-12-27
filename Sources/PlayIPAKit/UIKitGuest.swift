@@ -395,6 +395,7 @@ final class UIKitGuest {
     var queues = [Int:String]()
     var sceneRole = 0, connectedScene = 0
     var background = BackgroundState()
+    var observation = GuestObservation()
     var applicationState = 1
     var classIDs = [String:Int]()
     var classes = [Int:String]()
@@ -1668,11 +1669,11 @@ final class UIKitGuest {
             attributes[attr]?[symbol] = cpu.x[1]
             if symbol.hasSuffix("qos_class") { attributes[attr]?["priority"] = arg }
             cpu.x[0] = attr
-        case "_dispatch_queue_create","_dispatch_queue_create_with_target":
+        case "_dispatch_queue_create","_dispatch_queue_create_with_target","_dispatch_queue_create_with_target$V2":
             let label = try id == 0 ? "" : runtimeName(id)
             let queue = try make("OS_dispatch_queue")
             attributes[queue] = attributes[cpu.x[1]] ?? [:]
-            if symbol.hasSuffix("with_target") { attributes[queue]?["target"] = arg }
+            if symbol != "_dispatch_queue_create" { attributes[queue]?["target"] = arg }
             queues[queue] = label
             cpu.x[0] = queue
         case "_dispatch_set_target_queue":
@@ -2390,6 +2391,8 @@ final class UIKitGuest {
                         implementation = try inheritedMethod(cls,selector + "WithZone:",isClass:isClass)
                     }
                     if let implementation {
+                        if !isClass, observation.entries[id] != nil, selector.hasPrefix("set"),
+                           try observedSetter(id,selector,implementation,arg) { return }
                         cpu.continuation = implementation
                         return
                     }

@@ -14,6 +14,8 @@ final class ModernTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at:root) }
         let store = Library(root:root)
         let expected: [String:[[String]]] = [
+            "Panel":[["Hello, world!","Continue"],["Welcome back","Reset"],["Hello, world!","Continue"]],
+            "Welcome":[["Hello, world!"]],
             "Greeting":[["Hello from SwiftUI"]],
             "Switcher":[["Off"],["On"],["Off"]],
             "SceneDemo":[["Scene connected"],["Scene tapped"]],

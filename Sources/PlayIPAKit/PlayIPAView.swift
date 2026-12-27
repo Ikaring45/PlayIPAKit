@@ -20,9 +20,9 @@ public struct PlayIPAView: View {
             List {
                 Section {
                     Button { picker = true } label: { Label("IPAを追加", systemImage: "plus.circle.fill") }
-                    Stepper("Prism 入力 W1   \(input)", value: $input, in: 0...255)
+                    if items.contains(where: { $0.bundle == "example.prism" }) { Stepper("Prism 入力 W1   \(input)", value: $input, in: 0...255) }
                 } footer: {
-                    Text("ARM64 実験版 • Swift / Objective-C の UIKit と Storyboard の一部に対応。未対応の命令や API で停止します。")
+                    Text("ARM64 実験版 • SwiftUI、UIKit、Storyboard の一部に対応。未対応の命令や API で停止します。")
                 }
                 Section("ライブラリ  \(items.count)") {
                     if items.isEmpty { Text("「ファイル」から .ipa を選んでください").foregroundStyle(.secondary) }
@@ -90,8 +90,8 @@ public struct PlayIPAView: View {
                     } else if let image = result.image {
                         Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 480)
                     }
-                    Text("戻り値  \(result.frame.value)").font(.title2.bold())
-                    Text("\(result.frame.steps) 命令実行").monospacedDigit()
+                    if result.frame.screen == nil { Text("戻り値  \(result.frame.value)").font(.title2.bold()) }
+                    Text("\(result.frame.steps) ステップ").monospacedDigit()
                 }.padding().navigationTitle(result.name)
                     .toolbar { Button("閉じる") { output = nil } }
             }
@@ -126,6 +126,3 @@ private struct Output: Identifiable {
     }
 }
 #endif
-
-
-

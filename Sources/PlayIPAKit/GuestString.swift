@@ -33,6 +33,15 @@ extension UIKitGuest {
         var count = old, minimum = old
         var fill = 0, source:Int?, start = old
         switch op {
+        case "4findEcm":
+            cpu.x[0] = -1
+            guard (0..<old).contains(second) else { return }
+            for i in second..<old {
+                guard cpu.remainingTransfer > 0 else { throw Stop("文字列検索上限") }
+                cpu.remainingTransfer -= 1
+                if try cpu.read(buffer &+ i,1) == (first & 255) { cpu.x[0] = i; break }
+            }
+            return
         case "21__grow_by_and_replaceEmmmmmmPKc":
             let keep = cpu.x[4], remove = cpu.x[5], insert = cpu.x[6], pointer = cpu.x[7]
             guard first == capacity, cpu.x[3] == old, (0...old).contains(keep),

@@ -53,7 +53,11 @@ final class GuestCPU {
     }
     var reservation:(address:Int,size:Int)?
     var remainingTransfer = 32 << 20
-    var globals = [Int:UInt8]()
+    // Each page overlays 4 KiB of image bytes. 256 preserves the original byte.
+    private final class GlobalPage {
+        var values = [UInt16](repeating:256,count:4096)
+    }
+    private var globals = [Int:GlobalPage]()
     var continuation: Int?
     private func isGlobal(_ a: Int, _ size: Int) -> Bool {
         for key in ["__data","__bss","__common"] {
@@ -77,7 +81,8 @@ final class GuestCPU {
             let raw = try (s != nil && a >= s!.address && a <= s!.address+s!.size-size) ? image.load(a,size) : 0
             var v = 0
             for i in 0..<size {
-                let byte = globals[a+i] ?? UInt8(truncatingIfNeeded:raw >> (i*8))
+                let saved = globals[(a+i)>>12]?.values[(a+i)&4095] ?? 256
+                let byte = saved == 256 ? UInt8(truncatingIfNeeded:raw >> (i*8)) : UInt8(saved)
                 v |= Int(byte) << (i*8)
             }
             return v
@@ -91,8 +96,14 @@ final class GuestCPU {
             return
         }
         if isGlobal(a,size) {
-            guard globals.count < 262144 else { throw Stop("ゲスト変数の容量超過") }
-            for i in 0..<size { globals[a+i] = UInt8(truncatingIfNeeded:v >> (i*8)) }
+            let pages = (a>>12)...((a+size-1)>>12)
+            for key in pages where globals[key] == nil {
+                guard globals.count < 2048 else { throw Stop("ゲスト変数の容量超過") }
+                globals[key] = GlobalPage()
+            }
+            for i in 0..<size {
+                globals[(a+i)>>12]?.values[(a+i)&4095] = UInt16((v >> (i*8)) & 255)
+            }
             return
         }
         guard a >= low && a <= low+stack.count-size else { throw Stop("スタック外への書き込み") }
@@ -604,9 +615,12 @@ final class GuestCPU {
                 let byte = (op>>16 & 7)*32 + (op>>5 & 31)
                 fp[d] = byte &* 0x0101010101010101
                 fpHigh[d] = op & 0x40000000 != 0 ? fp[d] : 0
-            case _ where op & 0xffffffe0 == 0x6f00e400:
-                fp[d] = 0
-                fpHigh[d] = 0
+            case _ where op & 0xbff8fc00 == 0x2f00e400:
+                let immediate = (op>>16 & 7)*32 + (op>>5 & 31)
+                var value = 0
+                for bit in 0..<8 where immediate & (1<<bit) != 0 { value |= 255 << (bit*8) }
+                fp[d] = value
+                fpHigh[d] = op & 0x40000000 != 0 ? value : 0
             case _ where op & 0xffa0fc07 == 0x1e202000:
                 func floating(_ bits:Int) -> Double {
                     if op & 0x400000 == 0 { return Double(Float(bitPattern:UInt32(truncatingIfNeeded:bits))) }
@@ -639,6 +653,11 @@ final class GuestCPU {
                 let value = Float(UInt32(truncatingIfNeeded:a)) / Float(1 << fraction)
                 fp[d] = Int(value.bitPattern)
                 fpHigh[d] = 0
+            case _ where op & 0x7ffffc00 == 0x1e290000:
+                let f = Float(bitPattern:UInt32(truncatingIfNeeded:fp[n])).rounded(.up)
+                if f.isNaN || f <= 0 { set(0) }
+                else if f >= (wide ? Float(UInt64.max) : Float(UInt32.max)) { set(mask) }
+                else { set(Int(truncatingIfNeeded:UInt64(f))) }
             case _ where op & 0xfffffc00 == 0x1e200000:
                 let f = Float(bitPattern:UInt32(truncatingIfNeeded:fp[n])).rounded(.toNearestOrEven)
                 let clipped = f.isNaN ? 0 : max(Double(Int32.min),min(Double(Int32.max),Double(f)))
@@ -648,6 +667,13 @@ final class GuestCPU {
             case _ where op & 0xfffffc00 == 0x1e270000: fp[d] = a & 0xffffffff; fpHigh[d] = 0
             case _ where op & 0xfffffc00 == 0x9e660000: set(fp[n])
             case _ where op & 0xfffffc00 == 0x1e604000: fp[d] = fp[n]; fpHigh[d] = 0
+            case _ where op & 0x7ffefc00 == 0x1e220000:
+                let unsigned = op & 0x10000 != 0
+                let value:Float
+                if wide { value = unsigned ? Float(UInt(bitPattern:a)) : Float(a) }
+                else { value = unsigned ? Float(UInt32(truncatingIfNeeded:a)) : Float(Int32(truncatingIfNeeded:a)) }
+                fp[d] = Int(value.bitPattern)
+                fpHigh[d] = 0
             case _ where op & 0x7ffefc00 == 0x1e620000:
                 let value: Double
                 if op & 0x10000 == 0 { value = Double(wide ? a : Int(Int32(truncatingIfNeeded:a))) }

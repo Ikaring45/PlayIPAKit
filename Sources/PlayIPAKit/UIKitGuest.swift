@@ -82,6 +82,9 @@ final class UIKitGuest {
         pendingBlocks.removeAll()
     }
     var groups = [Int:Int]()
+    // One interpreted thread per guest. No guest thread exit callbacks run on the host.
+    var threadKeys = [Int:(value:Int,destructor:Int)]()
+    var recursiveLocks = [Int:Int]()
     var globalsByPriority = [Int:Int]()
     var queues = [Int:String]()
     var applicationState = 1
@@ -441,6 +444,35 @@ final class UIKitGuest {
                 monitors[id] = count == 0 ? nil : count
             }
             cpu.x[0] = 0
+        case "_pthread_key_create":
+            guard let key = (1...1024).first(where:{ threadKeys[$0] == nil }) else { cpu.x[0] = 35; return }
+            try cpu.write(id,key,8)
+            threadKeys[key] = (0,cpu.x[1])
+            cpu.x[0] = 0
+        case "_pthread_key_delete":
+            cpu.x[0] = threadKeys.removeValue(forKey:id) == nil ? 22 : 0
+        case "_pthread_setspecific":
+            guard threadKeys[id] != nil else { cpu.x[0] = 22; return }
+            threadKeys[id]?.value = cpu.x[1]
+            cpu.x[0] = 0
+        case "_pthread_getspecific":
+            cpu.x[0] = threadKeys[id]?.value ?? 0
+        case "__ZNSt3__115recursive_mutexC1Ev","__ZNSt3__115recursive_mutexC2Ev":
+            guard id != 0, recursiveLocks.count < 65536, recursiveLocks[id] == nil else { throw Stop("再帰 mutex の初期化エラー") }
+            recursiveLocks[id] = 0
+        case "__ZNSt3__115recursive_mutex4lockEv","__ZNSt3__115recursive_mutex8try_lockEv",
+             "__ZNSt3__115recursive_mutex6unlockEv","__ZNSt3__115recursive_mutexD1Ev","__ZNSt3__115recursive_mutexD2Ev":
+            guard let depth = recursiveLocks[id] else { throw Stop("未初期化の再帰 mutex") }
+            if symbol.contains("unlock") {
+                guard depth > 0 else { throw Stop("未取得の再帰 mutex") }
+                recursiveLocks[id] = depth-1
+            } else if symbol.contains("D1") || symbol.contains("D2") {
+                guard depth == 0 else { throw Stop("使用中の再帰 mutex") }
+                recursiveLocks[id] = nil
+            } else {
+                recursiveLocks[id] = depth+1
+                if symbol.contains("try_lock") { cpu.x[0] = 1 }
+            }
         case "__ZNSt3__15mutex4lockEv","__ZNSt3__15mutex8try_lockEv","__ZNSt3__15mutex6unlockEv",
              "__ZNSt3__15mutexD1Ev","__ZNSt3__15mutexD2Ev":
             if symbol.contains("unlock") {
@@ -620,6 +652,8 @@ final class UIKitGuest {
             try cpu.write(target &+ 23,digits.utf8.count,1)
         case "__ZNSt3__1plIcNS_11char_traitsIcEENS_9allocatorIcEEEENS_12basic_stringIT_T0_T1_EEPKS6_RKS9_":
             try cppConcatenate(id,cpu.x[1],cpu.x[8])
+        case "__ZNKSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE4findEcm":
+            try cppString("4findEcm")
         case let s where s.hasPrefix("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE"):
             try cppString(String(s.dropFirst("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE".count)))
         case "__tlv_bootstrap":

@@ -90,6 +90,18 @@ final class GuestRuntimeTests: XCTestCase {
         }
     }
 
+    func testGlobalPageBoundary() throws {
+        var data = Data(count:32)
+        data.append(Data(repeating:0xaa,count:16))
+        let runtime = try UIKitGuest(MachImage(data))
+        runtime.image.segments.append((4088,32,16))
+        runtime.image.sections["__data"] = (4088,16)
+        try runtime.cpu.write(4094,0xff001234,4)
+        XCTAssertEqual(try runtime.cpu.read(4093,6),0xaaff001234aa)
+        XCTAssertEqual(try runtime.image.load(4093,6),0xaaaaaaaaaaaa)
+        XCTAssertThrowsError(try runtime.cpu.write(4103,1,2))
+    }
+
     func testGuestInstructions() throws {
         var data = Data(count:32)
         let instructions:[UInt32] = [0x9360fd28,0x4e284800,0xd65f03c0]

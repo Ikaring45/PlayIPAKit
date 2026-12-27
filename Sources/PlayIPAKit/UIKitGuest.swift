@@ -867,6 +867,10 @@ final class UIKitGuest {
             try cpu.write(object,cls,8)
         } else if classes[cls] != nil, try image.load(cls &+ 32) & 2 != 0 {
             try cpu.write(object,cls,8)
+            // Swift subclasses of NSObject can enter a failable Swift init
+            // via objc_alloc. Only the ordinary pointer alignment is modeled.
+            ui.classAllocations[object] = (cls,try instanceSize(cls),7)
+            ui.nativeCounts[object] = 1
         }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc
         let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)

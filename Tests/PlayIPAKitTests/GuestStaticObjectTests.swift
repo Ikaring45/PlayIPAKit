@@ -19,6 +19,46 @@ final class GuestStaticObjectTests: XCTestCase {
         return g
     }
 
+    func testFailedInitializerRetiresOnlyTheMatchingAllocation() throws {
+        let g = try guest(), cpu = g.cpu
+        let cls = 0x4800
+        g.classes[cls] = "Example"
+        cpu.x[0] = cls
+        cpu.x[1] = 21
+        cpu.x[2] = 7
+        try g.dispatch("_swift_allocObject")
+        let object = cpu.x[0]
+        try cpu.write(object+16,-1,8)
+        g.attributes[object] = ["flag":1]
+        func retire(_ type:Int,_ size:Int,_ mask:Int) throws {
+            cpu.x[0] = object
+            cpu.x[1] = type
+            cpu.x[2] = size
+            cpu.x[3] = mask
+            try g.dispatch("_swift_deallocPartialClassInstance")
+        }
+        XCTAssertThrowsError(try retire(cls+8,21,7))
+        XCTAssertThrowsError(try retire(cls,22,7))
+        XCTAssertThrowsError(try retire(cls,21,15))
+        g.ui.updateNativeCount(object,by:1)
+        XCTAssertThrowsError(try retire(cls,21,7))
+        g.ui.updateNativeCount(object,by:-1)
+        XCTAssertEqual(try cpu.read(object,8),cls)
+        XCTAssertEqual(try cpu.read(object+16,8),-1)
+        g.ui.bridgedClasses["Example"] = cls+16
+        try retire(cls+16,21,7)
+        XCTAssertNil(g.ui.nativeCounts[object])
+        XCTAssertNil(g.ui.classAllocations[object])
+        XCTAssertNil(g.objects[object])
+        XCTAssertNil(g.attributes[object])
+        XCTAssertEqual(try cpu.read(object,8),0)
+        XCTAssertEqual(try cpu.read(object+16,5),0)
+        XCTAssertEqual(try cpu.read(object+21,3),0xffffff)
+        XCTAssertThrowsError(try retire(cls,21,7))
+        cpu.x[0] = 0
+        try g.dispatch("_swift_deallocPartialClassInstance")
+    }
+
     private func initialize(_ g:UIKitGuest,_ metadata:Int,_ p:Int) throws -> Int {
         g.cpu.x[0] = metadata
         g.cpu.x[1] = p

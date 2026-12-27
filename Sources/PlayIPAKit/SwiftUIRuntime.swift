@@ -12,6 +12,7 @@ final class SwiftUIRuntime {
     var staticObjects = [Int:Int]()
     var identityBox:(metadata:Int,witness:Int,source:Int)?
     var nativeCounts = [Int:Int]()
+    var classAllocations = [Int:(metadata:Int,size:Int,alignmentMask:Int)]()
     func updateNativeCount(_ ref:Int,by amount:Int) {
         guard let count = nativeCounts[ref] else { return }
         // A later retain cannot restore a reliable lifetime after a final release.
@@ -391,7 +392,30 @@ extension UIKitGuest {
             let obj = try make(classes[x[0]] ?? "Swift.Context")
             try cpu.write(obj,x[0],8)
             ui.nativeCounts[obj] = 1
+            if classes[x[0]] != nil { ui.classAllocations[obj] = (x[0],x[1],x[2]) }
             cpu.x[0] = obj
+        case "_swift_deallocPartialClassInstance":
+            // Failable initializer for the allocated class itself. A superclass
+            // boundary would require walking and executing ivar destroyers.
+            let p = x[0]
+            if p == 0 { break }
+            guard let allocation = ui.classAllocations[p],
+                  let kind = objects[p], classes[allocation.metadata] == kind,
+                  x[1] == allocation.metadata || ui.bridgedClasses[kind] == x[1],
+                  x[2] == allocation.size, x[3] == allocation.alignmentMask,
+                  (8...512).contains(x[2]), [0,1,3,7,15].contains(x[3]),
+                  ui.nativeCounts[p] == 1, try cpu.read(p,8) == allocation.metadata else {
+                throw Stop("Swift の部分初期化オブジェクトを解放できません")
+            }
+            // Guest arena addresses are never reused. Clear the failed object
+            // and retire its registration without invoking a full deinit.
+            for offset in stride(from:0,to:allocation.size,by:8) {
+                try cpu.write(p+offset,0,min(8,allocation.size-offset))
+            }
+            ui.classAllocations[p] = nil
+            ui.nativeCounts[p] = nil
+            attributes[p] = nil
+            objects[p] = nil
         case "_dispatch_once":
             if try cpu.read(x[0],8) != -1 {
                 let entry = try cpu.read(x[1] &+ 16,8)

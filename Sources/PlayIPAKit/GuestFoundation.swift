@@ -15,8 +15,10 @@ extension UIKitGuest {
         var numbers = [Int:Int]()
         var arrays = [Int:[Int]]()
         var arrayMessageEntry = 0
+        var weakPointerArrays = [Int:[Int]]()
         var dictionaries = [Int:[String:Int]]()
         var center = 0
+        var pendingNotifications = [String:Int]()
         var observers = [(target:Int,action:Int,name:String?,sender:Int)]()
         var data = [Int:Data]()
         var files = [String:Data]()
@@ -566,6 +568,51 @@ extension UIKitGuest {
             cpu.x[0] = try fileURL(base + "/" + text(arg))
         case ("NSString","stringByAppendingPathComponent:"):
             cpu.x[0] = try property((text(object) as NSString).appendingPathComponent(text(arg)))
+        case ("NSPointerArray","weakObjectsPointerArray"):
+            let array = try make(kind)
+            collection.weakPointerArrays[array] = []
+            cpu.x[0] = array
+        case ("NSPointerArray",_):
+            // IDs are never reused in a guest session. Check liveness on read
+            // without retaining a reference or collapsing nil slots.
+            guard var slots = collection.weakPointerArrays[object] else { return false }
+            func live(_ id:Int) -> Bool {
+                id != 0 && ui.nativeCounts[id] != 0 && (type(id) != "?" || isStableBlock(id))
+            }
+            func checked(_ id:Int) throws -> Int {
+                guard id == 0 || live(id) else { throw Stop("無効なゲスト弱参照") }
+                return id
+            }
+            switch selector {
+            case "count": cpu.x[0] = slots.count
+            case "setCount:":
+                guard (0...4096).contains(arg) else { throw Stop("弱参照配列の容量超過") }
+                if arg < slots.count { slots.removeLast(slots.count-arg) }
+                else {
+                    try charge(arg-slots.count)
+                    slots += Array(repeating:0,count:arg-slots.count)
+                }
+            case "addPointer:", "insertPointer:atIndex:":
+                let index = selector == "addPointer:" ? slots.count : second
+                guard (0...slots.count).contains(index), slots.count < 4096 else { throw Stop("弱参照の追加位置が不正です") }
+                let pointer = try checked(arg)
+                try charge(1)
+                slots.insert(pointer,at:index)
+            case "pointerAtIndex:", "removePointerAtIndex:", "replacePointerAtIndex:withPointer:":
+                guard slots.indices.contains(arg) else { throw Stop("弱参照の添字が範囲外です") }
+                if selector == "pointerAtIndex:" { cpu.x[0] = live(slots[arg]) ? slots[arg] : 0 }
+                else if selector == "removePointerAtIndex:" { slots.remove(at:arg) }
+                else { slots[arg] = try checked(second) }
+            case "compact": slots.removeAll { !live($0) }
+            case "allObjects":
+                let values = slots.filter(live)
+                try charge(values.count)
+                let list = try make("NSArray")
+                collection.arrays[list] = values
+                cpu.x[0] = list
+            default: return false
+            }
+            collection.weakPointerArrays[object] = slots
         case ("NSMapTable","strongToStrongObjectsMapTable"), ("NSMapTable","weakToWeakObjectsMapTable"),
              ("NSMapTable","mapTableWithKeyOptions:valueOptions:"),
              ("NSMapTable","weakToStrongObjectsMapTable"), ("NSMapTable","strongToWeakObjectsMapTable"):
@@ -1229,6 +1276,25 @@ extension UIKitGuest {
         case ("UNUserNotificationCenter","currentNotificationCenter"):
             if notificationCenter == 0 { notificationCenter = try make(kind) }
             cpu.x[0] = notificationCenter
+        case ("UNUserNotificationCenter","removeAllPendingNotificationRequests"),
+             ("UNUserNotificationCenter","removePendingNotificationRequestsWithIdentifiers:"),
+             ("UNUserNotificationCenter","getPendingNotificationRequestsWithCompletionHandler:"):
+            // Only the guest's pending requests. This does not remove delivered
+            // notifications, the delegate, or pending BGTaskScheduler requests.
+            guard object != 0, object == notificationCenter else { throw Stop("通知センターが不正です") }
+            if selector == "removeAllPendingNotificationRequests" {
+                collection.pendingNotifications.removeAll()
+            } else if selector == "removePendingNotificationRequestsWithIdentifiers:" {
+                guard let ids = collection.arrays[arg], ids.count <= 4096 else {
+                    throw Stop("通知の識別子リストが不正です")
+                }
+                let names = try ids.map { try text($0) }
+                for name in names { collection.pendingNotifications[name] = nil }
+            } else {
+                let snapshot = try make("NSArray")
+                collection.arrays[snapshot] = collection.pendingNotifications.sorted { $0.key < $1.key }.map { $0.value }
+                try enqueueCallback(arg,argument:snapshot)
+            }
         case ("UNUserNotificationCenter","setDelegate:"):
             attributes[object,default:[:]]["delegate"] = arg
         case ("UIApplication","delegate"), ("UIWindowScene","delegate"), ("UNUserNotificationCenter","delegate"):

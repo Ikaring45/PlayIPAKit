@@ -370,6 +370,77 @@ final class GuestRuntimeTests: XCTestCase {
         return (g,block,result)
     }
 
+    func testGuestPendingNotificationsAreIsolatedFromDelegateAndTaskRequests() throws {
+        let (g,block,result) = try guestRecordingCallback()
+        let kind = "UNUserNotificationCenter"
+        XCTAssertTrue(try g.foundation("currentNotificationCenter",0,kind,0))
+        let center = g.cpu.x[0]
+        let owner = try g.make("NSObject")
+        XCTAssertTrue(try g.foundation("setDelegate:",center,kind,owner))
+        let first = try g.make("UNNotificationRequest"), second = try g.make("UNNotificationRequest")
+        g.collection.pendingNotifications = ["first":first,"second":second]
+        g.background.pending["first"] = .init(id:1,name:"first",kind:"BGAppRefreshTaskRequest")
+        let ids = try g.make("NSArray"), name = try g.make("NSString")
+        g.stringValues[name] = "first"
+        g.collection.arrays[ids] = [name]
+        XCTAssertTrue(try g.foundation("removePendingNotificationRequestsWithIdentifiers:",center,kind,ids))
+        XCTAssertEqual(g.collection.pendingNotifications,["second":second])
+        let query = "getPendingNotificationRequestsWithCompletionHandler:"
+        XCTAssertTrue(try g.foundation(query,center,kind,block))
+        XCTAssertEqual(try g.cpu.read(result,8),0)
+        try g.drainBlocks()
+        XCTAssertEqual(g.collection.arrays[try g.cpu.read(result,8)],[second])
+        let clear = "removeAllPendingNotificationRequests"
+        XCTAssertThrowsError(try g.foundation(clear,owner,kind,0))
+        XCTAssertEqual(g.collection.pendingNotifications.count,1)
+        XCTAssertTrue(try g.foundation(clear,center,kind,0))
+        XCTAssertTrue(try g.foundation(clear,center,kind,0))
+        XCTAssertTrue(try g.foundation(query,center,kind,block))
+        try g.drainBlocks()
+        XCTAssertEqual(g.collection.arrays[try g.cpu.read(result,8)],[])
+        XCTAssertEqual(g.background.pending.count,1)
+        XCTAssertTrue(try g.foundation("delegate",center,kind,0))
+        XCTAssertEqual(g.cpu.x[0],owner)
+    }
+
+    func testWeakPointerSlotsSurviveUntilCompaction() throws {
+        let g = try guest(), cpu = g.cpu, kind = "NSPointerArray"
+        XCTAssertTrue(try g.foundation("weakObjectsPointerArray",0,kind,0))
+        let array = cpu.x[0], first = try g.make("NSObject"), second = try g.make("NSObject")
+        func call(_ sel:String,_ arg:Int = 0,_ other:Int = 0) throws {
+            cpu.x[3] = other
+            XCTAssertTrue(try g.foundation(sel,array,kind,arg))
+        }
+        g.ui.nativeCounts[first] = 1
+        try call("addPointer:",first)
+        try call("addPointer:",second)
+        try call("insertPointer:atIndex:",0,1)
+        XCTAssertEqual(g.ui.nativeCounts[first],1)
+        try call("pointerAtIndex:",0)
+        XCTAssertEqual(cpu.x[0],first)
+        g.ui.updateNativeCount(first,by:-1)
+        try call("pointerAtIndex:",0)
+        XCTAssertEqual(cpu.x[0],0)
+        try call("pointerAtIndex:",2)
+        XCTAssertEqual(cpu.x[0],second)
+        try call("allObjects")
+        XCTAssertEqual(g.collection.arrays[cpu.x[0]],[second])
+        try call("count")
+        XCTAssertEqual(cpu.x[0],3)
+        try call("compact")
+        XCTAssertEqual(g.collection.weakPointerArrays[array],[second])
+        try call("setCount:",2)
+        try call("replacePointerAtIndex:withPointer:",1,second)
+        try call("removePointerAtIndex:",0)
+        XCTAssertThrowsError(try g.foundation("pointerAtIndex:",array,kind,1))
+        XCTAssertThrowsError(try g.foundation("setCount:",array,kind,4097))
+        XCTAssertThrowsError(try g.foundation("addPointer:",array,kind,first))
+        XCTAssertEqual(g.collection.weakPointerArrays[array],[second])
+        g.objects[second] = nil
+        try call("compact")
+        XCTAssertEqual(g.collection.weakPointerArrays[array],[])
+    }
+
     func testGuestRestrictedTracking() throws {
         let (g,block,result) = try guestRecordingCallback()
         let tracking = "ATTrackingManager", manager = "ASIdentifierManager"
@@ -1991,6 +2062,16 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(try g.cpu.read(metadata+96,8),base+304)
         XCTAssertEqual(try g.cpu.read(instance+8,8),0)
         XCTAssertEqual(try g.ro(metadata),record)
+        try g.dispatch("_swift_getObjectType")
+        let bridged = g.cpu.x[0]
+        XCTAssertNotEqual(bridged,metadata)
+        g.cpu.x[0] = instance
+        g.cpu.x[1] = bridged
+        g.cpu.x[2] = 16
+        g.cpu.x[3] = 7
+        try g.dispatch("_swift_deallocPartialClassInstance")
+        XCTAssertNil(g.objects[instance])
+        XCTAssertEqual(try g.cpu.read(instance,8),0)
     }
 
     func testGuestGenericObjCClassDispatch() throws {

@@ -70,6 +70,9 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - `AnyHashable` のうち、ブロックと通常の NSObject の参照をキー、Objective-C のオブジェクトを1つ受け取って Bool を返すブロックを値とする辞書を扱います。キーの比較とハッシュ計算は同じゲスト内の参照に基づきます。任意の Swift の値型やカスタムの等価判定には未対応です。
 - ARM64 の `LD1R` で指定された大きさの要素を1つ読み込み、各レーンに複製します。`FMINNM`、`FMAXNM`、`FCVTZS`、`FCVTZU` は単精度と倍精度のベクトルに対応します。
 - `NSTimeZone` の `timeZoneWithAbbreviation:` で認識できる略称を時刻の書式設定に使えます。
+- `_swift_deallocPartialClassInstance` は初期化に失敗したクラス自身を対象とする場合に限り、型・サイズ・アラインメント・参照数を照合してゲストの登録を解除します。スーパークラスまでさかのぼる解放には未対応です。
+- `UNUserNotificationCenter` の保留中リクエストの一覧取得・削除はゲスト内だけで処理します。初期状態は空で、通知の新規予約、配信や端末の通知へのアクセスには対応しません。
+- `NSPointerArray.weakObjects()` 相当の配列では、ゲスト内で解放を追跡できる要素を空のスロットとして扱い、`compact` で詰めます。Objective-C の全オブジェクトの寿命は追跡できません。
 - [Static の試験](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/static.yml) は Swift の最適化を有効にして自作 IPA をビルドし、初期化関数のインポート、ゲストでの実際の呼び出し、ラベルの文字と位置を検査します。
 
 ## 0.16 の Swift 辞書と周辺機能

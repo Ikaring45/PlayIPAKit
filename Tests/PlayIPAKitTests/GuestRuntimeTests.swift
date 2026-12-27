@@ -455,6 +455,203 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(try describe(999,64),22)
     }
 
+    func testSwiftClosureBlockCopyAndDispose() throws {
+        var image = Data(count:32)
+        // Copy retains the reference captured at source+32. Dispose releases it.
+        for var op:UInt32 in [0xf9401020,0x14000003,0xf9401000,0x14000002] {
+            withUnsafeBytes(of:&op) { image.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(image)), cpu = g.cpu
+        g.image.segments.append((4096,32,16))
+        g.image.imports[4112] = "_swift_retain"
+        g.image.imports[4116] = "_swift_release"
+        cpu.x[0] = 4096
+        cpu.x[1] = 32
+        try g.dispatch("_swift_allocObject")
+        let object = cpu.x[0], block = cpu.low+128, desc = try cpu.reserve(32)
+        try cpu.write(block+8,1<<25,4)
+        try cpu.write(block+16,4096,8)
+        try cpu.write(block+24,desc,8)
+        try cpu.write(block+32,object,8)
+        try cpu.write(desc+8,40,8)
+        try cpu.write(desc+16,4096,8)
+        try cpu.write(desc+24,4104,8)
+        cpu.x[0] = block
+        try g.dispatch("__Block_copy")
+        let copy = cpu.x[0]
+        XCTAssertNotEqual(copy,block)
+        XCTAssertEqual(g.ui.nativeCounts[object],2)
+        try g.dispatch("__Block_copy")
+        XCTAssertEqual(cpu.x[0],copy)
+        try g.dispatch("__Block_release")
+        XCTAssertEqual(g.ui.nativeCounts[object],2)
+        try g.dispatch("__Block_release")
+        XCTAssertEqual(g.ui.nativeCounts[object],1)
+        cpu.x[0] = object
+        cpu.x[5] = 1
+        try g.dispatch("_swift_isEscapingClosureAtFileLocation")
+        XCTAssertEqual(cpu.x[0],0)
+    }
+
+    func testSwiftClosureReferenceChecks() throws {
+        let g = try guest(), cpu = g.cpu
+        cpu.x[0] = 4096
+        cpu.x[1] = 32
+        try g.dispatch("_swift_allocObject")
+        let value = cpu.x[0]
+        func escaping(_ ref:Int) throws -> Int {
+            cpu.x[0] = ref
+            cpu.x[5] = 1
+            try g.dispatch("_swift_isEscapingClosureAtFileLocation")
+            return cpu.x[0]
+        }
+        XCTAssertEqual(try escaping(value),0)
+        cpu.x[19] = value
+        try g.dispatch("_swift_retain_x19")
+        XCTAssertEqual(try escaping(value),1)
+        try g.dispatch("_swift_release_x19")
+        XCTAssertEqual(try escaping(value),0)
+        cpu.x[0] = value
+        try g.dispatch("_swift_retain")
+        XCTAssertEqual(try escaping(value),1)
+        cpu.x[0] = value
+        try g.dispatch("_swift_release")
+        try g.dispatch("_swift_release")
+        XCTAssertThrowsError(try escaping(value))
+        XCTAssertThrowsError(try escaping(42))
+    }
+
+    func testSuperCallFromSwiftMetadata() throws {
+        let g = try guest(), cpu = g.cpu
+        let owner = try g.make("Controller")
+        g.classes[4096] = "Controller"
+        g.classIDs["Controller"] = 4096
+        g.image.relocated[4104] = 4200
+        g.image.imports[4200] = "_OBJC_CLASS_$_UIViewController"
+        let receiver = try cpu.reserve(16)
+        try cpu.write(receiver,owner,8)
+        try cpu.write(receiver+8,g.guestObjectType(owner),8)
+        let selector = try cpu.reserve(32)
+        for (i,c) in "initWithNibName:bundle:".utf8CString.enumerated() { try cpu.write(selector+i,Int(c),1) }
+        cpu.x[0] = selector
+        try g.dispatch("_sel_registerName")
+        cpu.x[1] = cpu.x[0]
+        cpu.x[0] = receiver
+        cpu.x[2] = 0
+        cpu.x[3] = 0
+        try g.dispatch("_objc_msgSendSuper2")
+        XCTAssertEqual(cpu.x[0],owner)
+    }
+
+    func testProgrammaticControllerInitialization() throws {
+        let g = try guest()
+        let name = "UINavigationController", owner = try g.make(name)
+        let bundle = try g.make("NSBundle")
+        g.cpu.x[3] = bundle
+        XCTAssertTrue(try g.foundation("initWithNibName:bundle:",owner,name,0))
+        XCTAssertEqual(g.cpu.x[0],owner)
+        XCTAssertEqual(g.attributes[owner]?["nibBundle"],bundle)
+        XCTAssertEqual(g.navigation.stacks[owner],[])
+        XCTAssertThrowsError(try g.foundation("initWithNibName:bundle:",owner,name,g.make("NSString")))
+    }
+
+    func testConnectedSceneAndWindows() throws {
+        let g = try guest()
+        let app = try g.make("UIApplication"), scene = try g.make("UIWindowScene")
+        let session = try g.make("UISceneSession"), window = try g.make("UIWindow")
+        XCTAssertTrue(try g.foundation("connectedScenes",app,"UIApplication",0))
+        let original = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("statusBarOrientation",app,"UIApplication",0))
+        XCTAssertEqual(g.cpu.x[0],1)
+        XCTAssertTrue(try g.foundation("interfaceOrientation",scene,"UIWindowScene",0))
+        XCTAssertEqual(g.cpu.x[0],1)
+        g.connectedScene = scene
+        g.attributes[scene] = ["session":session]
+        g.attributes[session] = ["scene":scene]
+        g.attributes[window] = ["windowScene":scene]
+        g.visible = window
+        XCTAssertTrue(try g.foundation("connectedScenes",app,"UIApplication",0))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[scene])
+        XCTAssertEqual(g.collection.arrays[original],[])
+        XCTAssertTrue(try g.foundation("openSessions",app,"UIApplication",0))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[session])
+        XCTAssertTrue(try g.foundation("windows",scene,"UIWindowScene",0))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[window])
+        XCTAssertTrue(try g.foundation("keyWindow",scene,"UIWindowScene",0))
+        XCTAssertEqual(g.cpu.x[0],window)
+    }
+
+    func testGuestKeyValueDefaults() throws {
+        let g = try guest(), kind = "NSUserDefaults"
+        let defaults = try g.make(kind), other = try g.make(kind)
+        let key = try g.make("key"), value = try g.make("NSString")
+        g.cpu.x[3] = key
+        XCTAssertTrue(try g.foundation("setValue:forKey:",defaults,kind,value))
+        XCTAssertTrue(try g.foundation("valueForKey:",defaults,kind,key))
+        XCTAssertEqual(g.cpu.x[0],value)
+        XCTAssertTrue(try g.foundation("valueForKey:",other,kind,key))
+        XCTAssertEqual(g.cpu.x[0],0)
+        XCTAssertTrue(try g.foundation("setValue:forKey:",defaults,kind,0))
+        XCTAssertTrue(try g.foundation("objectForKey:",defaults,kind,key))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testSwiftErrorLifetime() throws {
+        let g = try guest()
+        for value in [0,try g.make("NSError")] {
+            g.cpu.x[0] = value
+            try g.dispatch("_swift_errorRetain")
+            XCTAssertEqual(g.cpu.x[0],value)
+            try g.dispatch("_swift_errorRelease")
+            if value != 0 { XCTAssertEqual(g.type(value),"NSError") }
+        }
+    }
+
+    func testGuestCoreFoundationNamespace() throws {
+        let g = try guest(), cpu = g.cpu
+        func cString(_ s:String) throws -> Int {
+            let address = try cpu.reserve(s.utf8.count+1)
+            for (i,b) in s.utf8CString.enumerated() { try cpu.write(address+i,Int(b),1) }
+            return address
+        }
+        cpu.x[0] = try cString("/App/unknown")
+        cpu.x[1] = 5
+        XCTAssertThrowsError(try g.dispatch("_dlopen"))
+        cpu.x[0] = try cString("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        try g.dispatch("_dlopen")
+        let handle = cpu.x[0]
+        func find(_ name:String) throws -> Int {
+            cpu.x[0] = handle
+            cpu.x[1] = try cString(name)
+            try g.dispatch("_dlsym")
+            return cpu.x[0]
+        }
+        XCTAssertThrowsError(try find("notAnExport"))
+        let create = try find("CFPropertyListCreateWithData")
+        XCTAssertEqual(try find("CFPropertyListCreateWithData"),create)
+        let data = try g.make("NSData")
+        g.collection.data[data] = try PropertyListSerialization.data(fromPropertyList:["language":"日本語"],format:.xml,options:0)
+        let format = try cpu.reserve(8)
+        cpu.x[0] = 0
+        cpu.x[1] = data
+        cpu.x[2] = 0
+        cpu.x[3] = format
+        cpu.x[4] = 0
+        try cpu.execute(create,call:g.dispatch)
+        let dictionary = cpu.x[0]
+        XCTAssertEqual(try cpu.read(format,8),100)
+        let lookup = try find("CFDictionaryGetValue")
+        let key = try g.make("NSString")
+        g.stringValues[key] = "language"
+        cpu.x[0] = dictionary
+        cpu.x[1] = key
+        try cpu.execute(lookup,call:g.dispatch)
+        XCTAssertEqual(try g.text(cpu.x[0]),"日本語")
+        cpu.x[0] = handle
+        try g.dispatch("_dlclose")
+        XCTAssertThrowsError(try find("CFDictionaryGetValue"))
+    }
+
     func testGuestSystemVersionFile() throws {
         let g = try guest(), cpu = g.cpu
         let name = "/System/Library/CoreServices/SystemVersion.plist"

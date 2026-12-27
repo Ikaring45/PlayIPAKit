@@ -56,7 +56,7 @@ extension UIKitGuest {
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
         if kind == "NSTimer" || kind == "NSRunLoop", try timerCall(selector,object,kind,arg) { return true }
-        if kind == "NSURLRequest" || kind == "NSMutableURLRequest" {
+        if kind == "NSURLRequest" || kind == "NSMutableURLRequest" || kind == "NSURLProtocol" {
             if try requestCall(selector,object,kind,arg) { return true }
         }
         if kind == "NSURLComponents" || kind == "NSURLQueryItem" {
@@ -847,7 +847,7 @@ extension UIKitGuest {
         case ("NSUserDefaults","standardUserDefaults"):
             if collection.defaults == 0 { collection.defaults = try make(kind) }
             cpu.x[0] = collection.defaults
-        case ("NSUserDefaults","objectForKey:"), ("NSUserDefaults","stringForKey:"),
+        case ("NSUserDefaults","valueForKey:"), ("NSUserDefaults","objectForKey:"), ("NSUserDefaults","stringForKey:"),
              ("NSUserDefaults","integerForKey:"), ("NSUserDefaults","boolForKey:"),
              ("NSUserDefaults","arrayForKey:"), ("NSUserDefaults","dictionaryForKey:"):
             let k = try key(arg)
@@ -974,6 +974,32 @@ extension UIKitGuest {
             cpu.x[0] = attributes[object]?["delegate"] ?? 0
         case ("UIApplication","applicationState"), ("UIWindowScene","activationState"):
             cpu.x[0] = applicationState
+        case ("UIViewController","initWithNibName:bundle:"), ("UINavigationController","initWithNibName:bundle:"),
+             ("UITabBarController","initWithNibName:bundle:"), ("UICollectionViewController","initWithNibName:bundle:"),
+             ("UITableViewController","initWithNibName:bundle:"):
+            guard arg == 0 else { throw Stop("名前付きの NIB ファイルは未対応です") }
+            if kind == "UINavigationController" { navigation.stacks[object] = [] }
+            if second != 0 { attributes[object,default:[:]]["nibBundle"] = second }
+            cpu.x[0] = object
+        case ("UIApplication","connectedScenes"), ("UIApplication","openSessions"):
+            let set = try make("NSSet")
+            let value = selector == "connectedScenes" ? connectedScene : attributes[connectedScene]?["session"] ?? 0
+            collection.arrays[set] = value == 0 ? [] : [value]
+            cpu.x[0] = set
+        case ("UIWindowScene","windows"), ("UIApplication","windows"):
+            let windows = try make("NSArray")
+            var refs = attributes.compactMap { key,fields in
+                fields["windowScene"] == connectedScene && connectedScene != 0 ? key : nil
+            }.sorted()
+            if visible != 0 && !refs.contains(visible) { refs.append(visible) }
+            if kind == "UIWindowScene" && object != connectedScene { refs = [] }
+            try charge(refs.count)
+            collection.arrays[windows] = refs
+            cpu.x[0] = windows
+        case ("UIWindowScene","keyWindow"): cpu.x[0] = object == connectedScene ? visible : 0
+        case ("UIApplication","statusBarOrientation"), ("UIWindowScene","interfaceOrientation"):
+            // The guest renders on a fixed 390 x 844 portrait canvas.
+            cpu.x[0] = 1
         case ("UIApplication","keyWindow"): cpu.x[0] = visible
         case ("UIApplication","sharedApplication"): cpu.x[0] = application
         case ("UISceneSession","role"): cpu.x[0] = sceneRole
@@ -1633,7 +1659,7 @@ extension UIKitGuest {
                 collection.dictionaries[id,default:[:]][k] = try cpu.read(arg &+ (i*8),8)
             }
             cpu.x[0] = id
-        case ("NSUserDefaults","setObject:forKey:"), ("NSMutableDictionary","setObject:forKey:"), ("NSMutableDictionary","setObject:forKeyedSubscript:"):
+        case ("NSUserDefaults","setValue:forKey:"), ("NSUserDefaults","setObject:forKey:"), ("NSMutableDictionary","setObject:forKey:"), ("NSMutableDictionary","setObject:forKeyedSubscript:"):
             try charge(1)
             let k = try key(second)
             if kind == "NSMutableDictionary" { originalKeys[object,default:[:]][k] = arg == 0 ? nil : second }

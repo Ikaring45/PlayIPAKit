@@ -72,6 +72,44 @@ final class GuestRequestTests: XCTestCase {
         XCTAssertEqual(try g.text(send(g,mutable,"valueForHTTPHeaderField:",name)),"one,two")
     }
 
+    func testRequestCategoryOnMutableSubclass() throws {
+        let base = 4096
+        var image = Data(count:32+128)
+        func put(_ offset:Int,_ value:Int,_ size:Int = 4) {
+            for i in 0..<size { image[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        put(0,24)
+        put(4,1)
+        put(8,base+48,8)
+        put(24,base+80,8)
+        for (i,c) in "sampleValue".utf8.enumerated() { put(48+i,Int(c),1) }
+        put(80,0x52800540)
+        put(84,0xd65f03c0)
+        let g = try UIKitGuest(MachImage(image))
+        g.image.segments.append((base,32,128))
+        g.categories["NSURLRequest"] = [base]
+        let object = try g.make("NSMutableURLRequest")
+        try send(g,object,"sampleValue")
+        XCTAssertEqual(g.cpu.continuation,base+80)
+        g.cpu.continuation = nil
+        try g.cpu.execute(base+80,call:g.dispatch)
+        XCTAssertEqual(g.cpu.x[0],42)
+    }
+
+    func testGuestRequestProtocolProperties() throws {
+        let (g,request,_) = try fixture()
+        let proto = try g.make("NSURLProtocol")
+        let key = try string(g,"flag"), value = try string(g,"x")
+        g.cpu.x[4] = request
+        try send(g,proto,"setProperty:forKey:inRequest:",value,key)
+        let copy = try send(g,request,"copy")
+        try send(g,proto,"removePropertyForKey:inRequest:",key,request)
+        XCTAssertEqual(try send(g,proto,"propertyForKey:inRequest:",key,request),0)
+        XCTAssertEqual(try send(g,proto,"propertyForKey:inRequest:",key,copy),value)
+        XCTAssertEqual(try send(g,request,"allHTTPHeaderFields"),0)
+        XCTAssertThrowsError(try send(g,proto,"removePropertyForKey:inRequest:",key,copy))
+    }
+
     func testGuestRequestBodySnapshot() throws {
         let (g,request,_) = try fixture()
         let payload = try g.make("NSMutableData")

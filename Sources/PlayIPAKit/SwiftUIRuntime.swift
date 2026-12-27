@@ -6,6 +6,14 @@ final class SwiftUIRuntime {
         let entry, context: Int
         init(_ entry: Int, _ context: Int) { self.entry = entry; self.context = context }
     }
+    // Direct native retain counts for closure lifetime queries. Storage is
+    // still arena-backed and reclaimed with the rest of the guest.
+    var nativeCounts = [Int:Int]()
+    func updateNativeCount(_ ref:Int,by amount:Int) {
+        guard let count = nativeCounts[ref] else { return }
+        // A later retain cannot restore a reliable lifetime after a final release.
+        nativeCounts[ref] = count > 0 ? count+amount : 0
+    }
     var bridgedClasses = [String:Int]()
     var specializations = Set<Int>()
     var genericClasses = [Int:[Int:Int]]()
@@ -313,6 +321,7 @@ extension UIKitGuest {
             // here. Preserve the class for guest Objective-C method lookup.
             let obj = try make(classes[x[0]] ?? "Swift.Context")
             try cpu.write(obj,x[0],8)
+            ui.nativeCounts[obj] = 1
             cpu.x[0] = obj
         case "_dispatch_once":
             if try cpu.read(x[0],8) != -1 {

@@ -61,6 +61,8 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - 仮想タスクの task_get_exception_ports に対応しました。同じ例外処理設定をまとめ、ゲストが指定した件数内でマスク、ポート、動作、スレッド状態の形式を返します。[XNU の照会処理](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/ipc_tt.c#L4380-L4467) を参照しています。端末の Mach ポートにはアクセスしません。例外ハンドラーの登録や通知の配送は未対応です。
 - Swift で生成したクラスの情報を保持し、AnyObject からの型変換、空辞書と NSDictionary の橋渡しに一部対応しました。Objective-C のプロトコルを型引数に取る、格納プロパティのない NSObject 直下のジェネリッククラスについて、対応する形式ならゲストのメソッドを呼び出せます。Swift のルートクラスで、クロージャ、Objective-C の参照、値あり・なしの2ケースを持つ列挙型がこの順に並ぶ構成にも限定的に対応しています。
 - ゲストのメモリ上のファイルを読み取り専用で開けます。SystemVersion.plist はゲストの OS バージョンから生成します。ホストのファイルは開きません。標準出力と標準エラー出力の内容は保存しません。pthread のミューテックスには通常、エラーチェック付き、再帰可能の各属性を指定できます。
+- Swift のクロージャについて、ネイティブ参照の保持・解放と、コピーした Objective-C ブロックの最後の解放時に呼ばれる処理を追跡します。完全な ARC は未実装です。シーン接続後は connectedScenes、openSessions とウィンドウ一覧を取得できます。
+- CoreFoundation の一部の関数をゲストの dlopen と dlsym から参照できます。参照先は GuestCoreFoundation.swift に列挙した実装に限定します。プロパティリストはキーと値が文字列の辞書を扱います。端末の動的ライブラリの読み込みは行いません。
 - 文字列の書式指定、部分置換、パーセントデコード、配列の逆順列挙、空の NSData と NSNumber の文字列化を追加しました。ゲストのトラッキング状態は制限中で、広告識別子はすべてゼロです。
 - NSURLComponents のパスとクエリ項目、NSMutableURLRequest のメソッド、タイムアウト、ヘッダー、本文などをゲスト内で保持できます。HTTP リクエストの送信、応答の受信、動画の取得や再生には対応していません。
 

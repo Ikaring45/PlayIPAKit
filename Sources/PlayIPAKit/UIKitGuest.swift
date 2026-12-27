@@ -75,6 +75,18 @@ final class UIKitGuest {
     var currentQueueLabel = "com.apple.main-thread"
     var inBackgroundBlock = false
     private var byrefCounts = [Int:Int]()
+    private var blockCounts = [Int:Int]()
+
+    private func releaseCopiedBlock(_ block:Int) throws {
+        guard let count = blockCounts[block] else { return }
+        if count > 1 { blockCounts[block] = count-1; return }
+        blockCounts[block] = nil
+        if try cpu.read(block+8,4) & (1<<25) != 0 {
+            let descriptor = try cpu.read(block+24,8)
+            try runBlockHelper(cpu.read(descriptor &+ 24,8),block,0)
+        }
+        try cpu.release(block)
+    }
     private var localCFNotificationCenter = 0
     private var cfObservers = [(observer:Int,entry:Int,name:String?,sender:Int)]()
     private var copyDepth = 0
@@ -134,7 +146,9 @@ final class UIKitGuest {
     }
 
     private func disposeBlockField(_ field:Int,flags:Int) throws {
-        guard field != 0, flags & 15 == 8, flags & 128 == 0 else { return }
+        guard field != 0, flags & 128 == 0 else { return }
+        if flags & 15 == 7 { try releaseCopiedBlock(field); return }
+        guard flags & 15 == 8 else { return }
         let cell = try cpu.read(field &+ 8,8)
         guard let count = byrefCounts[cell] else { return } // Never escaped its stack frame.
         if count > 1 { byrefCounts[cell] = count-1; return }
@@ -147,6 +161,10 @@ final class UIKitGuest {
 
     func copyGuestBlock(_ block:Int) throws -> (Int,Int) {
         let entry = try cpu.read(block &+ 16,8)
+        if let count = blockCounts[block] {
+            blockCounts[block] = count+1
+            return (entry,block)
+        }
         let descriptor = try cpu.read(block &+ 24,8)
         let size = try cpu.read(descriptor &+ 8,8)
         guard entry != 0, (32...4096).contains(size) else { throw Stop("未対応の非同期ブロック") }
@@ -158,6 +176,7 @@ final class UIKitGuest {
         if try cpu.read(block &+ 8,4) & (1<<25) != 0 {
             try runBlockHelper(cpu.read(descriptor &+ 16,8),copy,block)
         }
+        blockCounts[copy] = 1
         return (entry,copy)
     }
     private typealias WorkItem = (entry:Int,context:Int,main:Bool,label:String,group:Int?,argument:Int?,queue:Int)
@@ -329,7 +348,7 @@ final class UIKitGuest {
     var recursiveLocks = [Int:Int]()
     var globalsByPriority = [Int:Int]()
     var queues = [Int:String]()
-    var sceneRole = 0
+    var sceneRole = 0, connectedScene = 0
     var background = BackgroundState()
     var applicationState = 1
     var classIDs = [String:Int]()
@@ -360,6 +379,7 @@ final class UIKitGuest {
     private var randSeed = 1
     var argv = 0, guestErrno = 0
     var descriptors = [Int:GuestDescriptor]()
+    var virtualCF = GuestCoreFoundation()
     var pendingOutlets = [(Int,String,Int)]()
 
     var localized:[String:Any]?
@@ -568,13 +588,17 @@ final class UIKitGuest {
         return ["init","class","description","isKindOfClass:","respondsToSelector:","conformsToProtocol:"].contains(selector)
     }
 
+    private static let foundationParents = [
+        "NSMutableDictionary":"NSDictionary","NSMutableArray":"NSArray","NSMutableData":"NSData",
+        "NSMutableString":"NSString","NSMutableSet":"NSSet","NSMutableURLRequest":"NSURLRequest"
+    ]
+
     private func matches(_ id:Int, _ target:Int) throws -> Bool {
         guard id != 0, target != 0 else { return false }
         let expected = type(target)
         guard expected != "?" else { return false }
         var actual = type(id)
-        let supers = ["NSMutableDictionary":"NSDictionary","NSMutableArray":"NSArray",
-                      "NSMutableString":"NSString","UIButton":"UIControl","UIControl":"UIView",
+        let supers = ["UIWindowScene":"UIScene","UIButton":"UIControl","UIControl":"UIView",
                       "UILabel":"UIView","UIWindow":"UIView","UIView":"UIResponder",
                       "UIViewController":"UIResponder","UINavigationController":"UIViewController"]
         for _ in 0..<64 {
@@ -583,7 +607,7 @@ final class UIKitGuest {
                 let parent = try image.load(cls &+ 8)
                 if parent == target { return true }
                 actual = type(parent)
-            } else if let parent = supers[actual] { actual = parent }
+            } else if let parent = Self.foundationParents[actual] ?? supers[actual] { actual = parent }
             else { return actual != "?" && expected == "NSObject" }
         }
         throw Stop("クラス継承の上限")
@@ -775,7 +799,7 @@ final class UIKitGuest {
         selectorNames[slot] = name
         return slot
     }
-    private func runtimeName(_ id:Int) throws -> String {
+    func runtimeName(_ id:Int) throws -> String {
         var name = [UInt8]()
         for i in 0...4096 {
             let c = try cpu.read(id &+ i,1)
@@ -1053,7 +1077,11 @@ final class UIKitGuest {
             cpu.x[0] = try guestObjectType(id)
         case "_objc_msgSendSuper2":
             let selector = try selectorName(cpu.x[1])
-            let current = try cpu.read(id &+ 8,8)
+            let supplied = try cpu.read(id &+ 8,8)
+            // The Swift bridge uses a guest witness table before its type.
+            // Superclass lookup, however, starts at the original class record.
+            let name = type(supplied)
+            let current = ui.bridgedClasses[name] == supplied ? (classIDs[name] ?? supplied) : supplied
             let object = try cpu.read(id,8)
             if classes[current] != nil || metaOwners[current] != nil {
                 var parent = try image.load(current+8)
@@ -1076,8 +1104,16 @@ final class UIKitGuest {
         case "_objc_opt_isKindOfClass":
             cpu.x[0] = try matches(id,cpu.x[1]) ? 1 : 0
         case "_objc_opt_self", "_swift_getObjCClassMetadata", "_swift_getObjCClassFromMetadata", "_swift_bridgeObjectRetain",
-             "_swift_beginAccess", "_swift_endAccess", "_swift_bridgeObjectRelease", "_swift_release",
-             "_swift_unknownObjectRetain", "_swift_unknownObjectRelease", "_swift_retain": break
+             "_swift_beginAccess", "_swift_endAccess", "_swift_bridgeObjectRelease",
+             "_swift_unknownObjectRetain", "_swift_unknownObjectRelease",
+             "_swift_errorRetain", "_swift_errorRelease": break
+        case "_swift_retain", "_swift_release":
+            ui.updateNativeCount(id,by:symbol == "_swift_retain" ? 1 : -1)
+        case "_swift_isEscapingClosureAtFileLocation":
+            guard cpu.x[5] & 0xffffffff <= 1, let count = ui.nativeCounts[id], count > 0 else {
+                throw Stop("Swift クロージャの参照数を確認できません")
+            }
+            cpu.x[0] = count > 1 ? 1 : 0
         case "_$ss11CommandLineO10unsafeArgvSpySpys4Int8VGSgGvgZ": cpu.x[0] = argv
         case "_$ss11CommandLineO4argcs5Int32VvgZ": cpu.x[0] = 1
         case "_$sSS10FoundationE36_unconditionallyBridgeFromObjectiveCySSSo8NSStringCSgFZ",
@@ -1270,7 +1306,7 @@ final class UIKitGuest {
             } else {
                 _ = try foundation("stringWithFormat:",0,"NSString",arg)
             }
-        case "_CFStringCreateWithCString":
+        case "_CFStringCreateWithCString","_CFStringCreateWithCStringNoCopy":
             let code = arg & 0xffffffff
             guard code == 0x08000100 || code == 0x0600 else { throw Stop("未対応の CFString エンコード") }
             let pointer = cpu.x[1], saved = cpu.x[3]
@@ -1935,6 +1971,10 @@ final class UIKitGuest {
             try cpu.write(out &+ 16,0,8)
             try cpu.write(out &+ 24,0,8)
             cpu.x[0] = 1
+        case "_dlopen","_dlsym","_dlclose","_CFDataCreate","_CFDataCreateWithBytesNoCopy",
+             "_CFPropertyListCreateWithData","_CFPropertyListCreateFromXMLData",
+             "_CFGetTypeID","_CFStringGetTypeID","_CFDictionaryGetTypeID","_CFDataGetTypeID":
+            try virtualCore(symbol)
         case "_abort": throw Stop("ゲストが abort() を呼び出しました")
         case "_strerror_r":
             try guestErrorString(Int(Int32(truncatingIfNeeded:id)),cpu.x[1],arg)
@@ -2032,14 +2072,14 @@ final class UIKitGuest {
             cpu.x[0] = 0
         case "_objc_autoreleasePoolPush": cpu.x[0] = 1
         case "_objc_retainBlock","__Block_copy":
-            if id >= cpu.low && id < cpu.low + cpu.stack.count {
+            if blockCounts[id] != nil || (id >= cpu.low && id < cpu.low + cpu.stack.count) {
                 cpu.x[0] = try copyGuestBlock(id).1
             }
         case "__Block_object_assign":
             try assignBlockField(id,source:cpu.x[1],flags:arg)
         case "__Block_object_dispose":
             try disposeBlockField(id,flags:cpu.x[1])
-        case "__Block_release": break
+        case "__Block_release": try releaseCopiedBlock(id)
         case "_objc_retainAutorelease", "_objc_autorelease", "_objc_autoreleasePoolPop", "_objc_release", "_objc_retain", "_objc_retainAutoreleasedReturnValue",
              "_objc_claimAutoreleasedReturnValue", "_objc_unsafeClaimAutoreleasedReturnValue", "_objc_autoreleaseReturnValue",
              "_objc_retainAutoreleaseReturnValue": break
@@ -2119,7 +2159,10 @@ final class UIKitGuest {
             }
             if symbol.hasPrefix("_objc_release_x") { return }
             for prefix in ["_swift_release_x","_swift_retain_x"] where symbol.hasPrefix(prefix) {
-                if let r = Int(symbol.dropFirst(prefix.count)), (0..<31).contains(r) { return }
+                if let r = Int(symbol.dropFirst(prefix.count)), (0..<31).contains(r) {
+                    ui.updateNativeCount(cpu.x[r],by:prefix == "_swift_retain_x" ? 1 : -1)
+                    return
+                }
             }
             guard symbol == "_objc_msgSend" || symbol.hasPrefix("_objc_msgSend$") else { throw Stop("未対応の外部関数 \(symbol)") }
             let selector = try symbol == "_objc_msgSend" ? selectorName(cpu.x[1]) : String(symbol.dropFirst(14))
@@ -2128,7 +2171,7 @@ final class UIKitGuest {
                 if image.imports[id] == "__NSConcreteGlobalBlock" { return }
                 if kind == "?", let isa = try? cpu.read(id,8),
                    let name = image.imports[isa], name.hasPrefix("__NSConcrete"), name.hasSuffix("Block") {
-                    if id >= cpu.low && id < cpu.low + cpu.stack.count {
+                    if blockCounts[id] != nil || (id >= cpu.low && id < cpu.low + cpu.stack.count) {
                         cpu.x[0] = try copyGuestBlock(id).1
                     }
                     return
@@ -2199,9 +2242,11 @@ final class UIKitGuest {
             case "makeKeyAndVisible", "makeKeyWindow": visible = id
             default:
                 let isClass = classes[id] != nil || image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") == true
-                let category = (isClass ? "+" : "") + kind
-                for list in (categories[category] ?? []).reversed() {
-                    if let imp = try lookupMethod(list,selector) { cpu.continuation = imp; return }
+                for owner in [kind,Self.foundationParents[kind]].compactMap({ $0 }) {
+                    let category = (isClass ? "+" : "") + owner
+                    for list in (categories[category] ?? []).reversed() {
+                        if let imp = try lookupMethod(list,selector) { cpu.continuation = imp; return }
+                    }
                 }
                 // Guest class methods are stored on the metaclass. Tail-call
                 // their implementation with the caller's arguments and return PC.
@@ -2316,9 +2361,11 @@ final class UIKitGuest {
                 guard owner != 0 else { throw Stop("シーンデリゲート初期化失敗") }
             }
             let scene = try make("UIWindowScene")
+            connectedScene = scene
             attributes[scene,default:[:]]["delegate"] = owner
             if let storyboard {
                 try install(storyboard,owner:owner)
+                if visible != 0 { attributes[visible,default:[:]]["windowScene"] = scene }
                 try invoke(owner,"setWindow:",visible,optional:true)
             }
             cpu.x[4] = try make("UISceneConnectionOptions")

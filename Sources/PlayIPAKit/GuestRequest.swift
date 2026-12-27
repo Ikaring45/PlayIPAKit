@@ -6,6 +6,7 @@ struct GuestRequest {
     var url:Int
     var method = "GET"
     var body = 0
+    var protocolProperties = [String:Int]()
     var timeout = 60.0
     var options = [
         "assumesHTTP3Capable":0, "attribution":0, "requiresDNSSEC":0,
@@ -34,6 +35,25 @@ struct GuestRequest {
 
 extension UIKitGuest {
     func requestCall(_ selector:String,_ object:Int,_ kind:String,_ arg:Int) throws -> Bool {
+        if kind == "NSURLProtocol" {
+            let set = selector == "setProperty:forKey:inRequest:"
+            let get = selector == "propertyForKey:inRequest:"
+            guard set || get || selector == "removePropertyForKey:inRequest:" else { return false }
+            let ref = set ? cpu.x[4] : cpu.x[3]
+            guard var request = collection.requests[ref], get || type(ref) == "NSMutableURLRequest" else {
+                throw Stop("URL プロトコルの対象が不正です")
+            }
+            let key = try readString(set ? cpu.x[3] : arg)
+            if get { cpu.x[0] = request.protocolProperties[key] ?? 0 }
+            else {
+                guard request.protocolProperties.count < 128 || request.protocolProperties[key] != nil else {
+                    throw Stop("URL プロトコルの項目数上限")
+                }
+                request.protocolProperties[key] = set && arg != 0 ? arg : nil
+                collection.requests[ref] = request
+            }
+            return true
+        }
         guard kind == "NSURLRequest" || kind == "NSMutableURLRequest" else { return false }
         func checkURL(_ id:Int) throws {
             if id == 0 || collection.filePaths[id] != nil { return }

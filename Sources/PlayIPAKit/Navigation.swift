@@ -1,6 +1,7 @@
 import Foundation
 
 struct GuestNavigation {
+    var barProxies = [String:Int]()
     var stacks = [Int:[Int]]()
     var parents = [Int:Int]()
     var containers = [Int:Int]()
@@ -126,9 +127,26 @@ extension UIKitGuest {
             return true
         }
         if kind == "UINavigationBar" || kind == "UIToolbar" || kind == "UIScreenEdgePanGestureRecognizer" {
+            // Resolve bar defaults in the current guest. Per-instance values
+            // (including explicit nil) take precedence over the class proxy.
+            if selector == "appearance", kind != "UIScreenEdgePanGestureRecognizer" {
+                if let proxy = navigation.barProxies[kind] { cpu.x[0] = proxy }
+                else {
+                    let proxy = try make(kind)
+                    navigation.barProxies[kind] = proxy
+                    cpu.x[0] = proxy
+                }
+                return true
+            }
+            func barValue(_ key:String) -> Int? {
+                if let own = attributes[id]?[key] { return own }
+                guard key != "delegate", key != "setItems:", let proxy = navigation.barProxies[kind],
+                      proxy != id else { return nil }
+                return attributes[proxy]?[key]
+            }
             switch selector {
             case "delegate", "isEnabled", "isTranslucent", "barStyle", "prefersLargeTitles":
-                cpu.x[0] = attributes[id]?[selector] ?? (["isEnabled","isTranslucent"].contains(selector) ? 1 : 0)
+                cpu.x[0] = barValue(selector) ?? (["isEnabled","isTranslucent"].contains(selector) ? 1 : 0)
             case "setDelegate:","setEnabled:","setTranslucent:","setBarStyle:","setPrefersLargeTitles:":
                 let key = ["setDelegate:":"delegate","setEnabled:":"isEnabled","setTranslucent:":"isTranslucent",
                            "setBarStyle:":"barStyle","setPrefersLargeTitles:":"prefersLargeTitles"]
@@ -142,13 +160,13 @@ extension UIKitGuest {
             case "barTintColor", "tintColor", "shadowImage", "titleTextAttributes",
                  "standardAppearance", "scrollEdgeAppearance", "compactAppearance":
                 let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
-                cpu.x[0] = attributes[id]?[key] ?? 0
+                cpu.x[0] = barValue(key) ?? 0
             case "setBackgroundImage:forBarPosition:barMetrics:", "setBackgroundImage:forToolbarPosition:barMetrics:":
                 let key = "barImage"+String(cpu.x[4])+(cpu.x[3] == 0 ? "" : "/"+String(cpu.x[3]))
                 attributes[id,default:[:]][key] = arg == 0 ? nil : arg
             case "backgroundImageForBarPosition:barMetrics:", "backgroundImageForToolbarPosition:barMetrics:":
                 let base = "barImage"+String(cpu.x[3])
-                cpu.x[0] = attributes[id]?[base+"/"+String(arg)] ?? attributes[id]?[base] ?? 0
+                cpu.x[0] = barValue(base+"/"+String(arg)) ?? barValue(base) ?? 0
             case "setBackIndicatorImage:", "setBackIndicatorTransitionMaskImage:", "setLargeTitleTextAttributes:",
                  "setCompactScrollEdgeAppearance:", "setItems:", "setItems:animated:":
                 let key = selector == "setItems:animated:" ? "setItems:" : selector
@@ -156,11 +174,11 @@ extension UIKitGuest {
             case "backIndicatorImage","backIndicatorTransitionMaskImage","largeTitleTextAttributes",
                  "compactScrollEdgeAppearance","items":
                 let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
-                cpu.x[0] = attributes[id]?[key] ?? 0
+                cpu.x[0] = barValue(key) ?? 0
             case "setBackgroundImage:forBarMetrics:":
                 attributes[id,default:[:]]["barImage"+String(cpu.x[3])] = arg
             case "backgroundImageForBarMetrics:":
-                cpu.x[0] = attributes[id]?["barImage"+String(arg)] ?? 0
+                cpu.x[0] = barValue("barImage"+String(arg)) ?? 0
             default:
                 return kind == "UIScreenEdgePanGestureRecognizer" ? false : try foundation(selector,id,"UIView",arg)
             }

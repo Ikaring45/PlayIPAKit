@@ -3,6 +3,41 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestNavigationBarTests:XCTestCase {
+    func testDynamicTypeStringMatchesGuestTrait() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let display = try g.make("UITraitCollection")
+        XCTAssertTrue(try g.foundation("preferredContentSizeCategory",display,"UITraitCollection",0))
+        let current = g.cpu.x[0]
+        g.image.imports[7000] = "_UIContentSizeCategoryExtraSmall"
+        g.image.imports[7008] = "_UIContentSizeCategoryLarge"
+        g.image.imports[7016] = "_NSFontAttributeName"
+        XCTAssertEqual(g.type(7000),"NSString")
+        XCTAssertEqual(try g.text(7000),"UICTContentSizeCategoryXS")
+        XCTAssertEqual(try g.text(7016),"NSFont")
+        XCTAssertTrue(try g.foundation("isEqual:",current,"NSString",7008))
+        XCTAssertEqual(g.cpu.x[0],1)
+        XCTAssertTrue(try g.foundation("isEqual:",current,"NSString",7000))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+    func testBarStyleDefaultsAndInstanceOverrides() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let bar = try g.make("UINavigationBar")
+        let color = try g.make("UIColor")
+        XCTAssertTrue(try g.foundation("appearance",0,"UINavigationBar",0))
+        let proxy = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("setBarTintColor:",proxy,"UINavigationBar",color))
+        XCTAssertTrue(try g.foundation("barTintColor",bar,"UINavigationBar",0))
+        XCTAssertEqual(g.cpu.x[0],color)
+        XCTAssertTrue(try g.foundation("setBarTintColor:",bar,"UINavigationBar",0))
+        XCTAssertTrue(try g.foundation("barTintColor",bar,"UINavigationBar",0))
+        XCTAssertEqual(g.cpu.x[0],0)
+        XCTAssertTrue(try g.foundation("barTintColor",proxy,"UINavigationBar",0))
+        XCTAssertEqual(g.cpu.x[0],color)
+        XCTAssertTrue(try g.foundation("appearance",0,"UINavigationBar",0))
+        XCTAssertEqual(g.cpu.x[0],proxy)
+        let other = try UIKitGuest(MachImage(Data(count:32)))
+        XCTAssertTrue(other.navigation.barProxies.isEmpty)
+    }
     func testChildControllerOwnershipDoesNotAttachAView() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let root = try g.make("UIViewController")

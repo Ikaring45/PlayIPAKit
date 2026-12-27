@@ -468,7 +468,7 @@ final class UIKitGuest {
         if let name = objects[id] ?? classes[id] { return name }
         if let symbol = image.imports[id] {
             switch symbol {
-            case let value where audioConstant(value) != nil: return "NSString"
+            case let value where audioConstant(value) != nil || Self.typographyConstant(value) != nil: return "NSString"
             case "___NSArray0__struct","___NSArray0__": return "NSArray"
             case "___NSDictionary0__struct","___NSDictionary0__": return "NSDictionary"
             case "___NSSet0__struct","___NSSet0__": return "NSSet"
@@ -539,10 +539,34 @@ final class UIKitGuest {
         }
         return nil
     }
+    static let contentSizes = [
+        "ExtraSmall":"XS", "Small":"S", "Medium":"M", "Large":"L", "ExtraLarge":"XL",
+        "ExtraExtraLarge":"XXL", "ExtraExtraExtraLarge":"XXXL", "AccessibilityMedium":"AccessibilityM",
+        "AccessibilityLarge":"AccessibilityL", "AccessibilityExtraLarge":"AccessibilityXL",
+        "AccessibilityExtraExtraLarge":"AccessibilityXXL","AccessibilityExtraExtraExtraLarge":"AccessibilityXXXL"
+    ]
+
+    static func typographyConstant(_ symbol:String) -> String? {
+        if symbol.hasPrefix("_UIContentSizeCategory"),
+           let suffix = contentSizes[String(symbol.dropFirst("_UIContentSizeCategory".count))] {
+            return "UICTContentSizeCategory"+suffix
+        }
+        switch symbol {
+        case "_NSFontAttributeName": return "NSFont"
+        case "_NSForegroundColorAttributeName": return "NSColor"
+        case "_NSBackgroundColorAttributeName": return "NSBackgroundColor"
+        case "_NSKernAttributeName": return "NSKern"
+        case "_NSParagraphStyleAttributeName": return "NSParagraphStyle"
+        case "_NSBaselineOffsetAttributeName": return "NSBaselineOffset"
+        case "_NSShadowAttributeName": return "NSShadow"
+        default: return nil
+        }
+    }
+
     func text(_ id: Int) throws -> String {
         if id == 0 { return "" }
         if let s = stringValues[id] { return s }
-        if let symbol = image.imports[id], let value = audioConstant(symbol) { return value }
+        if let symbol = image.imports[id], let value = audioConstant(symbol) ?? Self.typographyConstant(symbol) { return value }
         if let s = objects[id] { return s }
         let chars = try image.load(id &+ 16), length = try image.load(id &+ 24)
         guard (0...8192).contains(length) else { throw Stop("NSString サイズ超過") }

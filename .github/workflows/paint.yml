@@ -1,0 +1,30 @@
+name: Paint
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paint:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and ad hoc sign the original UIKit renderer sample
+        run: |
+          set -euo pipefail
+          app=Payload/Paint.app
+          mkdir -p "$app"
+          # Original 4 x 2 RGBA PNG with a red top row and a blue bottom row.
+          printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAALUlEQVR4AQEiAN3/AP8AAP//AAD//wAA//8AAP8AAAD//wAA//8AAP//AAD//wcpD/EB2HmZAAAAAElFTkSuQmCC' | base64 -D > "$app/Color.png"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O1 -fobjc-arc -fblocks \
+            Examples/Paint.m -framework UIKit -framework Foundation -o "$app/Paint"
+          sed 's/Prism/Paint/g;s/example.prism/example.paint/g' Examples/Info.plist > "$app/Info.plist"
+          plutil -insert MinimumOSVersion -string 16.0 "$app/Info.plist"
+          plutil -insert CFBundleVersion -string 1 "$app/Info.plist"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          zip -qr Paint.ipa "$app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Paint
+          path: Paint.ipa
+          if-no-files-found: error

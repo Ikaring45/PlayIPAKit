@@ -68,6 +68,54 @@ extension UIKitGuest {
                 guard (1...255).contains(n) else { cpu.x[0] = 0; return }
             }
             cpu.x[0] = try make("SCNetworkReachability")
+        case "_SCNetworkReachabilitySetCallback":
+            guard type(id) == "SCNetworkReachability" else { cpu.x[0] = 0; return }
+            let context = cpu.x[2]
+            var info = 0, release = 0
+            if arg != 0, context != 0 {
+                guard try cpu.read(context,8) == 0 else { cpu.x[0] = 0; return }
+                info = try cpu.read(context &+ 8,8)
+                let retain = try cpu.read(context &+ 16,8)
+                release = try cpu.read(context &+ 24,8)
+                _ = try cpu.read(context &+ 32,8)
+                if retain != 0 { info = try runBlockHelper(retain,info,0) }
+            }
+            let old = attributes[id]
+            attributes[id,default:[:]]["reachHandler"] = arg == 0 ? nil : arg
+            attributes[id,default:[:]]["reachInfo"] = info
+            attributes[id,default:[:]]["reachRelease"] = release
+            try scheduleReachability(id)
+            if let previous = old?["reachRelease"], previous != 0 {
+                try runBlockHelper(previous,old?["reachInfo"] ?? 0,0)
+            }
+            cpu.x[0] = 1
+        case "_SCNetworkReachabilitySetDispatchQueue":
+            guard type(id) == "SCNetworkReachability", attributes[id]?["reachLoop"] == nil,
+                  arg == 0 || queues[arg] != nil || image.imports[arg] == "__dispatch_main_q" else {
+                cpu.x[0] = 0
+                return
+            }
+            attributes[id,default:[:]]["reachQueue"] = arg == 0 ? nil : arg
+            try scheduleReachability(id)
+            cpu.x[0] = 1
+        case "_SCNetworkReachabilityScheduleWithRunLoop", "_SCNetworkReachabilityUnscheduleFromRunLoop":
+            let mode = cpu.x[2]
+            guard type(id) == "SCNetworkReachability", type(arg) == "CFRunLoop", mode != 0,
+                  attributes[id]?["reachQueue"] == nil else { cpu.x[0] = 0; return }
+            if symbol.hasSuffix("UnscheduleFromRunLoop") {
+                guard attributes[id]?["reachLoop"] == arg, attributes[id]?["reachMode"] == mode else {
+                    cpu.x[0] = 0
+                    return
+                }
+                attributes[id]?["reachLoop"] = nil
+                attributes[id]?["reachMode"] = nil
+            } else {
+                guard attributes[id]?["reachLoop"] == nil else { cpu.x[0] = 0; return }
+                attributes[id,default:[:]]["reachLoop"] = arg
+                attributes[id,default:[:]]["reachMode"] = mode
+            }
+            try scheduleReachability(id)
+            cpu.x[0] = 1
         case "_SCNetworkReachabilityGetFlags":
             guard type(id) == "SCNetworkReachability", arg != 0 else { cpu.x[0] = 0; return }
             // A successful query of the guest's offline state. No DNS or host network access.

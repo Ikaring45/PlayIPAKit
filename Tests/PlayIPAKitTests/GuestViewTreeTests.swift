@@ -161,6 +161,38 @@ final class GuestViewTreeTests: XCTestCase {
         XCTAssertThrowsError(try send(g,inner,"setAlpha:"))
     }
 
+    func testControllerTitleAndAccessibleLabels() throws {
+        let (g,_,root,outer,_,button) = try nestedButton()
+        let controller = try g.make("UIViewController")
+        let title = try g.make("NSString")
+        g.stringValues[title] = "Choose"
+        try send(g,controller,"edgesForExtendedLayout")
+        XCTAssertEqual(g.cpu.x[0],15)
+        try send(g,controller,"setEdgesForExtendedLayout:",6)
+        try send(g,controller,"edgesForExtendedLayout")
+        XCTAssertEqual(g.cpu.x[0],6)
+        try send(g,controller,"navigationItem")
+        let item = g.cpu.x[0]
+        try send(g,controller,"setTitle:",title)
+        try send(g,controller,"navigationItem")
+        XCTAssertEqual(g.cpu.x[0],item)
+        try send(g,item,"title")
+        XCTAssertEqual(g.cpu.x[0],title)
+        try send(g,item,"setTitleView:",outer)
+        try send(g,item,"titleView")
+        XCTAssertEqual(g.cpu.x[0],outer)
+        try send(g,button,"setAccessibilityLabel:",title)
+        try send(g,outer,"setAccessibilityElementsHidden:",1)
+        let first = try g.displayedLabels(in:root).first
+        XCTAssertEqual(first?.accessibilityHidden,true)
+        XCTAssertEqual(first?.button,button)
+        XCTAssertEqual(first?.text,"Select")
+        try send(g,outer,"setAccessibilityElementsHidden:",0)
+        let second = try g.displayedLabels(in:root).first
+        XCTAssertEqual(second?.accessibilityHidden,false)
+        XCTAssertEqual(second?.accessibilityLabel,"Choose")
+    }
+
     func testStandaloneShapeLayerHierarchy() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         g.image.imports[4096] = "_OBJC_CLASS_$_CAShapeLayer"

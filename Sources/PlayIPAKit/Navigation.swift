@@ -76,3 +76,54 @@ extension UIKitGuest {
         throw Stop("画面遷移が連続しています")
     }
 }
+
+extension UIKitGuest {
+    // Bar items are session objects. Storing a title view does not attach it
+    // to the controller content, which has a separate view hierarchy.
+    func navigationMessage(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
+        let item = kind == "UINavigationItem", bar = kind == "UIBarButtonItem"
+        func navigationItem() throws -> Int {
+            if let current = attributes[id]?["navigationItem"] { return current }
+            let result = try make("UINavigationItem")
+            attributes[id,default:[:]]["navigationItem"] = result
+            attributes[result] = ["title":attributes[id]?["title"] ?? 0]
+            return result
+        }
+        switch selector {
+        case "initWithTitle:" where item, "setTitle:":
+            attributes[id,default:[:]]["title"] = arg
+            if let entry = attributes[id]?["navigationItem"] { attributes[entry,default:[:]]["title"] = arg }
+            if selector.hasPrefix("init") { cpu.x[0] = id }
+        case "title": cpu.x[0] = attributes[id]?["title"] ?? 0
+        case "navigationItem" where !bar && !item: cpu.x[0] = try navigationItem()
+        case "viewIfLoaded": cpu.x[0] = attributes[id]?["view"] ?? 0
+        case "isViewLoaded": cpu.x[0] = (attributes[id]?["view"] ?? 0) == 0 ? 0 : 1
+        case "setView:":
+            attributes[id,default:[:]]["view"] = arg == 0 ? nil : arg
+            if arg == 0 { navigation.loaded.remove(id) }
+        case "setEdgesForExtendedLayout:": attributes[id,default:[:]]["edgesForExtendedLayout"] = arg & 15
+        case "edgesForExtendedLayout": cpu.x[0] = attributes[id]?["edgesForExtendedLayout"] ?? 15
+        case "setExtendedLayoutIncludesOpaqueBars:", "setAutomaticallyAdjustsScrollViewInsets:",
+             "setHidesBottomBarWhenPushed:", "setDefinesPresentationContext:", "setProvidesPresentationContextTransitionStyle:",
+             "setHidesBackButton:", "setHidesBackButton:animated:", "setLeftItemsSupplementBackButton:":
+            let key = String(selector.prefix(while:{ $0 != ":" })) + ":"
+            attributes[id,default:[:]][key] = arg & 1
+        case "extendedLayoutIncludesOpaqueBars","automaticallyAdjustsScrollViewInsets","hidesBottomBarWhenPushed",
+             "definesPresentationContext","providesPresentationContextTransitionStyle","hidesBackButton","leftItemsSupplementBackButton":
+            let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
+            cpu.x[0] = attributes[id]?[key] ?? (selector == "automaticallyAdjustsScrollViewInsets" ? 1 : 0)
+        case "setTitleView:", "setLeftBarButtonItem:", "setRightBarButtonItem:", "setBackBarButtonItem:",
+             "setRightBarButtonItems:", "setLeftBarButtonItems:", "setPrompt:", "setLargeTitleDisplayMode:",
+             "setModalPresentationStyle:", "setModalTransitionStyle:", "setTransitioningDelegate:",
+             "setRestorationIdentifier:", "setSearchController:":
+            attributes[id,default:[:]][selector] = arg
+        case "titleView","leftBarButtonItem","rightBarButtonItem","backBarButtonItem","rightBarButtonItems",
+             "leftBarButtonItems","prompt","largeTitleDisplayMode","modalPresentationStyle","modalTransitionStyle",
+             "transitioningDelegate","restorationIdentifier","searchController":
+            let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
+            cpu.x[0] = attributes[id]?[key] ?? (selector == "modalPresentationStyle" ? -2 : 0)
+        default: return false
+        }
+        return true
+    }
+}

@@ -54,9 +54,10 @@ final class ClipGuestTests: XCTestCase {
                 let png = try XCTUnwrap(bitmap.representation(using:.png,properties:[:]))
                 try png.write(to:directory.appendingPathComponent(name+".png"))
                 // Sample both edges and the inner band, away from the title.
-                for x in [64,106,284,326] {
-                    let pixel = try XCTUnwrap(bitmap.colorAt(x:x,y:422)?.usingColorSpace(.sRGB))
-                    let white = clipped && (x < 96 || x >= 294)
+                let raster = try GuestTestRaster(image)
+                for x in [31,32,64,95,96,106,284,293,294,326,357,358] {
+                    let pixel = raster.color(x,422)
+                    let white = clipped ? (x < 96 || x >= 294) : (x < 32 || x >= 358)
                     XCTAssertEqual(pixel.redComponent,white ? 1 : 0.0625,accuracy:0.06,"\(name) x=\(x)")
                     XCTAssertEqual(pixel.greenComponent,white ? 1 : 0.3125,accuracy:0.06,"\(name) x=\(x)")
                     XCTAssertEqual(pixel.blueComponent,white ? 1 : 0.75,accuracy:0.06,"\(name) x=\(x)")

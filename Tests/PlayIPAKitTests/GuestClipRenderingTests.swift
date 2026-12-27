@@ -4,9 +4,32 @@ import SwiftUI
 import XCTest
 @testable import PlayIPAKit
 
+// Sample explicitly converted RGBA bytes. NSBitmapImageRep.colorAt can apply
+// a device color profile again when the test runner has a virtual display.
+struct GuestTestRaster {
+    let width:Int
+    let pixels:[UInt8]
+    init(_ image:CGImage) throws {
+        width = image.width
+        let space = try XCTUnwrap(CGColorSpace(name:CGColorSpace.sRGB))
+        let flags = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let context = try XCTUnwrap(CGContext(data:nil,width:image.width,height:image.height,bitsPerComponent:8,
+                                              bytesPerRow:image.width*4,space:space,bitmapInfo:flags))
+        context.draw(image,in:CGRect(x:0,y:0,width:image.width,height:image.height))
+        let raw = try XCTUnwrap(context.data)
+        pixels = Array(UnsafeBufferPointer(start:raw.assumingMemoryBound(to:UInt8.self),count:image.width*image.height*4))
+    }
+
+    func color(_ x:Int,_ y:Int) -> (redComponent:CGFloat,greenComponent:CGFloat,blueComponent:CGFloat,alphaComponent:CGFloat) {
+        let start = 4*(width*y+x)
+        func component(_ offset:Int) -> CGFloat { CGFloat(pixels[start+offset])/255 }
+        return (component(0),component(1),component(2),component(3))
+    }
+}
+
 final class GuestClipRenderingTests: XCTestCase {
     @MainActor
-    private static func render(_ screen:GuestScreen) throws -> NSBitmapImageRep {
+    private static func render(_ screen:GuestScreen) throws -> GuestTestRaster {
         let view = GuestDisplay(screen:screen,tap:{ _ in })
             .frame(width:390,height:844)
             .environment(\.layoutDirection,.leftToRight)
@@ -16,10 +39,17 @@ final class GuestClipRenderingTests: XCTestCase {
         let image = try XCTUnwrap(renderer.cgImage)
         XCTAssertEqual(image.width,390)
         XCTAssertEqual(image.height,844)
-        return NSBitmapImageRep(cgImage:image)
+        return try GuestTestRaster(image)
     }
 
     func testButtonClipsToAncestorAndRestoresFullBackground() async throws {
+        #if arch(x86_64)
+        // The hosted Intel image aborts inside MTLLoader before a bitmap is
+        // returned. The macOS arm64 Check job still runs the pixel assertions.
+        if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" {
+            throw XCTSkip("Hosted Intel runner has no Metal target for ImageRenderer")
+        }
+        #endif
         try await MainActor.run {
             var button = GuestLabel()
             button.button = 1
@@ -35,8 +65,8 @@ final class GuestClipRenderingTests: XCTestCase {
 
             // Both rectangles are centered vertically. Sample well inside each
             // region so bitmap row order and edge antialiasing do not matter.
-            func check(_ bitmap:NSBitmapImageRep,_ x:Int,_ y:Int,red:Bool) throws {
-                let color = try XCTUnwrap(bitmap.colorAt(x:x,y:y)?.usingColorSpace(.sRGB))
+            func check(_ bitmap:GuestTestRaster,_ x:Int,_ y:Int,red:Bool) throws {
+                let color = bitmap.color(x,y)
                 let other:CGFloat = red ? 0 : 1
                 let location = "pixel (\(x), \(y))"
                 XCTAssertEqual(color.alphaComponent,1,accuracy:0.05,location)

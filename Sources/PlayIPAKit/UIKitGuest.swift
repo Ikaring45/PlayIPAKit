@@ -236,6 +236,15 @@ final class UIKitGuest {
         delayed.removeAll { $0.deadline <= now }
         pendingBlocks.append(contentsOf:ready.sorted { $0.deadline < $1.deadline }.map { $0.item })
     }
+    // SC callbacks receive (target, flags, info), not a block context.
+    func scheduleReachability(_ id:Int) throws {
+        pendingBlocks.removeAll { $0.context == id }
+        guard let state = attributes[id], let entry = state["reachHandler"],
+              let queue = state["reachQueue"] ?? state["reachLoop"] else { return }
+        guard pendingBlocks.count < 256 else { throw Stop("通信状態通知の上限") }
+        let main = image.imports[queue] == "__dispatch_main_q" || queue == loops[true]
+        pendingBlocks.append((entry,id,main,queues[queue] ?? "guest.reachability",nil,0,queue))
+    }
     private var pathUpdates = [Int:Int]()
     func enqueuePathUpdate(_ block:Int,path:Int,queue:Int,monitor:Int) throws {
         guard pendingBlocks.count < 256 else { throw Stop("ネットワーク状態通知の上限") }
@@ -288,6 +297,9 @@ final class UIKitGuest {
             inBackgroundBlock = !block.main
             cpu.x[0] = block.context
             if let argument = block.argument { cpu.x[1] = argument }
+            if attributes[block.context]?["reachHandler"] == block.entry {
+                cpu.x[2] = attributes[block.context]?["reachInfo"] ?? 0
+            }
             do {
                 try cpu.execute(block.entry,call:dispatch)
                 if let group = block.group { try leaveGroup(group) }
@@ -346,6 +358,9 @@ final class UIKitGuest {
             cpu.x[31] = (registers[31]-256) & ~15
             cpu.x[0] = item.context
             cpu.x[1] = item.argument ?? 0
+            if attributes[item.context]?["reachHandler"] == item.entry {
+                cpu.x[2] = attributes[item.context]?["reachInfo"] ?? 0
+            }
             do {
                 try cpu.execute(item.entry,call:dispatch)
                 if let group = item.group { try leaveGroup(group) }
@@ -609,6 +624,7 @@ final class UIKitGuest {
     }
 
     private static let foundationParents = [
+        "NSMutableOrderedSet":"NSOrderedSet",
         "NSMutableDictionary":"NSDictionary","NSMutableArray":"NSArray","NSMutableData":"NSData",
         "NSMutableString":"NSString","NSMutableSet":"NSSet","NSMutableURLRequest":"NSURLRequest"
     ]

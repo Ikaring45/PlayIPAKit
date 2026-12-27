@@ -40,6 +40,7 @@ extension UIKitGuest {
         var suites = [String:Int]()
         var registration = [String:Int]()
         var domains = [Int:Int]()
+        var formatOperations = 0
         var entries = 0, defaults = 0
     }
 
@@ -60,6 +61,10 @@ extension UIKitGuest {
         return try image.load(id+16)
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind.hasPrefix("UI") && (kind.hasSuffix("ViewController") || kind == "UINavigationController" ||
+            kind == "UITabBarController" || kind == "UINavigationItem" || kind == "UIBarButtonItem") {
+            if try navigationMessage(selector,object,kind,arg) { return true }
+        }
         if Self.layoutSelectors.contains(selector), try layoutMessage(selector,object,kind,arg) { return true }
         if kind == "CAShapeLayer" || kind == "CALayer" {
             if try layerCall(selector,object,kind,arg) { return true }
@@ -1367,7 +1372,53 @@ extension UIKitGuest {
             let id = try selector == "initWithObjects:" ? object : make(kind)
             collection.arrays[id] = refs
             cpu.x[0] = id
-        case ("NSMutableArray","arrayWithObject:"), ("NSMutableSet","setWithObject:"), ("NSSet","setWithObject:"), ("NSArray","arrayWithObject:"):
+        case ("NSOrderedSet","orderedSetWithOrderedSet:range:copyItems:"),
+             ("NSMutableOrderedSet","orderedSetWithOrderedSet:range:copyItems:"),
+             ("NSOrderedSet","initWithOrderedSet:range:copyItems:"),
+             ("NSMutableOrderedSet","initWithOrderedSet:range:copyItems:"):
+            let values = try elements(arg), length = cpu.x[4], shouldCopy = cpu.x[5] & 1 != 0
+            guard (0...values.count).contains(second), (0...values.count-second).contains(length) else {
+                throw Stop("順序付き集合の範囲外")
+            }
+            try charge(length)
+            var items = [Int]()
+            for value in values[second..<(second+length)] {
+                if !shouldCopy { items.append(value); continue }
+                let saved = cpu.x
+                defer { cpu.x = saved }
+                cpu.x[2] = 0
+                if try foundation("copyWithZone:",value,type(value),0) {
+                    items.append(cpu.x[0])
+                } else if let cls = classIDs[type(value)], let imp = try inheritedMethod(cls,"copyWithZone:",isClass:false) {
+                    let copy = try runBlockHelper(imp,value,cpu.x[1],0)
+                    guard copy != 0 else { throw Stop("要素のコピー失敗") }
+                    items.append(copy)
+                } else { throw Stop("コピーできない要素 " + type(value)) }
+            }
+            let id = try selector.hasPrefix("init") ? object : make(kind)
+            collection.arrays[id] = items
+            cpu.x[0] = id
+        case ("NSOrderedSet","orderedSetWithArray:"), ("NSMutableOrderedSet","orderedSetWithArray:"),
+             ("NSOrderedSet","initWithArray:"), ("NSMutableOrderedSet","initWithArray:"),
+             ("NSOrderedSet","orderedSetWithOrderedSet:"), ("NSMutableOrderedSet","orderedSetWithOrderedSet:"),
+             ("NSOrderedSet","initWithOrderedSet:"), ("NSMutableOrderedSet","initWithOrderedSet:"):
+            let items = try elements(arg)
+            try charge(items.count)
+            var keys = Set<String>()
+            let unique = try items.filter { item in
+                if type(item) == "NSString" { return keys.insert("s"+(try text(item))).inserted }
+                if let n = try numberValue(item) { return keys.insert("n"+String(n)).inserted }
+                return keys.insert("p"+String(item)).inserted
+            }
+            let id = try selector.hasPrefix("init") ? object : make(kind)
+            collection.arrays[id] = unique
+            cpu.x[0] = id
+        case ("NSOrderedSet","set"), ("NSMutableOrderedSet","set"):
+            let set = try make("NSSet")
+            collection.arrays[set] = collection.arrays[object] ?? []
+            cpu.x[0] = set
+        case ("NSOrderedSet","orderedSetWithObject:"), ("NSMutableOrderedSet","orderedSetWithObject:"),
+             ("NSMutableArray","arrayWithObject:"), ("NSMutableSet","setWithObject:"), ("NSSet","setWithObject:"), ("NSArray","arrayWithObject:"):
             guard arg != 0 else { throw Stop("空のコレクション要素") }
             try charge(1)
             let id = try make(kind)
@@ -1395,6 +1446,7 @@ extension UIKitGuest {
              ("NSArray","indexOfObject:"), ("NSMutableArray","indexOfObject:"),
              ("NSHashTable","addObject:"), ("NSHashTable","removeObject:"), ("NSHashTable","containsObject:"),
              ("NSMutableOrderedSet","addObject:"), ("NSMutableOrderedSet","removeObject:"),
+             ("NSOrderedSet","indexOfObject:"), ("NSMutableOrderedSet","indexOfObject:"),
              ("NSMutableOrderedSet","containsObject:"), ("NSOrderedSet","containsObject:"),
              ("NSMutableSet","addObject:"), ("NSMutableSet","removeObject:"),
              ("NSMutableSet","containsObject:"), ("NSSet","containsObject:"):
@@ -1480,6 +1532,69 @@ extension UIKitGuest {
             case "abbreviation","abbreviationForDate:": cpu.x[0] = try property(zone.abbreviation(for:date))
             case "secondsFromGMT","secondsFromGMTForDate:": cpu.x[0] = zone.secondsFromGMT(for:date)
             default: cpu.x[0] = zone.isDaylightSavingTime(for:date) ? 1 : 0
+            }
+        case ("NSDateFormatter","setDateFormat:"), ("NSDateFormatter","setTimeZone:"),
+             ("NSDateFormatter","setLocale:"), ("NSDateFormatter","setLenient:"):
+            var value = arg
+            if selector == "setDateFormat:", arg != 0 {
+                let pattern = try text(arg)
+                guard pattern.utf8.count <= 256 else { throw Stop("日付書式の上限") }
+                value = try property(pattern)
+            } else if selector == "setTimeZone:", arg != 0, collection.timeZones[arg] == nil {
+                throw Stop("不明な時間帯")
+            } else if selector == "setLocale:", arg != 0, type(arg) != "NSLocale" {
+                throw Stop("不明なロケール")
+            }
+            attributes[object,default:[:]][selector] = value == 0 ? nil : value
+        case ("NSDateFormatter","setDateStyle:"), ("NSDateFormatter","setTimeStyle:"):
+            guard (0...4).contains(arg) else { throw Stop("日付スタイルが不正です") }
+            attributes[object,default:[:]][selector] = arg
+        case ("NSDateFormatter","dateStyle"): cpu.x[0] = attributes[object]?["setDateStyle:"] ?? 0
+        case ("NSDateFormatter","timeStyle"): cpu.x[0] = attributes[object]?["setTimeStyle:"] ?? 0
+        case ("NSDateFormatter","dateFormat"): cpu.x[0] = attributes[object]?["setDateFormat:"] ?? 0
+        case ("NSDateFormatter","isLenient"): cpu.x[0] = attributes[object]?["setLenient:"] ?? 0
+        case ("NSDateFormatter","timeZone"), ("NSDateFormatter","locale"):
+            let zone = selector == "timeZone"
+            if let ref = attributes[object]?[zone ? "setTimeZone:" : "setLocale:"] { cpu.x[0] = ref }
+            else { _ = try foundation(zone ? "defaultTimeZone" : "currentLocale",0,zone ? "NSTimeZone" : "NSLocale",0) }
+        case ("NSDateFormatter","copy"), ("NSDateFormatter","copyWithZone:"):
+            let ref = try make(kind)
+            attributes[ref] = attributes[object]
+            cpu.x[0] = ref
+        case ("NSDateFormatter","stringFromDate:"), ("NSDateFormatter","dateFromString:"):
+            guard collection.formatOperations < 2048 else { throw Stop("日付変換の上限") }
+            collection.formatOperations += 1
+            let formatter = DateFormatter()
+            if let locale = attributes[object]?["setLocale:"], let name = attributes[locale]?["localeIdentifier"] {
+                let identifier = try text(name)
+                guard identifier.utf8.count < 128 else { throw Stop("ロケール名の上限") }
+                formatter.locale = Locale(identifier:identifier)
+            }
+            if let zone = attributes[object]?["setTimeZone:"] { formatter.timeZone = collection.timeZones[zone] }
+            if let style = attributes[object]?["setDateStyle:"] {
+                formatter.dateStyle = DateFormatter.Style(rawValue:UInt(style)) ?? .none
+            }
+            if let style = attributes[object]?["setTimeStyle:"] {
+                formatter.timeStyle = DateFormatter.Style(rawValue:UInt(style)) ?? .none
+            }
+            if let pattern = attributes[object]?["setDateFormat:"] { formatter.dateFormat = try text(pattern) }
+            formatter.isLenient = attributes[object]?["setLenient:"] == 1
+            if selector == "stringFromDate:" {
+                guard let seconds = collection.dates[arg], seconds.isFinite, abs(seconds) < 4e11 else {
+                    throw Stop("変換できない日付")
+                }
+                let result = formatter.string(from:Date(timeIntervalSinceReferenceDate:seconds))
+                guard result.utf8.count <= 4096 else { throw Stop("日付文字列の上限") }
+                cpu.x[0] = try property(result)
+            } else {
+                let value = try text(arg)
+                guard value.utf8.count <= 4096, let date = formatter.date(from:value) else {
+                    cpu.x[0] = 0
+                    return true
+                }
+                let ref = try make("NSDate")
+                collection.dates[ref] = date.timeIntervalSinceReferenceDate
+                cpu.x[0] = ref
             }
         case ("NSDate","distantPast"), ("NSDate","distantFuture"):
             let date = try make(kind)
@@ -1724,7 +1839,7 @@ extension UIKitGuest {
             cpu.x[0] = object
         case ("NSMutableSet","copy"), ("NSMutableSet","copyWithZone:"), ("NSSet","copy"), ("NSSet","copyWithZone:"),
              ("NSMutableSet","mutableCopy"), ("NSSet","mutableCopy"),
-             ("NSMutableOrderedSet","copy"), ("NSMutableOrderedSet","copyWithZone:"), ("NSOrderedSet","copy"),
+             ("NSMutableOrderedSet","copy"), ("NSMutableOrderedSet","copyWithZone:"), ("NSOrderedSet","copy"), ("NSOrderedSet","copyWithZone:"),
              ("NSOrderedSet","mutableCopy"), ("NSMutableOrderedSet","mutableCopy"):
             let prefix = selector == "mutableCopy" ? "NSMutable" : "NS"
             let set = try make(prefix + (kind.hasSuffix("OrderedSet") ? "OrderedSet" : "Set"))
@@ -1890,9 +2005,11 @@ extension UIKitGuest {
             }
             collection.arrays[result] = values
             cpu.x[0] = result
-        case ("NSArray","firstObject"), ("NSMutableArray","firstObject"):
+        case ("NSOrderedSet","firstObject"), ("NSMutableOrderedSet","firstObject"),
+             ("NSArray","firstObject"), ("NSMutableArray","firstObject"):
             cpu.x[0] = collection.arrays[object]?.first ?? 0
-        case ("NSArray","lastObject"), ("NSMutableArray","lastObject"):
+        case ("NSOrderedSet","lastObject"), ("NSMutableOrderedSet","lastObject"),
+             ("NSArray","lastObject"), ("NSMutableArray","lastObject"):
             cpu.x[0] = collection.arrays[object]?.last ?? 0
         case ("NSHashTable","removeAllObjects"), ("NSMutableSet","removeAllObjects"),
              ("NSMutableOrderedSet","removeAllObjects"), ("NSMutableArray","removeAllObjects"):

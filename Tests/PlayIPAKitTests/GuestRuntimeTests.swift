@@ -823,6 +823,62 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],0)
     }
 
+    func testGuestDateFormatRoundTrip() throws {
+        let g = try guest(), kind = "NSDateFormatter"
+        let formatter = try g.make(kind), pattern = try g.make("NSString"), locale = try g.make("NSString")
+        g.stringValues[pattern] = "yyyy-MM-dd HH:mm:ss"
+        g.stringValues[locale] = "en_US_POSIX"
+        XCTAssertTrue(try g.foundation("setDateFormat:",formatter,kind,pattern))
+        g.stringValues[pattern] = "yyyy"
+        XCTAssertTrue(try g.foundation("localeWithLocaleIdentifier:",0,"NSLocale",locale))
+        XCTAssertTrue(try g.foundation("setLocale:",formatter,kind,g.cpu.x[0]))
+        XCTAssertTrue(try g.foundation("timeZoneForSecondsFromGMT:",0,"NSTimeZone",32400))
+        XCTAssertTrue(try g.foundation("setTimeZone:",formatter,kind,g.cpu.x[0]))
+        let date = try g.make("NSDate")
+        g.collection.dates[date] = 0
+        XCTAssertTrue(try g.foundation("stringFromDate:",formatter,kind,date))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"2001-01-01 09:00:00")
+        XCTAssertTrue(try g.foundation("dateFromString:",formatter,kind,g.cpu.x[0]))
+        XCTAssertEqual(g.collection.dates[g.cpu.x[0]],0)
+        XCTAssertTrue(try g.foundation("dateFromString:",formatter,kind,locale))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testOrderedSetConstructionAndLookup() throws {
+        let g = try guest()
+        let a = try g.make("NSString"), duplicate = try g.make("NSString"), b = try g.make("NSString")
+        g.stringValues[a] = "A"
+        g.stringValues[duplicate] = "A"
+        g.stringValues[b] = "B"
+        let kind = "NSOrderedSet"
+        XCTAssertTrue(try g.foundation("orderedSetWithObject:",0,kind,b))
+        let singleton = g.cpu.x[0]
+        XCTAssertEqual(g.collection.arrays[singleton],[b])
+        let array = try g.make("NSArray")
+        g.collection.arrays[array] = [a,b,duplicate]
+        XCTAssertTrue(try g.foundation("orderedSetWithArray:",0,kind,array))
+        let ordered = g.cpu.x[0]
+        XCTAssertEqual(g.collection.arrays[ordered],[a,b])
+        for (selector,value) in [("firstObject",a),("lastObject",b),("indexOfObject:",0)] {
+            XCTAssertTrue(try g.foundation(selector,ordered,kind,duplicate))
+            XCTAssertEqual(g.cpu.x[0],value)
+        }
+        let range = "orderedSetWithOrderedSet:range:copyItems:"
+        g.cpu.x[3] = 1
+        g.cpu.x[4] = 1
+        g.cpu.x[5] = 1
+        XCTAssertTrue(try g.foundation(range,0,kind,ordered))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[b])
+        g.cpu.x[4] = Int.max
+        XCTAssertThrowsError(try g.foundation(range,0,kind,ordered))
+        g.cpu.x[3] = -1
+        g.cpu.x[4] = 0
+        XCTAssertThrowsError(try g.foundation(range,0,kind,ordered))
+        XCTAssertTrue(try g.foundation("set",ordered,kind,0))
+        XCTAssertEqual(g.type(g.cpu.x[0]),"NSSet")
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[a,b])
+    }
+
     func testProgrammaticControllerInitialization() throws {
         let g = try guest()
         let name = "UINavigationController", owner = try g.make(name)
@@ -1107,6 +1163,82 @@ final class GuestRuntimeTests: XCTestCase {
             XCTAssertEqual(g.cpu.x[0],1)
             XCTAssertEqual(try g.cpu.read(slot+28,4),0)
         }
+    }
+
+    func testGuestReachabilityCallbackScheduling() throws {
+        var data = Data(count:32)
+        // Record (target, flags, info) at x2 and increment the delivery count.
+        // The retain function returns info + 8. Release records its argument.
+        for var word:UInt32 in [0xf9000040,0xf9000441,0xf9000842,0xf9400c48,
+                               0x91000508,0xf9000c48,0xd65f03c0,
+                               0x91002000,0xd65f03c0,0xf9001000,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        let entry = 4096, queue = 8192
+        g.image.segments.append((entry,32,44))
+        g.image.imports[queue] = "__dispatch_main_q"
+        g.argv = cpu.x[31]
+        let address = try cpu.reserve(16)
+        try cpu.write(address,16,1)
+        try cpu.write(address+1,2,1)
+        cpu.x[0] = 0
+        cpu.x[1] = address
+        try g.dispatch("_SCNetworkReachabilityCreateWithAddress")
+        let target = cpu.x[0]
+        XCTAssertTrue(target != 0)
+        try g.dispatch("_CFRunLoopGetMain")
+        let loop = cpu.x[0], mode = try g.make("NSString"), otherMode = try g.make("NSString")
+        g.stringValues[mode] = "default"
+        g.stringValues[otherMode] = "other"
+        let context = try cpu.reserve(40), info = try cpu.reserve(48)+8
+        try cpu.write(context+8,info-8,8)
+        try cpu.write(context+16,entry+28,8)
+        try cpu.write(context+24,entry+36,8)
+        try cpu.write(info+8,-1,8)
+        func call(_ suffix:String,_ arg:Int,_ second:Int = 0) throws -> Int {
+            cpu.x[0] = target
+            cpu.x[1] = arg
+            cpu.x[2] = second
+            try g.dispatch("_SCNetworkReachability"+suffix)
+            return cpu.x[0]
+        }
+        func drain(_ expected:Int) throws {
+            try g.drainBlocks()
+            XCTAssertEqual(try cpu.read(info+24,8),expected)
+        }
+        XCTAssertEqual(try call("SetCallback",entry,context),1)
+        try drain(0)
+        XCTAssertEqual(try call("SetDispatchQueue",queue),1)
+        XCTAssertEqual(try call("ScheduleWithRunLoop",loop,mode),0)
+        // A failed replacement leaves the already scheduled callback intact.
+        try cpu.write(context,1,8)
+        try cpu.write(context+8,0,8)
+        XCTAssertEqual(try call("SetCallback",entry,context),0)
+        XCTAssertEqual(try cpu.read(info+32,8),0)
+        XCTAssertEqual(try cpu.read(info+24,8),0)
+        try drain(1)
+        XCTAssertEqual(try cpu.read(info,8),target)
+        XCTAssertEqual(try cpu.read(info+8,8),0)
+        XCTAssertEqual(try cpu.read(info+16,8),info)
+        try drain(1)
+        XCTAssertEqual(try call("SetDispatchQueue",0),1)
+        XCTAssertEqual(try call("SetDispatchQueue",queue),1)
+        XCTAssertEqual(try call("SetDispatchQueue",0),1)
+        try drain(1)
+
+        XCTAssertEqual(try call("ScheduleWithRunLoop",loop,mode),1)
+        XCTAssertEqual(try call("SetDispatchQueue",queue),0)
+        XCTAssertEqual(try call("UnscheduleFromRunLoop",loop,mode),1)
+        try drain(1)
+        XCTAssertEqual(try call("ScheduleWithRunLoop",loop,mode),1)
+        XCTAssertEqual(try call("UnscheduleFromRunLoop",loop,otherMode),0)
+        try drain(2)
+        XCTAssertEqual(try call("UnscheduleFromRunLoop",loop,mode),1)
+        XCTAssertEqual(try call("SetDispatchQueue",queue),1)
+        XCTAssertEqual(try call("SetCallback",0),1)
+        XCTAssertEqual(try cpu.read(info+32,8),info)
+        try drain(2)
     }
 
     func testDarwinStaticMutex() throws {

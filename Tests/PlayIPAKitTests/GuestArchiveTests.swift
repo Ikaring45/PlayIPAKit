@@ -19,6 +19,19 @@ final class GuestArchiveTests: XCTestCase {
         return (coder,data)
     }
 
+    func testArchiveConvenienceCalls() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let name = try g.make("NSString")
+        g.stringValues[name] = "Example"
+        XCTAssertTrue(try g.foundation("archivedDataWithRootObject:",0,"NSKeyedArchiver",name))
+        let data = g.cpu.x[0]
+        XCTAssertEqual(g.type(data),"NSData")
+        XCTAssertTrue(try g.foundation("unarchiveObjectWithData:",0,"NSKeyedUnarchiver",data))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"Example")
+        XCTAssertTrue(try g.foundation("unarchiveObjectWithData:",0,"NSKeyedUnarchiver",0))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
     func testArchiveRootKey() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let (encoder,data) = try writer(g)

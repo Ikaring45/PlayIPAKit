@@ -734,7 +734,9 @@ final class GuestCPU {
             case _ where op & 0xfffffc00 == 0x1e260000: set(fp[n] & 0xffffffff)
             case _ where op & 0xfffffc00 == 0x1e270000: fp[d] = a & 0xffffffff; fpHigh[d] = 0
             case _ where op & 0xfffffc00 == 0x9e660000: set(fp[n])
-            case _ where op & 0xfffffc00 == 0x1e604000: fp[d] = fp[n]; fpHigh[d] = 0
+            case _ where op & 0xffbffc00 == 0x1e204000: // FMOV S/D between scalar registers
+                fp[d] = fp[n] & (op & 0x400000 == 0 ? 0xffffffff : -1)
+                fpHigh[d] = 0
             case _ where op & 0x7ffefc00 == 0x1e220000:
                 let unsigned = op & 0x10000 != 0
                 let value:Float

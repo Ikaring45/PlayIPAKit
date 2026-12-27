@@ -138,6 +138,36 @@ extension UIKitGuest {
     func archiveCall(_ selector:String,_ object:Int,_ kind:String,_ arg:Int) throws -> Bool {
         let writing = kind == "NSKeyedArchiver"
         switch (writing,selector) {
+        case (true,"archivedDataWithRootObject:"), (false,"unarchiveObjectWithData:"):
+            if !writing && (arg == 0 || collection.data[arg]?.isEmpty == true) {
+                cpu.x[0] = 0
+                return true
+            }
+            let coder = try make(kind), root = try make("NSString")
+            stringValues[root] = "root"
+            let saved = cpu.x[3]
+            defer {
+                cpu.x[3] = saved
+                archives.active[coder] = nil
+            }
+            if writing {
+                let data = try make("NSMutableData")
+                collection.data[data] = Data()
+                _ = try archiveCall("initForWritingWithMutableData:",coder,kind,data)
+                cpu.x[3] = root
+                _ = try archiveCall("encodeObject:forKey:",coder,kind,arg)
+                _ = try archiveCall("finishEncoding",coder,kind,0)
+                let copy = try make("NSData")
+                collection.data[copy] = collection.data[data]
+                cpu.x[0] = copy
+            } else {
+                _ = try archiveCall("initForReadingWithData:",coder,kind,arg)
+                _ = try archiveCall("decodeObjectForKey:",coder,kind,root)
+                let value = cpu.x[0]
+                _ = try archiveCall("finishDecoding",coder,kind,0)
+                cpu.x[0] = value
+            }
+            return true
         case (true,"initForWritingWithMutableData:"):
             guard type(arg) == "NSMutableData", archives.active[object] == nil else {
                 throw Stop("書き込み先の可変データが必要です")

@@ -20,6 +20,23 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try g.foundation("initForReadingWithData:",reader,"NSKeyedUnarchiver",data))
     }
 
+    func testFloatRegisterMoves() throws {
+        var data = Data(count:32)
+        for var word:UInt32 in [0x1e204008,0x1e604009,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,12))
+        g.cpu.fp[0] = -1
+        g.cpu.fpHigh[8] = -1
+        g.cpu.fpHigh[9] = -1
+        try g.cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(g.cpu.fp[8],0xffffffff)
+        XCTAssertEqual(g.cpu.fp[9],-1)
+        XCTAssertEqual(g.cpu.fpHigh[8],0)
+        XCTAssertEqual(g.cpu.fpHigh[9],0)
+    }
+
     func testFloatingConditionalCompare() throws {
         func run(_ op:UInt32,_ n:Double,_ m:Double,negative:Bool = false) throws -> Int {
             var data = Data(count:32)

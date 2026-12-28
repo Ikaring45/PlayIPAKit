@@ -115,6 +115,39 @@ final class GuestStringBytesTests: XCTestCase {
         XCTAssertThrowsError(try convert(buffer,-1))
     }
 
+    func testEnumerateDataPassesLiveGuestPointerRangeAndStopFlag() throws {
+        var code = Data(count:32)
+        // Save bytes, range and *stop, then request early termination.
+        for var word:UInt32 in [0xf9001001,0xf9001402,0xf9001803,0x39400085,0xf9001c05,
+                                0x52800025,0x39000085,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { code.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(code)), cpu = g.cpu
+        g.image.segments.append((4096,32,32))
+        let block = try cpu.reserve(64)
+        try cpu.write(block+16,4096,8)
+        for kind in ["NSData","NSMutableData"] {
+            let data = try g.make(kind)
+            g.collection.data[data] = Data([1,2,3])
+            XCTAssertTrue(try g.foundation("bytes",data,kind,0))
+            let ptr = cpu.x[0]
+            if kind == "NSMutableData" { try cpu.write(ptr,9,1) }
+            for i in stride(from:32,to:64,by:8) { try cpu.write(block+i,-1,8) }
+            XCTAssertTrue(try g.foundation("enumerateByteRangesUsingBlock:",data,kind,block))
+            XCTAssertEqual(try cpu.read(block+32,8),ptr)
+            XCTAssertEqual(try cpu.read(ptr,1),kind == "NSData" ? 1 : 9)
+            XCTAssertEqual(try cpu.read(block+40,8),0)
+            XCTAssertEqual(try cpu.read(block+48,8),3)
+            XCTAssertEqual(try cpu.read(block+56,8),0)
+            let empty = try g.make(kind)
+            g.collection.data[empty] = Data()
+            try cpu.write(block+32,-1,8)
+            XCTAssertTrue(try g.foundation("enumerateByteRangesUsingBlock:",empty,kind,block))
+            XCTAssertEqual(try cpu.read(block+32,8),-1)
+            XCTAssertThrowsError(try g.foundation("enumerateByteRangesUsingBlock:",data,kind,0))
+        }
+    }
+
     func testCppComparisonUsesStoredLengthAndUnsignedBytes() throws {
         let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
         let ref = try cpu.reserve(24), bytes = try cpu.reserve(64)

@@ -3,6 +3,24 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestSystemInfoTests: XCTestCase {
+    func testGuestRadioHasNoSubscriberAndKeepsItsOwnDelegate() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let kind = "CTTelephonyNetworkInfo"
+        let first = try g.make(kind), second = try g.make(kind), delegate = try g.make("NSObject")
+        XCTAssertTrue(try g.foundation("setDelegate:",first,kind,delegate))
+        for (obj,result) in [(first,delegate),(second,0)] {
+            XCTAssertTrue(try g.foundation("delegate",obj,kind,0))
+            XCTAssertEqual(g.cpu.x[0],result)
+        }
+        XCTAssertTrue(try g.foundation("setDelegate:",first,kind,0))
+        for name in ["delegate","currentRadioAccessTechnology","serviceCurrentRadioAccessTechnology",
+                     "subscriberCellularProvider","serviceSubscriberCellularProviders","dataServiceIdentifier"] {
+            g.cpu.x[0] = first
+            XCTAssertTrue(try g.foundation(name,first,kind,0))
+            XCTAssertEqual(g.cpu.x[0],0)
+        }
+    }
+
     func testProcessInfoReturnsTheSameVirtualIdentifierAsGetpid() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         try g.dispatch("_getpid")

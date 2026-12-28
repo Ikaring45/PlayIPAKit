@@ -1200,6 +1200,32 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(cpu.x[0],0)
     }
 
+    func testNothrowOperatorsReturnGuestMemoryOrNull() throws {
+        let g = try guest(), cpu = g.cpu
+        for (suffix,alignment) in [("RKSt9nothrow_t",16),("St11align_val_tRKSt9nothrow_t",128)] {
+            for (allocate,release) in [("__Znwm","__ZdlPv"),("__Znam","__ZdaPv")] {
+                cpu.x[0] = 47
+                cpu.x[1] = alignment
+                try g.dispatch(allocate+suffix)
+                let ptr = cpu.x[0]
+                XCTAssertGreaterThanOrEqual(ptr,cpu.heapBase)
+                XCTAssertEqual(ptr % alignment,0)
+                XCTAssertEqual(cpu.allocationSize(ptr),48)
+                try cpu.write(ptr+46,42,1)
+                try g.dispatch(release+suffix)
+                XCTAssertEqual(cpu.allocationSize(ptr),0)
+                let used = cpu.heap.count
+                cpu.x[0] = Int.max
+                try g.dispatch(allocate+suffix)
+                XCTAssertEqual(cpu.x[0],0)
+                XCTAssertEqual(cpu.heap.count,used)
+                try g.dispatch(release+suffix)
+            }
+        }
+        cpu.x[0] = Int.max
+        XCTAssertThrowsError(try g.dispatch("__Znam"))
+    }
+
     func testIdentitySearchUsesReferenceAndAbsoluteIndices() throws {
         let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
         let a = try g.modelText("equal"), b = try g.modelText("equal"), c = try g.modelText("equal")
@@ -3843,6 +3869,16 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(try g.cpu.read(list,8),base+200)
         XCTAssertEqual(try g.cpu.read(list+8,8),0)
         XCTAssertEqual(g.methodHandles[base+200]?.entry,base+320)
+        for marker in [55,77] {
+            g.cpu.x[1] = marker
+            XCTAssertNil(try g.lookupMethod(base+192,"missing"))
+            XCTAssertEqual(g.cpu.x[1],marker)
+            XCTAssertEqual(try g.lookupMethod(base+192,"initialize"),base+320)
+            XCTAssertEqual(g.cpu.x[1],base+256)
+        }
+        g.classes[base+64] = "ExampleMeta"
+        g.addedMethods["ExampleMeta"] = ["initialize":base+400]
+        XCTAssertEqual(try g.method(base+64,"initialize"),base+400)
     }
 
     func testDefaultsDomains() throws {

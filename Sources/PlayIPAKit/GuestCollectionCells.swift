@@ -1,0 +1,198 @@
+import Foundation
+
+extension UIKitGuest {
+    private func collectionPath(_ section:Int,_ item:Int) throws -> Int {
+        guard section >= 0, item >= 0 else { throw Stop("インデックスパスの範囲外") }
+        let path = try make("NSIndexPath")
+        attributes[path] = ["section":section,"item":item]
+        return path
+    }
+
+    func collectionElementMessage(_ selector:String,_ object:Int,_ kind:String,_ arg:Int) throws -> Bool {
+        if kind == "NSIndexPath" {
+            switch selector {
+            case "indexPathForItem:inSection:", "indexPathForRow:inSection:":
+                cpu.x[0] = try collectionPath(cpu.x[3],arg)
+            case "item", "row", "section", "length", "indexAtPosition:":
+                guard let s = attributes[object]?["section"], let i = attributes[object]?["item"] else {
+                    throw Stop("セクションと項目のインデックスパスが必要です")
+                }
+                if selector == "indexAtPosition:" {
+                    guard arg == 0 || arg == 1 else { throw Stop("インデックスパスの範囲外") }
+                    cpu.x[0] = arg == 0 ? s : i
+                } else { cpu.x[0] = selector == "length" ? 2 : (selector == "section" ? s : i) }
+            case "copy", "copyWithZone:": cpu.x[0] = object
+            default: return false
+            }
+            return true
+        }
+        switch selector {
+        case "reuseIdentifier": cpu.x[0] = attributes[object]?["reuseIdentifier"] ?? 0
+        case "contentView" where kind == "UICollectionViewCell":
+            if let content = attributes[object]?["contentView"] { cpu.x[0] = content; return true }
+            let content = try make("UIView")
+            let frame = viewFrames[object] ?? [0,0,0,0]
+            viewFrames[content] = [0,0,frame[2],frame[3]]
+            attributes[content] = ["autoresizingMask":18,"layoutDirty":1]
+            try attachView(content,to:object)
+            attributes[object,default:[:]]["contentView"] = content
+            cpu.x[0] = content
+        default: return false
+        }
+        return true
+    }
+
+    private func isGuestCell(_ object:Int) throws -> Bool {
+        var cls = classIDs[type(object)] ?? object
+        for _ in 0..<64 {
+            if type(cls) == "UICollectionViewCell" { return true }
+            guard classes[cls] != nil else { return false }
+            cls = try image.load(cls &+ 8)
+        }
+        throw Stop("セルの継承上限")
+    }
+
+    private func dequeueGuestCell(_ view:Int,_ identifier:Int,_ path:Int) throws -> Int {
+        let name = try text(identifier)
+        guard let cls = attributes[view]?["reuse:0:"+name], try isGuestCell(cls),
+              let pending = attributes[view]?["pendingPath"], type(path) == "NSIndexPath",
+              attributes[path]?["section"] == attributes[pending]?["section"],
+              attributes[path]?["item"] == attributes[pending]?["item"],
+              let width = attributes[view]?["cellWidth"], let height = attributes[view]?["cellHeight"] else {
+            throw Stop("セルの登録またはインデックスパスが一致しません")
+        }
+        // Allocate a fresh instance. Returning the previous cell would retain
+        // stale subviews unless its reuse lifecycle was also dispatched.
+        if classes[cls] != nil { try initializeClass(cls) }
+        let cell = try make(type(cls))
+        attributes[cell,default:[:]]["reuseIdentifier"] = identifier
+        let fp = cpu.fp, high = cpu.fpHigh
+        defer { cpu.fp = fp; cpu.fpHigh = high }
+        for (i,bits) in [0,0,width,height].enumerated() { cpu.fp[i] = bits; cpu.fpHigh[i] = 0 }
+        try storeViewFrame(cell,kind:"UICollectionViewCell")
+        if let entry = try inheritedMethod(cls,"initWithFrame:",isClass:false) {
+            guard try runBlockHelper(entry,cell,registerSelector("initWithFrame:")) == cell else {
+                throw Stop("セルの初期化に失敗しました")
+            }
+        }
+        return cell
+    }
+
+    func collectionCellsMessage(_ selector:String,_ view:Int,_ arg:Int) throws {
+        switch selector {
+        case "reloadData":
+            try reloadGuestCells(view)
+            cpu.x[0] = 0
+        case "dequeueReusableCellWithReuseIdentifier:forIndexPath:":
+            cpu.x[0] = try dequeueGuestCell(view,arg,cpu.x[3])
+        case "numberOfSections": cpu.x[0] = attributes[view]?["sections"] ?? 0
+        case "numberOfItemsInSection:":
+            guard arg >= 0, arg < (attributes[view]?["sections"] ?? 0) else { throw Stop("セクションの範囲外") }
+            cpu.x[0] = attributes[view]?["items"+String(arg)] ?? 0
+        case "indexPathForCell:":
+            cpu.x[0] = attributes[arg]?["superview"] == view ? (attributes[arg]?["cellPath"] ?? 0) : 0
+        case "cellForItemAtIndexPath:":
+            guard let section = attributes[arg]?["section"], let item = attributes[arg]?["item"] else {
+                throw Stop("セルのインデックスパスがありません")
+            }
+            cpu.x[0] = children[view]?.first { cell in
+                guard let path = attributes[cell]?["cellPath"] else { return false }
+                return attributes[path]?["section"] == section && attributes[path]?["item"] == item
+            } ?? 0
+        case "visibleCells", "indexPathsForVisibleItems":
+            let refs = (children[view] ?? []).compactMap { cell -> Int? in
+                guard let path = attributes[cell]?["cellPath"] else { return nil }
+                return selector == "visibleCells" ? cell : path
+            }
+            guard collection.entries + refs.count <= cpu.objectLimit*8 else { throw Stop("セル一覧の上限") }
+            let list = try make("NSArray")
+            collection.entries += refs.count
+            collection.arrays[list] = refs
+            cpu.x[0] = list
+        default: throw Stop("未対応のセル操作")
+        }
+    }
+
+    // Fixed-size vertical flow. Only visible cells are materialized, and all
+    // titles, images and subviews must come from the guest's own callbacks.
+    private func reloadGuestCells(_ view:Int) throws {
+        guard attributes[view]?["reloading"] == nil else { throw Stop("セル再読み込みの再入") }
+        attributes[view,default:[:]]["reloading"] = 1
+        defer {
+            for key in ["reloading","pendingPath","cellWidth","cellHeight"] { attributes[view]?[key] = nil }
+        }
+        let oldCells = (children[view] ?? []).filter { attributes[$0]?["cellPath"] != nil }
+        for cell in oldCells {
+            detachView(cell)
+            attributes[cell]?["cellPath"] = nil
+        }
+        attributes[view]?["sections"] = 0
+        attributes[view]?["contentSize0"] = 0
+        attributes[view]?["contentSize1"] = 0
+        guard let source = attributes[view]?["dataSource"] else { return }
+        guard let cls = classIDs[type(source)], let layout = attributes[view]?["collectionViewLayout"],
+              try inheritsSuffix(type(layout),"CollectionViewFlowLayout"),
+              (attributes[layout]?["scrollDirection"] ?? 0) == 0 else {
+            throw Stop("ゲストのデータソースと縦方向の Flow Layout が必要です")
+        }
+        func number(_ ref:Int,_ key:String,_ fallback:Double = 0) -> Double {
+            guard let bits = attributes[ref]?[key] else { return fallback }
+            return Double(bitPattern:UInt64(truncatingIfNeeded:bits))
+        }
+        let width = number(layout,"itemSize0",50), height = number(layout,"itemSize1",50)
+        let gap = number(layout,"minimumInteritemSpacing0",10), line = number(layout,"minimumLineSpacing0",10)
+        let insets = (0..<4).map { number(layout,"sectionInset"+String($0)) }
+        let frame = viewFrames[view] ?? [0,0,0,0]
+        let offsetX = number(view,"contentOffset0"), offsetY = number(view,"contentOffset1")
+        guard width > 0, height > 0, line >= 0, gap >= 0, abs(offsetX) < 100000, abs(offsetY) < 100000 else {
+            throw Stop("セルの寸法またはスクロール位置が不正です")
+        }
+        attributes[view]?["cellWidth"] = Int(truncatingIfNeeded:width.bitPattern)
+        attributes[view]?["cellHeight"] = Int(truncatingIfNeeded:height.bitPattern)
+        let sectionSelector = "numberOfSectionsInCollectionView:"
+        var sections = 1
+        if let entry = try inheritedMethod(cls,sectionSelector,isClass:false) {
+            sections = try runBlockHelper(entry,source,registerSelector(sectionSelector),view)
+        }
+        guard (0...64).contains(sections) else { throw Stop("セクション数の上限") }
+        attributes[view]?["sections"] = sections
+        let countSelector = "collectionView:numberOfItemsInSection:"
+        let cellSelector = "collectionView:cellForItemAtIndexPath:"
+        var seen = Set<Int>(), remaining = 4096, total = 0, y = 0.0
+        for section in 0..<sections {
+            guard let countIMP = try inheritedMethod(cls,countSelector,isClass:false) else {
+                throw Stop("データソースに項目数の取得メソッドがありません")
+            }
+            let count = try runBlockHelper(countIMP,source,registerSelector(countSelector),view,section)
+            guard count >= 0, count <= 4096-total else { throw Stop("コレクションの項目数の上限") }
+            total += count
+            attributes[view]?["items"+String(section)] = count
+            var x = insets[1]
+            y += insets[0]
+            for item in 0..<count {
+                if item > 0 && x + width > frame[2] - insets[3] { x = insets[1]; y += height + line }
+                let rect = [x-offsetX,y-offsetY,width,height]
+                x += width + gap
+                guard frame[2] > 0, frame[3] > 0, rect[0] < frame[2], rect[1] < frame[3],
+                      rect[0]+width > 0, rect[1]+height > 0 else { continue }
+                guard seen.count < 128, let entry = try inheritedMethod(cls,cellSelector,isClass:false) else {
+                    throw Stop("セルの表示上限または生成メソッドがありません")
+                }
+                let path = try collectionPath(section,item)
+                attributes[view]?["pendingPath"] = path
+                let cell = try runBlockHelper(entry,source,registerSelector(cellSelector),view,path)
+                attributes[view]?["pendingPath"] = nil
+                guard objects[cell] != nil, try isGuestCell(cell), seen.insert(cell).inserted else {
+                    throw Stop("データソースが無効なセルまたは重複したセルを返しました")
+                }
+                try applyFrame(cell,"UICollectionViewCell",rect,0,&remaining)
+                try attachView(cell,to:view)
+                attributes[cell,default:[:]]["cellPath"] = path
+            }
+            if count > 0 { y += height }
+            y += insets[2]
+        }
+        attributes[view]?["contentSize0"] = Int(truncatingIfNeeded:max(0,frame[2]).bitPattern)
+        attributes[view]?["contentSize1"] = Int(truncatingIfNeeded:max(0,y).bitPattern)
+    }
+}

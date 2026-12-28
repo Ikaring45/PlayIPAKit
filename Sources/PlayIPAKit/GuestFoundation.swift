@@ -241,6 +241,9 @@ extension UIKitGuest {
             if try scrollMessage(selector,object,arg) { return true }
         }
         if kind == "UICollectionView", try collectionViewMessage(selector,object,arg) { return true }
+        if kind == "NSIndexPath" || kind == "UICollectionViewCell" || kind == "UICollectionReusableView" {
+            if try collectionElementMessage(selector,object,kind,arg) { return true }
+        }
         if kind == "UICollectionViewFlowLayout", try flowLayoutMessage(selector,object,arg) { return true }
         if kind == "UIView", try viewAnimation(selector,arg) { return true }
         if kind == "UIImage" || kind == "UIImageView" {
@@ -461,6 +464,19 @@ extension UIKitGuest {
             let value = try selector.hasPrefix("init") ? object : make(kind)
             collection.data[value] = Data(count:size)
             cpu.x[0] = value
+        case ("NSData","enumerateByteRangesUsingBlock:"), ("NSMutableData","enumerateByteRangesUsingBlock:"):
+            guard arg != 0, let bytes = collection.data[object] else { throw Stop("データまたはバイト列挙ブロックがありません") }
+            // Our backing storage is contiguous. Pass the guest pointer and the
+            // NSRange (x2,x3) by value, followed by the caller's BOOL *stop.
+            if !bytes.isEmpty {
+                let entry = try cpu.read(arg &+ 16,8)
+                _ = try foundation("bytes",object,"NSData",0)
+                let ptr = cpu.x[0], stop = try cpu.reserve(1)
+                defer { try? cpu.release(stop) }
+                try cpu.write(stop,0,1)
+                try runBlockHelper(entry,arg,ptr,0,bytes.count,stop)
+            }
+            cpu.x[0] = 0
         case ("NSMutableData","mutableBytes"), ("NSMutableData","bytes"), ("NSMutableData","length"):
             return try foundation(selector == "mutableBytes" ? "bytes" : selector,object,"NSData",arg)
         case ("NSMutableData",_):
@@ -2337,7 +2353,7 @@ extension UIKitGuest {
                 if try foundation("copyWithZone:",value,type(value),0) {
                     items.append(cpu.x[0])
                 } else if let cls = classIDs[type(value)], let imp = try inheritedMethod(cls,"copyWithZone:",isClass:false) {
-                    let copy = try runBlockHelper(imp,value,cpu.x[1],0)
+                    let copy = try runBlockHelper(imp,value,registerSelector("copyWithZone:"),0)
                     guard copy != 0 else { throw Stop("要素のコピー失敗") }
                     items.append(copy)
                 } else { throw Stop("コピーできない要素 " + type(value)) }
@@ -2732,6 +2748,19 @@ extension UIKitGuest {
             attributes[object,default:[:]]["orientationDepth"] = max(0,depth-1)
         case ("UIDevice","isGeneratingDeviceOrientationNotifications"):
             cpu.x[0] = (attributes[object]?["orientationDepth"] ?? 0) > 0 ? 1 : 0
+        // The guest network exposes no SIM, subscriber or cellular radio.
+        // Keep references within this VM; no calls into host CoreTelephony.
+        case ("CTTelephonyNetworkInfo","setDelegate:"):
+            attributes[object,default:[:]]["delegate"] = arg == 0 ? nil : arg
+            cpu.x[0] = 0
+        case ("CTTelephonyNetworkInfo","delegate"):
+            cpu.x[0] = attributes[object]?["delegate"] ?? 0
+        case ("CTTelephonyNetworkInfo","subscriberCellularProvider"),
+             ("CTTelephonyNetworkInfo","serviceSubscriberCellularProviders"),
+             ("CTTelephonyNetworkInfo","currentRadioAccessTechnology"),
+             ("CTTelephonyNetworkInfo","serviceCurrentRadioAccessTechnology"),
+             ("CTTelephonyNetworkInfo","dataServiceIdentifier"):
+            cpu.x[0] = 0
         case ("NSProcessInfo","processInfo"):
             if processInfo == 0 { processInfo = try make(kind) }
             cpu.x[0] = processInfo

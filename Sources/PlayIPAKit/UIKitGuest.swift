@@ -744,8 +744,27 @@ final class UIKitGuest {
         for (i,h) in handles.enumerated() { try cpu.write(result+8*i,h,8) }
         return result
     }
+    // Cache individual immutable image lists, not a class's effective method.
+    // Added/replaced methods and categories still take precedence at each send.
+    private struct MethodLookup:Hashable {
+        let list:Int
+        let selector:String
+    }
+    private var methodCache = [MethodLookup:(entry:Int?,name:Int)]()
+
     func lookupMethod(_ list:Int,_ selector:String) throws -> Int? {
-        try scanMethods(list,selector) { _ in }
+        if list == 0 { return nil }
+        let key = MethodLookup(list:list,selector:selector)
+        if let hit = methodCache[key] {
+            // scanMethods sets _cmd on a hit and leaves it untouched on a miss.
+            if hit.entry != nil { cpu.x[1] = hit.name }
+            return hit.entry
+        }
+        let entry = try scanMethods(list,selector) { _ in }
+        if methodCache.count < 32_768, selector.utf8.count <= 128 {
+            methodCache[key] = (entry,entry == nil ? 0 : cpu.x[1])
+        }
+        return entry
     }
     private func scanMethods(_ list:Int,_ selector:String?,_ emit:(Int) throws -> Void) throws -> Int? {
         if list == 0 { return nil }
@@ -1688,6 +1707,15 @@ final class UIKitGuest {
                     return
                 }
                 if parent != 0, try foundation(selector,object,type(parent),arg) { return }
+                if type(parent) == "NSObject", classes[current] != nil,
+                   selector == "copy" || selector == "mutableCopy" {
+                    // NSObject sends the zoned selector to self. Start lookup
+                    // at the receiver again, even if a superclass sent copy.
+                    cpu.x[1] = try registerSelector(selector + "WithZone:")
+                    cpu.x[2] = 0
+                    try dispatch("_objc_msgSend")
+                    return
+                }
                 if let base = Self.externalParents[type(parent)], try inheritedUIKit(selector,object,base,arg) { return }
             }
             guard ["init","viewDidLoad","viewWillAppear:","viewDidAppear:","viewWillDisappear:","viewDidDisappear:"].contains(selector) else { throw Stop("未対応の super 呼び出し \(selector)") }
@@ -1970,6 +1998,13 @@ final class UIKitGuest {
             try sharedCountCall(symbol,id)
         case "_malloc_size": cpu.x[0] = cpu.allocationSize(id)
         case "__Znwm","__Znam","_malloc": cpu.x[0] = try cpu.reserve(id)
+        case "__ZnwmRKSt9nothrow_t","__ZnamRKSt9nothrow_t":
+            cpu.x[0] = (try? cpu.reserve(id)) ?? 0
+        case "__ZnwmSt11align_val_tRKSt9nothrow_t","__ZnamSt11align_val_tRKSt9nothrow_t":
+            cpu.x[0] = (try? cpu.reserve(id,alignment:cpu.x[1])) ?? 0
+        case "__ZdlPvRKSt9nothrow_t","__ZdaPvRKSt9nothrow_t",
+             "__ZdlPvSt11align_val_tRKSt9nothrow_t","__ZdaPvSt11align_val_tRKSt9nothrow_t":
+            try cpu.release(id)
         case "__ZnwmSt11align_val_t","__ZnamSt11align_val_t":
             cpu.x[0] = try cpu.reserve(id,alignment:cpu.x[1])
         case "__ZdlPvSt11align_val_t","__ZdaPvSt11align_val_t","__ZdlPvmSt11align_val_t","__ZdaPvmSt11align_val_t":
@@ -3222,8 +3257,12 @@ final class UIKitGuest {
                 if let cls = classIDs[kind] {
                     var implementation = try inheritedMethod(cls,selector,isClass:isClass)
                     if implementation == nil, selector == "copy" || selector == "mutableCopy" {
-                        cpu.x[2] = 0
-                        implementation = try inheritedMethod(cls,selector + "WithZone:",isClass:isClass)
+                        let zoned = selector + "WithZone:"
+                        implementation = try inheritedMethod(cls,zoned,isClass:isClass)
+                        if implementation != nil {
+                            cpu.x[1] = try registerSelector(zoned)
+                            cpu.x[2] = 0
+                        }
                     }
                     if let implementation {
                         if !isClass, observation.entries[id] != nil, selector.hasPrefix("set"),

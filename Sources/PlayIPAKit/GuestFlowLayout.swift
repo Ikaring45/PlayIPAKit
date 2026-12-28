@@ -107,6 +107,10 @@ extension UIKitGuest {
 
     func collectionViewMessage(_ selector:String,_ view:Int,_ arg:Int) throws -> Bool {
         switch selector {
+        case "reloadData", "dequeueReusableCellWithReuseIdentifier:forIndexPath:",
+             "cellForItemAtIndexPath:", "indexPathForCell:", "visibleCells", "indexPathsForVisibleItems",
+             "numberOfSections", "numberOfItemsInSection:":
+            try collectionCellsMessage(selector,view,arg)
         case "initWithFrame:collectionViewLayout:", "setCollectionViewLayout:":
             guard objects[arg] != nil, arg != view,
                   try inheritsSuffix(type(arg),"CollectionViewFlowLayout") || inheritsSuffix(type(arg),"CollectionViewLayout"),

@@ -1,4 +1,4 @@
-# PlayIPAKit 0.24
+# PlayIPAKit 0.25
 
 Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命令を解釈して、対応するアプリの画面を表示します。ボタンを押すとゲスト側の処理を実行します。外部ランチャーやゲスト専用の SDK は不要です。汎用の iOS 実行環境としては開発途中です。
 
@@ -11,7 +11,7 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.24.2 以降を選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.25.0 以降を選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 
@@ -66,6 +66,14 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 
 ゲストの端末名とモデルは iPad 固定です。画面寸法は仮想的に390×844ポイント、3倍スケールとし、実機の寸法とは異なります。端末識別子は渡しません。ファイルと設定はセッション内で管理し、App Group は共有しません。Dispatch キューは逐次処理で、実際の並列動作や端末のメモリ状況は再現しません。ゲストの通信は許可したホストへの HTTP・HTTPS に限ります。動画は下記のローカル MP4 に限定しています。
 
+## 0.25 のコピー処理とコレクションビュー
+
+- ゲストが親クラスの `copy` または `mutableCopy` を呼び出すと、NSObject まで到達した場合に元のインスタンスの `copyWithZone:` または `mutableCopyWithZone:` に処理を渡します。親クラスが独自に実装したコピー処理も実行します。
+- UICollectionView の `reloadData` でゲストのデータソースにセクション数・項目数・セルを問い合わせます。登録したセルの `contentView` にゲストが置いたラベルなどを画面に接続します。固定サイズで縦方向に並べたセルが対象です。動的な高さ・独自レイアウト・スクロール操作やセルの再利用には対応していません。
+- 1回の再読み込みで最大64セクション、合計4,096項目、表示範囲内の128セルまで扱います。
+- NSData のバイト列挙ではゲストが確保した領域と範囲をブロックへ渡します。C++ の nothrow 形式のメモリ確保は、ゲストヒープ内で確保できないときに null を返します。
+- CTTelephonyNetworkInfo は携帯回線のない構成として扱います。端末の通信事業者情報は読み取りません。
+
 ## 0.24 の POST とセッション管理
 
 - 地球儀ボタンで許可先を入力すると、GET と HEAD を使用できます。本文を送信するアプリには「POSTも許可」をオンにします。許可は指定したすべてのホストに対して今回の起動中だけ有効です。通常の「実行」ではオフラインに戻ります。
@@ -88,7 +96,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 
 ### POST の動作確認
 
-[Post.ipa](https://github.com/Ikaring45/PlayIPAKit/releases/download/0.24.2/Post.ipa) を取り込み、地球儀ボタンで `httpbin.org` だけを指定します。[サンプル](Examples/Post.m) は固定の15バイト `PlayIPAKit echo` を HTTPS で送信し、返された JSON に同じ値があるかを調べます。実行には外部サービスを使用します。
+[Post.ipa](https://github.com/Ikaring45/PlayIPAKit/releases/download/0.25.0/Post.ipa) を取り込み、地球儀ボタンで `httpbin.org` だけを指定します。[サンプル](Examples/Post.m) は固定の15バイト `PlayIPAKit echo` を HTTPS で送信し、返された JSON に同じ値があるかを調べます。実行には外部サービスを使用します。
 
 | 起動方法 | サンプルの表示 |
 | --- | --- |
@@ -98,7 +106,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 
 ## 外部通信と音声形式
 
-1. [Network.ipa](https://github.com/Ikaring45/PlayIPAKit/releases/download/0.24.2/Network.ipa) を追加し、まず「実行」を押します。通信は既定で無効です。画面に「HTTPS offline」「HTTP offline」と表示されます。
+1. [Network.ipa](https://github.com/Ikaring45/PlayIPAKit/releases/download/0.25.0/Network.ipa) を追加し、まず「実行」を押します。通信は既定で無効です。画面に「HTTPS offline」「HTTP offline」と表示されます。
 2. 画面を閉じ、同じアプリの地球儀ボタンを押します。許可先に `example.com` と入力し「許可して実行」を押してください。許可はその画面のセッションだけに適用されます。次の通常起動はオフラインに戻ります。
 3. [自作サンプル](Examples/Network.m) は HTTPS と HTTP でそれぞれページを要求します。ステータスが200で本文に指定のタイトルがあるときだけ、ゲストの完了ブロックが「Example Domain」と実際の受信バイト数を表示します。サイトの応答は変わることがあります。リダイレクト、通信エラー、[ATS](https://developer.apple.com/documentation/security/preventing-insecure-network-connections) による iOS の平文 HTTP 拒否は別々に表示します。
 

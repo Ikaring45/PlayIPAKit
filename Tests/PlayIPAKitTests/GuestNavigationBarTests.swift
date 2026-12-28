@@ -38,6 +38,9 @@ final class GuestNavigationBarTests:XCTestCase {
         XCTAssertEqual(g.cpu.x[0],42)
         XCTAssertNil(try g.externalCategory("UINavigationController","sampleHeader",isClass:true))
         XCTAssertNil(try g.externalCategory("UIView","sampleHeader",isClass:false))
+        g.categories["UICollectionViewLayout"] = [base]
+        XCTAssertEqual(try g.externalCategory("UICollectionViewFlowLayout","sampleHeader",isClass:false),base+104)
+        XCTAssertNil(try g.externalCategory("UICollectionViewCell","sampleHeader",isClass:false))
         g.categories["UINavigationController"] = [base+32]
         XCTAssertEqual(try g.inheritedMethod(8192,"sampleHeader",isClass:false),base+136)
         g.categories["NSObject"] = [base]

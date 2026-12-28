@@ -199,6 +199,16 @@ extension UIKitGuest {
             throw Stop("アクティブな描画コンテキストがありません")
         }
         switch symbol {
+        case "_CGContextGetCTM":
+            // UIKit image contexts start at the upper left. Report the
+            // complete user-to-device transform in the ARM64 indirect result.
+            let s = canvas.state, scale = canvas.renderer.format.scale
+            let matrix = [s.sx*scale, 0.0, 0.0, -s.sy*scale, s.x*scale,
+                          Double(canvas.renderer.height)-s.y*scale]
+            guard matrix.allSatisfy({ $0.isFinite }) else { throw Stop("描画変換が不正です") }
+            for (i,value) in matrix.enumerated() {
+                try cpu.write(cpu.x[8] &+ (i*8),Int(truncatingIfNeeded:value.bitPattern),8)
+            }
         case "_CGContextSetShouldAntialias": canvas.state.antialias = cpu.x[1] & 255 != 0
         case "_CGContextSetInterpolationQuality":
             let quality = cpu.x[1] & 0xffffffff

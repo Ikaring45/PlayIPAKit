@@ -100,6 +100,41 @@ final class GuestFlowLayoutTests: XCTestCase {
         XCTAssertEqual(try send(g,view,"delegate"),0)
     }
 
+    func testCollectionPanIsAttachedOnceAndInsetUsesFourRegisters() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let view = try g.make("UICollectionView")
+        let pan = try send(g,view,"panGestureRecognizer")
+        XCTAssertEqual(g.type(pan),"UIPanGestureRecognizer")
+        XCTAssertEqual(try send(g,view,"panGestureRecognizer"),pan)
+        XCTAssertEqual(try send(g,pan,"view"),view)
+        XCTAssertEqual(g.gestures[view] ?? [],[pan])
+        try set(g,view,"setContentInset:",[2,15,4,20])
+        XCTAssertEqual(try read(g,view,"contentInset",4),[2,15,4,20])
+        try send(g,view,"setScrollEnabled:",0)
+        XCTAssertEqual(try send(g,view,"isScrollEnabled"),0)
+    }
+
+    func testCollectionViewSettingsAndReuseIdentifiersStayLocal() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let a = try g.make("UICollectionView"), b = try g.make("UICollectionView")
+        XCTAssertEqual(try send(g,a,"isPrefetchingEnabled"),1)
+        try send(g,a,"setPrefetchingEnabled:",0)
+        XCTAssertEqual(try send(g,a,"isPrefetchingEnabled"),0)
+        XCTAssertEqual(try send(g,b,"isPrefetchingEnabled"),1)
+        try send(g,a,"setDragInteractionEnabled:",0)
+        XCTAssertEqual(try send(g,a,"dragInteractionEnabled"),0)
+        XCTAssertEqual(try send(g,b,"dragInteractionEnabled"),1)
+        let name = try g.make("NSString")
+        g.stringValues[name] = "Row"
+        g.image.imports[4096] = "_OBJC_CLASS_$_UICollectionViewCell"
+        g.cpu.x[3] = name
+        try send(g,a,"registerClass:forCellWithReuseIdentifier:",4096)
+        XCTAssertEqual(g.attributes[a]?["reuse:0:Row"],4096)
+        XCTAssertNil(g.attributes[b]?["reuse:0:Row"])
+        try send(g,a,"registerClass:forCellWithReuseIdentifier:",0)
+        XCTAssertNil(g.attributes[a]?["reuse:0:Row"])
+    }
+
     func testFlowLayoutRejectsNonfiniteValuesWithoutPartialChanges() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let id = try layout(g)

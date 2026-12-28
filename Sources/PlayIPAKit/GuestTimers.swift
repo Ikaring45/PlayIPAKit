@@ -13,7 +13,7 @@ extension UIKitGuest {
     func timerCall(_ selector:String,_ object:Int,_ kind:String,_ arg:Int) throws -> Bool {
         switch (kind,selector) {
         case ("NSRunLoop","mainRunLoop"), ("NSRunLoop","currentRunLoop"):
-            let main = selector == "mainRunLoop" || !inBackgroundBlock
+            let main = selector == "mainRunLoop" ? 1 : localThreadID
             if runLoopObjects[main] == nil { runLoopObjects[main] = try make(kind) }
             cpu.x[0] = runLoopObjects[main] ?? 0
         case ("NSRunLoop","getCFRunLoop"):
@@ -21,7 +21,7 @@ extension UIKitGuest {
             if loops[main] == nil { loops[main] = try make("CFRunLoop") }
             cpu.x[0] = loops[main] ?? 0
         case ("NSRunLoop","addTimer:forMode:"):
-            guard runLoopObjects[true] == object, timers[arg] != nil else { throw Stop("メインループのタイマーが必要です") }
+            guard runLoopObjects[1] == object, timers[arg] != nil else { throw Stop("メインループのタイマーが必要です") }
             timers[arg]?.loop = object
         case ("NSTimer","initWithFireDate:interval:target:selector:userInfo:repeats:"),
              ("NSTimer","scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"),

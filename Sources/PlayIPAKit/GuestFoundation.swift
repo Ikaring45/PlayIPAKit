@@ -121,6 +121,9 @@ extension UIKitGuest {
         }
         if kind.hasPrefix("UI"), kind.hasSuffix("GestureRecognizer"),
            try gestureMessage(selector,object,arg) { return true }
+        if kind == "UIScrollView" || kind == "UICollectionView" || kind == "UITableView" {
+            if try scrollMessage(selector,object,arg) { return true }
+        }
         if kind == "UICollectionView", try collectionViewMessage(selector,object,arg) { return true }
         if kind == "UICollectionViewFlowLayout", try flowLayoutMessage(selector,object,arg) { return true }
         if kind == "UIView", try viewAnimation(selector,arg) { return true }
@@ -1258,17 +1261,7 @@ extension UIKitGuest {
             cpu.x[0] = attributes[object]?["name"] ?? 0
         case ("NSLock","lock"), ("NSLock","tryLock"), ("NSLock","unlock"),
              ("NSRecursiveLock","lock"), ("NSRecursiveLock","tryLock"), ("NSRecursiveLock","unlock"):
-            let depth = recursiveLocks[object] ?? 0
-            if selector == "unlock" {
-                guard depth > 0 else { throw Stop("未取得の NSLock") }
-                recursiveLocks[object] = depth-1
-            } else if depth > 0 && kind == "NSLock" {
-                guard selector == "tryLock" else { throw Stop("NSLock の再入") }
-                cpu.x[0] = 0
-            } else {
-                recursiveLocks[object] = depth+1
-                if selector == "tryLock" { cpu.x[0] = 1 }
-            }
+            try recursiveLock(object,lock:selector != "unlock",attempt:selector == "tryLock",recursive:kind == "NSRecursiveLock")
         case ("NSLocale","preferredLanguages"):
             cpu.x[0] = try property(Locale.preferredLanguages)
         case ("NSLocale","currentLocale"),("NSLocale","autoupdatingCurrentLocale"):
@@ -2073,11 +2066,11 @@ extension UIKitGuest {
             }
             cpu.fp[0] = Int(truncatingIfNeeded:time.bitPattern)
         case ("NSThread","currentThread"), ("NSThread","mainThread"):
-            let main = selector == "mainThread" || !inBackgroundBlock
+            let main = selector == "mainThread" ? 1 : localThreadID
             if threads[main] == nil { threads[main] = try make(kind) }
             cpu.x[0] = threads[main] ?? 0
         case ("NSThread","isMainThread"):
-            cpu.x[0] = (threads[true] == object || (objects[object] == nil && !inBackgroundBlock)) ? 1 : 0
+            cpu.x[0] = (threads[1] == object || (objects[object] == nil && !inBackgroundBlock)) ? 1 : 0
         case ("NSThread","name"): cpu.x[0] = attributes[object]?["name"] ?? 0
         case ("NSThread","setName:"): attributes[object,default:[:]]["name"] = arg
         case ("NSThread","threadDictionary"):
@@ -2325,6 +2318,8 @@ extension UIKitGuest {
              ("NSDictionary","keysSortedByValueUsingSelector:"), ("NSMutableDictionary","keysSortedByValueUsingSelector:"),
              ("NSDictionary","allKeys"), ("NSMutableDictionary","allKeys"),
              ("NSDictionary","allValues"), ("NSMutableDictionary","allValues"),
+             ("NSDictionary","objectEnumerator"), ("NSMutableDictionary","objectEnumerator"),
+             ("NSDictionary","keyEnumerator"), ("NSMutableDictionary","keyEnumerator"),
              ("NSDictionary","countByEnumeratingWithState:objects:count:"),
              ("NSMutableDictionary","countByEnumeratingWithState:objects:count:"),
              ("NSHashTable","countByEnumeratingWithState:objects:count:"), ("NSMutableOrderedSet","countByEnumeratingWithState:objects:count:"),
@@ -2375,7 +2370,7 @@ extension UIKitGuest {
                     }
                 }
                 items = try keys.map { key in
-                    if selector == "allValues" { return dict[key] ?? 0 }
+                    if selector == "allValues" || selector == "objectEnumerator" { return dict[key] ?? 0 }
                     if let k = originalKeys[object]?[key] { return k }
                     let k:Int
                     if key.first == "s" { k = try property(String(key.dropFirst())) }
@@ -2385,8 +2380,10 @@ extension UIKitGuest {
                     originalKeys[object,default:[:]][key] = k
                     return k
                 }
-                if byValue || selector.hasPrefix("all") {
-                    let list = try make("NSArray")
+                let iterator = selector.hasSuffix("Enumerator")
+                if byValue || selector.hasPrefix("all") || iterator {
+                    if iterator { try charge(items.count) }
+                    let list = try make(iterator ? "NSEnumerator" : "NSArray")
                     collection.arrays[list] = items
                     cpu.x[0] = list
                     return true
@@ -2647,9 +2644,13 @@ extension UIKitGuest {
             try charge(1)
             collection.arrays[object,default:[]].insert(collectionElement(arg),at:second)
         case ("NSMutableArray","arrayWithArray:"), ("NSArray","arrayWithArray:"),
+             ("NSMutableArray","initWithArray:copyItems:"), ("NSArray","initWithArray:copyItems:"),
              ("NSMutableArray","initWithArray:"), ("NSArray","initWithArray:"):
             let dest = try selector.hasPrefix("init") ? object : make(kind)
-            collection.arrays[dest] = try elements(arg)
+            let values = try elements(arg)
+            try charge(values.count)
+            let copy = selector.hasSuffix("copyItems:") && second & 255 != 0
+            collection.arrays[dest] = try copy ? values.map(copyGuestObject) : values
             cpu.x[0] = dest
         case ("NSMutableArray","addObject:"):
             try charge(1)
@@ -2661,15 +2662,18 @@ extension UIKitGuest {
              ("NSArray","objectAtIndexedSubscript:"), ("NSMutableArray","objectAtIndexedSubscript:"):
             guard let array = collection.arrays[object], array.indices.contains(arg) else { throw Stop("配列の範囲外") }
             cpu.x[0] = array[arg]
-        case ("NSDictionary","initWithDictionary:"), ("NSMutableDictionary","initWithDictionary:"),
+        case ("NSDictionary","initWithDictionary:copyItems:"), ("NSMutableDictionary","initWithDictionary:copyItems:"),
+             ("NSDictionary","initWithDictionary:"), ("NSMutableDictionary","initWithDictionary:"),
              ("NSDictionary","dictionaryWithDictionary:"), ("NSMutableDictionary","dictionaryWithDictionary:"),
              ("NSDictionary","mutableCopy"), ("NSMutableDictionary","mutableCopy"), ("NSMutableDictionary","copy"):
             let copy = selector == "mutableCopy" || selector == "copy"
             let values = collection.dictionaries[copy ? object : arg] ?? [:]
             try charge(values.count)
             let destination = copy ? (selector == "copy" ? "NSDictionary" : "NSMutableDictionary") : kind
-            let id = try selector == "initWithDictionary:" ? object : make(destination)
-            collection.dictionaries[id] = values
+            let id = try selector.hasPrefix("init") ? object : make(destination)
+            let copyItems = selector.hasSuffix("copyItems:") && second & 255 != 0
+            collection.dictionaries[id] = try copyItems ? values.mapValues(copyGuestObject) : values
+            originalKeys[id] = originalKeys[copy ? object : arg]
             cpu.x[0] = id
         case ("NSDictionary","dictionaryWithObjectsAndKeys:"), ("NSMutableDictionary","dictionaryWithObjectsAndKeys:"),
              ("NSDictionary","initWithObjectsAndKeys:"), ("NSMutableDictionary","initWithObjectsAndKeys:"),

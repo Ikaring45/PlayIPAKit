@@ -3,6 +3,45 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestAnyArrayTests: XCTestCase {
+    func testDictionaryKeyAndObjectEnumeratorsHaveSeparateCursors() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let map = try g.make("NSMutableDictionary")
+        g.collection.dictionaries[map] = ["sb":2,"sa":1]
+        XCTAssertTrue(try g.foundation("objectEnumerator",map,"NSMutableDictionary",0))
+        let values = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("keyEnumerator",map,"NSMutableDictionary",0))
+        let keys = g.cpu.x[0]
+        for index in 0..<2 {
+            XCTAssertTrue(try g.foundation("nextObject",values,"NSEnumerator",0))
+            XCTAssertEqual(g.cpu.x[0],index+1)
+            XCTAssertTrue(try g.foundation("nextObject",keys,"NSEnumerator",0))
+            XCTAssertEqual(try g.text(g.cpu.x[0]),["a","b"][index])
+        }
+        XCTAssertTrue(try g.foundation("nextObject",values,"NSEnumerator",0))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testArrayAndDictionaryCopyItemsKeepOrCopyImmediateChildren() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let child = try g.make("NSMutableArray"), leaf = try g.make("NSString")
+        g.collection.arrays[child] = [leaf]
+        let source = try g.make("NSArray"), dictionary = try g.make("NSDictionary")
+        g.collection.arrays[source] = [child]
+        g.collection.dictionaries[dictionary] = ["skey":child]
+        for flag in [0,1] {
+            let array = try g.make("NSArray"), result = try g.make("NSDictionary")
+            g.cpu.x[3] = flag
+            XCTAssertTrue(try g.foundation("initWithArray:copyItems:",array,"NSArray",source))
+            XCTAssertEqual(g.cpu.x[0],array)
+            XCTAssertTrue(try g.foundation("initWithDictionary:copyItems:",result,"NSDictionary",dictionary))
+            XCTAssertEqual(g.cpu.x[0],result)
+            for value in [g.collection.arrays[array]?.first ?? 0,g.collection.dictionaries[result]?["skey"] ?? 0] {
+                XCTAssertEqual(value == child,flag == 0)
+                XCTAssertEqual(g.collection.arrays[value] ?? [],[leaf])
+            }
+        }
+    }
+
     private func guest() throws -> UIKitGuest {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         g.image.imports[4096] = "_$sypN"

@@ -60,6 +60,51 @@ extension UIKitGuest {
         return true
     }
 
+    func scrollMessage(_ selector:String,_ view:Int,_ arg:Int) throws -> Bool {
+        if selector == "panGestureRecognizer" {
+            if let pan = attributes[view]?[selector] { cpu.x[0] = pan; return true }
+            let pan = try make("UIPanGestureRecognizer")
+            try setGesture(pan,on:view,adding:true)
+            attributes[view,default:[:]][selector] = pan
+            cpu.x[0] = pan
+            return true
+        }
+        let setting = selector.hasPrefix("set") && selector.hasSuffix(":")
+        let field = setting ? selector.dropFirst(3).prefix(1).lowercased() + selector.dropFirst(4).dropLast() : selector
+        let initial:Int
+        switch field {
+        case "isDragging","isTracking","isDecelerating","isZooming":
+            guard !setting else { return false }
+            cpu.x[0] = 0
+            return true
+        case "isScrollEnabled": cpu.x[0] = attributes[view]?["scrollEnabled"] ?? 1; return true
+        case "isPagingEnabled": cpu.x[0] = attributes[view]?["pagingEnabled"] ?? 0; return true
+        case "scrollEnabled","bounces","showsHorizontalScrollIndicator","showsVerticalScrollIndicator",
+             "scrollsToTop","canCancelContentTouches","delaysContentTouches": initial = 1
+        case "pagingEnabled","alwaysBounceHorizontal","alwaysBounceVertical",
+             "contentInsetAdjustmentBehavior","keyboardDismissMode","indicatorStyle": initial = 0
+        case "contentInset","scrollIndicatorInsets","verticalScrollIndicatorInsets","horizontalScrollIndicatorInsets",
+             "contentOffset","contentSize":
+            let n = field.hasSuffix("Inset") || field.hasSuffix("Insets") ? 4 : 2
+            if setting {
+                let valid = cpu.fp.prefix(n).allSatisfy { Double(bitPattern:UInt64(bitPattern:Int64($0))).isFinite }
+                guard valid else { throw Stop("スクロール領域が不正です") }
+                for i in 0..<n { attributes[view,default:[:]][field+String(i)] = cpu.fp[i] }
+                attributes[view,default:[:]]["layoutDirty"] = 1
+            } else {
+                for i in 0..<n {
+                    cpu.fp[i] = attributes[view]?[field+String(i)] ?? 0
+                    cpu.fpHigh[i] = 0
+                }
+            }
+            return true
+        default: return false
+        }
+        if setting { attributes[view,default:[:]][field] = arg }
+        else { cpu.x[0] = attributes[view]?[field] ?? initial }
+        return true
+    }
+
     func collectionViewMessage(_ selector:String,_ view:Int,_ arg:Int) throws -> Bool {
         switch selector {
         case "initWithFrame:collectionViewLayout:", "setCollectionViewLayout:":
@@ -76,10 +121,29 @@ extension UIKitGuest {
             attributes[view,default:[:]]["collectionViewLayout"] = arg
             attributes[arg,default:[:]]["collectionView"] = view
             invalidateFlowLayout(arg)
-        case "setDelegate:", "setDataSource:", "setPrefetchDataSource:":
+        case "setPrefetchingEnabled:", "setAllowsSelection:", "setAllowsMultipleSelection:", "setDragInteractionEnabled:":
+            let field = selector.dropFirst(3).prefix(1).lowercased() + selector.dropFirst(4).dropLast()
+            attributes[view,default:[:]][field] = arg & 255 == 0 ? 0 : 1
+        case "isPrefetchingEnabled": cpu.x[0] = attributes[view]?["prefetchingEnabled"] ?? 1
+        case "allowsSelection","dragInteractionEnabled": cpu.x[0] = attributes[view]?[selector] ?? 1
+        case "allowsMultipleSelection": cpu.x[0] = attributes[view]?[selector] ?? 0
+        case "registerClass:forCellWithReuseIdentifier:", "registerClass:forSupplementaryViewOfKind:withReuseIdentifier:":
+            let cell = selector.hasPrefix("registerClass:forCell")
+            let name = try text(cpu.x[cell ? 3 : 4])
+            let kind = cell ? "" : try text(cpu.x[3])
+            guard !name.isEmpty, !kind.isEmpty || cell, name.utf8.count <= 512, kind.utf8.count <= 512,
+                  arg == 0 || classes[arg] != nil || image.imports[arg]?.hasPrefix("_OBJC_CLASS_$_") == true else {
+                throw Stop("再利用ビューの登録が不正です")
+            }
+            let key = "reuse:\(kind.utf8.count):" + kind + name
+            guard arg == 0 || attributes[view]?[key] != nil || (attributes[view]?.count ?? 0) < 1024 else {
+                throw Stop("再利用ビューの登録上限")
+            }
+            attributes[view,default:[:]][key] = arg == 0 ? nil : arg
+        case "setDelegate:", "setDataSource:", "setPrefetchDataSource:", "setDragDelegate:", "setDropDelegate:":
             let key = selector.dropFirst(3).prefix(1).lowercased() + selector.dropFirst(4).dropLast()
             attributes[view,default:[:]][key] = arg == 0 ? nil : arg
-        case "collectionViewLayout", "delegate", "dataSource", "prefetchDataSource":
+        case "collectionViewLayout", "delegate", "dataSource", "prefetchDataSource", "dragDelegate", "dropDelegate":
             cpu.x[0] = attributes[view]?[selector] ?? 0
         default: return false
         }

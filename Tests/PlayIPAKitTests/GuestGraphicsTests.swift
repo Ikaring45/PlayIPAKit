@@ -64,6 +64,47 @@ final class GuestGraphicsTests:XCTestCase {
         XCTAssertEqual(g.cpu.x[0],ref)
     }
 
+    func testUIKitCTMIndirectResultTracksScaleTranslationAndRestore() throws {
+        let (g,_) = try example()
+        let cpu = g.cpu, result = try g.cpu.reserve(64)+8
+        cpu.x[0] = 0
+        cpu.fp[0] = Int(9.0.bitPattern)
+        cpu.fp[1] = Int(7.0.bitPattern)
+        cpu.fp[2] = Int(2.0.bitPattern)
+        try g.dispatch("_UIGraphicsBeginImageContextWithOptions")
+        try g.dispatch("_UIGraphicsGetCurrentContext")
+        let context = cpu.x[0]
+        func call(_ symbol:String) throws {
+            cpu.x[0] = context
+            try g.dispatch(symbol)
+        }
+        func matrix() throws -> [Double] {
+            // ARM64 returns the six CGFloat values in the buffer passed in x8.
+            for i in -1...6 { try cpu.write(result+i*8,0x5a5a,8) }
+            cpu.x[8] = result
+            try call("_CGContextGetCTM")
+            XCTAssertEqual(try cpu.read(result-8,8),0x5a5a)
+            XCTAssertEqual(try cpu.read(result+48,8),0x5a5a)
+            return try (0..<6).map { i in
+                Double(bitPattern:UInt64(truncatingIfNeeded:try cpu.read(result+i*8,8)))
+            }
+        }
+        let initial:[Double] = [2,0,0,-2,0,14]
+        XCTAssertEqual(try matrix(),initial)
+        try call("_CGContextSaveGState")
+        cpu.fp[0] = Int(1.5.bitPattern)
+        cpu.fp[1] = Int(0.5.bitPattern)
+        try call("_CGContextScaleCTM")
+        XCTAssertEqual(try matrix(),[3,0,0,-1,0,14])
+        cpu.fp[0] = Int(truncatingIfNeeded:(-2.0).bitPattern)
+        cpu.fp[1] = Int(3.0.bitPattern)
+        try call("_CGContextTranslateCTM")
+        XCTAssertEqual(try matrix(),[3,0,0,-1,-6,11])
+        try call("_CGContextRestoreGState")
+        XCTAssertEqual(try matrix(),initial)
+        try g.dispatch("_UIGraphicsEndImageContext")
+    }
+
     func testContextNestingAndMasking() throws {
         let (g,_) = try example()
         func start() throws -> Int {

@@ -71,7 +71,7 @@ final class UIKitGuest {
     var loopObservers = [Int:[Int]]()
     func notifyRunLoop(_ activity:Int) throws {
         if activity == 4 { try runTimers(now:Date().timeIntervalSinceReferenceDate) }
-        guard let main = loops[true] else { return }
+        guard let main = loops[1] else { return }
         let registers = cpu.x
         defer { cpu.x = registers }
         let entries = loopObservers[main,default:[]].sorted { (observers[$0]?.order ?? 0) < (observers[$1]?.order ?? 0) }
@@ -85,11 +85,11 @@ final class UIKitGuest {
             try cpu.execute(observer.callback,call:dispatch)
         }
     }
-    var loops = [Bool:Int]()
+    var loops = [Int:Int]()
     var timers = [Int:GuestTimer]()
-    var runLoopObjects = [Bool:Int]()
-    var tls = [Bool:Int]()
-    var threads = [Bool:Int]()
+    var runLoopObjects = [Int:Int]()
+    var tls = [Int:Int]()
+    var threads = [Int:Int]()
     var exceptionMessages = [Int:String]()
     var initializing = Set<Int>()
     var exitHandlers = [(Int,Int)]()
@@ -255,15 +255,27 @@ final class UIKitGuest {
     }
     private var delayed = [(deadline:Int,item:WorkItem)]()
     var timerSources = Set<Int>()
+    var hasQueueTimers:Bool { !delayed.isEmpty || !timerSources.isEmpty }
+    var pendingWorkCount:Int { pendingBlocks.count }
+    var nextQueueDeadline:Int? {
+        var next = delayed.filter { !$0.item.main }.map { $0.deadline }.min()
+        for id in timerSources where timerDue(id,by:Int.max) {
+            if let state = attributes[id], let deadline = state["deadline"],
+               image.imports[state["queue"] ?? 0] != "__dispatch_main_q" {
+                next = min(next ?? deadline,deadline)
+            }
+        }
+        return next
+    }
     private func timerDue(_ source:Int,by tick:Int) -> Bool {
         guard let state = attributes[source], state["depth"] == 0, state["handler"] != nil,
               let deadline = state["deadline"] else { return false }
         return deadline <= tick
     }
-    var hasTimedWork:Bool { !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil } }
+    var hasTimedWork:Bool { workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil } }
     func workIsDue(now:Double) -> Bool {
-        let tick = Int(clamping:DispatchTime.now().uptimeNanoseconds)
-        return delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
+        let tick = scheduler.now
+        return workerDue(by:tick) || delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
             timers.values.contains { $0.loop != nil && $0.deadline <= now }
     }
     func dueWork(now:Int) throws {
@@ -294,7 +306,7 @@ final class UIKitGuest {
         guard let state = attributes[id], let entry = state["reachHandler"],
               let queue = state["reachQueue"] ?? state["reachLoop"] else { return }
         guard pendingBlocks.count < 256 else { throw Stop("通信状態通知の上限") }
-        let main = image.imports[queue] == "__dispatch_main_q" || queue == loops[true]
+        let main = image.imports[queue] == "__dispatch_main_q" || queue == loops[1]
         pendingBlocks.append(.init(entry,id,main,queues[queue] ?? "guest.reachability",nil,0,queue))
     }
     private var pathUpdates = [Int:Int]()
@@ -319,7 +331,8 @@ final class UIKitGuest {
         }
     }
     func drainBlocks() throws {
-        if !delayed.isEmpty || !timerSources.isEmpty { try dueWork(now:Int(clamping:DispatchTime.now().uptimeNanoseconds)) }
+        for _ in 0..<scheduler.order.count { if try !runWorker() { break } }
+        if !delayed.isEmpty || !timerSources.isEmpty { try dueWork(now:scheduler.now) }
         // Sample pressure against the guest heap quota, not the host process.
         let percent = cpu.heap.count*100/cpu.heapLimit
         let event = percent >= 95 ? 4 : (percent >= 80 ? 2 : 1)
@@ -383,11 +396,11 @@ final class UIKitGuest {
         }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc
         let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
-        let bindings = taskBindings, keys = threadKeys
+        let bindings = taskBindings, keys = threadValues
         defer {
             waitingQueues.remove(waitingID)
             currentQueue = caller; currentQueueLabel = label; inBackgroundBlock = background
-            taskBindings = bindings; threadKeys = keys
+            taskBindings = bindings; threadValues = keys.filter { threadKeys[$0.key] != nil }
             cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high; cpu.pc = pc
             (cpu.zero,cpu.negative,cpu.carry,cpu.overflow) = flags
         }
@@ -417,7 +430,7 @@ final class UIKitGuest {
             currentQueueLabel = item.label
             inBackgroundBlock = true
             taskBindings = []
-            threadKeys = keys.mapValues { (value:0,destructor:$0.destructor) }
+            threadValues = [:]
             cpu.x = Array(repeating:0,count:32)
             cpu.fp = cpu.x; cpu.fpHigh = cpu.x
             cpu.x[31] = (registers[31]-256) & ~15
@@ -439,13 +452,14 @@ final class UIKitGuest {
     }
     var semaphores = [Int:GuestSemaphore]()
     var groups = [Int:Int]()
-    // One interpreted thread per guest. No guest thread exit callbacks run on the host.
+    let scheduler = GuestScheduler()
     var taskDefaults = [Int:Int]()
     var taskBindings = [(key:Int,value:Int)]()
-    var threadKeys = [Int:(value:Int,destructor:Int)]()
+    var threadKeys = [Int:Int]()
+    var threadValues = [Int:Int]()
     var anonymousRegions = [Int:Int]()
     var conditionVariables = Set<Int>()
-    private var initializingOnce = Set<Int>()
+    private var initializingOnce = [Int:Int]()
     var mutexDepth = [Int:Int]()
     private var mutexAttributes = [Int:Int]()
     private var recursiveMutexes = Set<Int>()
@@ -747,6 +761,10 @@ final class UIKitGuest {
         "UIViewController":"UIResponder","UINavigationController":"UIViewController",
         "UITabBarController":"UIViewController","UITableViewController":"UIViewController",
         "UICollectionViewController":"UIViewController","UICollectionView":"UIScrollView",
+        "UICollectionViewFlowLayout":"UICollectionViewLayout","UICollectionViewLayout":"NSObject",
+        "UICollectionViewCell":"UICollectionReusableView","UICollectionReusableView":"UIView",
+        "UICollectionViewLayoutAttributes":"NSObject","UICollectionViewLayoutInvalidationContext":"NSObject",
+        "UICollectionViewFlowLayoutInvalidationContext":"UICollectionViewLayoutInvalidationContext",
         "UITableView":"UIScrollView","UIResponder":"NSObject","CALayer":"NSObject"
     ]) { existing,_ in existing }
 
@@ -1067,7 +1085,7 @@ final class UIKitGuest {
         }
         return String(decoding:name,as:UTF8.self)
     }
-    private func copyGuestObject(_ ref:Int) throws -> Int {
+    func copyGuestObject(_ ref:Int) throws -> Int {
         if ref == 0 { return 0 }
         if blockCounts[ref] != nil || (ref >= cpu.low && ref < cpu.low + cpu.stack.count) {
             return try copyGuestBlock(ref).1
@@ -1094,6 +1112,10 @@ final class UIKitGuest {
             try sql.call(String(symbol.dropFirst(9)),cpu)
             return
         }
+        if symbol.hasPrefix("_pthread_") || symbol == "_sched_yield" {
+            cpu.frameworkCalls[symbol,default:0] += 1
+            if try threadAttributeCall(symbol) || guestThreadCall(symbol) { return }
+        }
         let id = cpu.x[0], arg = cpu.x[2]
         let kind = type(id)
         if symbol.hasPrefix("_objc_msgSend") || symbol.hasPrefix("_objc_alloc") ||
@@ -1118,7 +1140,7 @@ final class UIKitGuest {
         case "_UIGraphicsBeginImageContextWithOptions", "_UIGraphicsBeginImageContext",
              "_CGContextSetShouldAntialias", "_CGContextSetAllowsAntialiasing",
              "_CGContextSetInterpolationQuality", "_CGContextGetInterpolationQuality",
-             "_CGContextTranslateCTM", "_CGContextScaleCTM", "_CGContextClipToMask",
+             "_CGContextGetCTM", "_CGContextTranslateCTM", "_CGContextScaleCTM", "_CGContextClipToMask",
              "_CGContextDrawImage", "_CGImageGetWidth", "_CGImageGetHeight",
              "_CGContextSetRGBFillColor", "_CGContextSetGrayFillColor",
              "_UIGraphicsGetImageFromCurrentImageContext", "_UIGraphicsEndImageContext",
@@ -1568,7 +1590,7 @@ final class UIKitGuest {
         case "_CFRunLoopRemoveObserver": loopObservers[id]?.removeAll { $0 == cpu.x[1] }
         case "_CFRunLoopObserverInvalidate": observers.removeValue(forKey:id)
         case "_CFRunLoopGetMain","_CFRunLoopGetCurrent":
-            let main = symbol == "_CFRunLoopGetMain" || !inBackgroundBlock
+            let main = symbol == "_CFRunLoopGetMain" ? 1 : localThreadID
             if loops[main] == nil { loops[main] = try make("CFRunLoop") }
             cpu.x[0] = loops[main] ?? 0
         case "_CFBundleGetMainBundle":
@@ -1766,6 +1788,12 @@ final class UIKitGuest {
             guard initializing.remove(id) != nil else { throw Stop("静的初期化の順序不正") }
             try cpu.write(id,symbol.hasSuffix("release") ? 1 : 0,1)
         case "___cxa_atexit","_atexit","__tlv_atexit":
+            if symbol == "__tlv_atexit", let thread = scheduler.active {
+                guard thread.tlvHandlers.count < 16384 else { throw Stop("スレッド終了処理の上限") }
+                thread.tlvHandlers.append((id,cpu.x[1]))
+                cpu.x[0] = 0
+                return
+            }
             guard exitHandlers.count < 16384 else { throw Stop("終了処理の上限") }
             exitHandlers.append((id,symbol == "_atexit" ? 0 : cpu.x[1]))
             cpu.x[0] = 0
@@ -1816,8 +1844,15 @@ final class UIKitGuest {
                   entry >= text.address, entry <= text.address+text.size-4 else {
                 throw Stop("pthread_once の初期化関数が不正です")
             }
-            guard initializingOnce.insert(id).inserted else { throw Stop("pthread_once の再入") }
-            defer { initializingOnce.remove(id) }
+            if let owner = initializingOnce[id] {
+                guard owner != threadID else { throw Stop("pthread_once の再入") }
+                try awaitThreadOperation { guest in
+                    try guest.cpu.read(id &+ 8,8) == -1 ? 0 : nil
+                }
+                return
+            }
+            initializingOnce[id] = threadID
+            defer { initializingOnce[id] = nil; scheduler.needsPoll = true }
             try runBlockHelper(entry,0,0)
             try cpu.write(id &+ 8,-1,8)
             try cpu.write(id,0x4f4e4345,8)
@@ -1826,11 +1861,8 @@ final class UIKitGuest {
             guard id != 0, cpu.x[1] == 0, conditionVariables.count < 65536 else { throw Stop("未対応の pthread_cond 属性") }
             conditionVariables.insert(id)
             cpu.x[0] = 0
-        case "_pthread_cond_destroy","_pthread_cond_signal","_pthread_cond_broadcast":
-            // There are no waiting threads in a single-thread guest.
-            guard conditionVariables.contains(id) else { throw Stop("未登録の pthread_cond") }
-            if symbol == "_pthread_cond_destroy" { conditionVariables.remove(id) }
-            cpu.x[0] = 0
+        case "_pthread_cond_destroy","_pthread_cond_signal","_pthread_cond_broadcast","_pthread_cond_wait":
+            try conditionCall(symbol,id)
         case "_pthread_mutexattr_init":
             guard id != 0 else { cpu.x[0] = 22; return }
             guard mutexAttributes.count < 4096 else { cpu.x[0] = 12; return }
@@ -1877,81 +1909,86 @@ final class UIKitGuest {
                 guard depth == 0 else { cpu.x[0] = 16; return }
                 try cpu.write(id,0,8)
                 mutexDepth[id] = nil
+                scheduler.mutexOwner[id] = nil
                 recursiveMutexes.remove(id)
                 checkedMutexes.remove(id)
             case "_pthread_mutex_unlock":
                 if depth == 0, checkedMutexes.contains(id) || recursiveMutexes.contains(id) { cpu.x[0] = 1; return }
                 guard depth > 0 else { throw Stop("未取得の pthread_mutex") }
+                guard scheduler.mutexOwner[id] == threadID else { cpu.x[0] = 1; return }
                 mutexDepth[id] = depth-1
+                if depth == 1 {
+                    scheduler.mutexOwner[id] = nil
+                    scheduler.needsPoll = true
+                }
             default:
+                let owner = threadID
+                if depth > 0 && scheduler.mutexOwner[id] != owner {
+                    if symbol == "_pthread_mutex_trylock" { cpu.x[0] = 16; return }
+                    try awaitThreadOperation { guest in
+                        guard guest.mutexDepth[id] == 0 else { return nil }
+                        guest.scheduler.mutexOwner[id] = owner
+                        guest.mutexDepth[id] = 1
+                        return 0
+                    }
+                    return
+                }
                 if depth > 0 && !recursiveMutexes.contains(id) {
                     if symbol == "_pthread_mutex_trylock" { cpu.x[0] = 16; return }
                     if checkedMutexes.contains(id) { cpu.x[0] = 11; return }
                     throw Stop("pthread_mutex の再入")
                 }
+                scheduler.mutexOwner[id] = owner
                 mutexDepth[id] = depth+1
             }
             cpu.x[0] = 0
         case "_pthread_main_np": cpu.x[0] = inBackgroundBlock ? 0 : 1
-        case "_pthread_self":
-            cpu.x[0] = 1
-        case "_pthread_threadid_np":
-            guard id == 0 || id == 1 else { cpu.x[0] = 3; return }
-            try cpu.write(cpu.x[1],1,8)
-            cpu.x[0] = 0
+        case "_pthread_self": cpu.x[0] = threadID
         case "_pthread_key_create":
             guard let key = (1...1024).first(where:{ threadKeys[$0] == nil }) else { cpu.x[0] = 35; return }
             try cpu.write(id,key,8)
-            threadKeys[key] = (0,cpu.x[1])
+            threadKeys[key] = cpu.x[1]
             cpu.x[0] = 0
         case "_pthread_key_delete":
             cpu.x[0] = threadKeys.removeValue(forKey:id) == nil ? 22 : 0
+            threadValues[id] = nil
+            for t in scheduler.workers.values { t.specific[id] = nil }
         case "_pthread_setspecific":
             guard threadKeys[id] != nil else { cpu.x[0] = 22; return }
-            threadKeys[id]?.value = cpu.x[1]
+            threadValues[id] = cpu.x[1]
             cpu.x[0] = 0
         case "_pthread_getspecific":
-            cpu.x[0] = threadKeys[id]?.value ?? 0
+            cpu.x[0] = threadValues[id] ?? 0
         case "__ZNSt3__115recursive_mutexC1Ev","__ZNSt3__115recursive_mutexC2Ev":
             guard id != 0, recursiveLocks.count < 65536, recursiveLocks[id] == nil else { throw Stop("再帰 mutex の初期化エラー") }
             recursiveLocks[id] = 0
         case "__ZNSt3__115recursive_mutex4lockEv","__ZNSt3__115recursive_mutex8try_lockEv",
              "__ZNSt3__115recursive_mutex6unlockEv","__ZNSt3__115recursive_mutexD1Ev","__ZNSt3__115recursive_mutexD2Ev":
             guard let depth = recursiveLocks[id] else { throw Stop("未初期化の再帰 mutex") }
-            if symbol.contains("unlock") {
-                guard depth > 0 else { throw Stop("未取得の再帰 mutex") }
-                recursiveLocks[id] = depth-1
-            } else if symbol.contains("D1") || symbol.contains("D2") {
+            if symbol.contains("D1") || symbol.contains("D2") {
                 guard depth == 0 else { throw Stop("使用中の再帰 mutex") }
                 recursiveLocks[id] = nil
             } else {
-                recursiveLocks[id] = depth+1
-                if symbol.contains("try_lock") { cpu.x[0] = 1 }
+                try recursiveLock(id,lock:!symbol.contains("unlock"),attempt:symbol.contains("try_lock"),recursive:true)
             }
         case "__ZNSt3__15mutex4lockEv","__ZNSt3__15mutex8try_lockEv","__ZNSt3__15mutex6unlockEv",
              "__ZNSt3__15mutexD1Ev","__ZNSt3__15mutexD2Ev":
             if symbol.contains("unlock") {
-                guard locks.remove(id) != nil else { throw Stop("未取得の mutex") }
+                try unlockShared(id)
             } else if symbol.contains("D1") || symbol.contains("D2") {
                 guard !locks.contains(id) else { throw Stop("使用中の mutex") }
             } else {
-                let success = locks.insert(id).inserted
-                if symbol.contains("try_lock") { cpu.x[0] = success ? 1 : 0 }
-                else if !success { throw Stop("mutex の再入") }
+                try lockShared(id,attempt:symbol.contains("try_lock"))
             }
         case "_os_unfair_lock_assert_owner","_os_unfair_lock_assert_not_owner":
-            guard id != 0, id & 3 == 0, locks.contains(id) == (symbol == "_os_unfair_lock_assert_owner") else {
+            guard id != 0, id & 3 == 0, (scheduler.mutexOwner[id] == threadID) == (symbol == "_os_unfair_lock_assert_owner") else {
                 throw Stop("ゲストのロック所有状態が不一致")
             }
         case "_os_unfair_lock_lock", "_os_unfair_lock_trylock", "_os_unfair_lock_unlock":
             guard id != 0, id & 3 == 0 else { throw Stop("無効なロック") }
             if symbol == "_os_unfair_lock_unlock" {
-                guard locks.remove(id) != nil else { throw Stop("未取得のロック") }
-            } else {
-                let acquired = locks.insert(id).inserted
-                if symbol == "_os_unfair_lock_trylock" { cpu.x[0] = acquired ? 1 : 0 }
-                else if !acquired { throw Stop("再入ロックは未対応です") }
-            }
+                try unlockShared(id)
+            } else { try lockShared(id,attempt:symbol == "_os_unfair_lock_trylock") }
         case "_semaphore_create","_semaphore_signal","_semaphore_wait","_semaphore_timedwait","_semaphore_destroy":
             try machSemaphoreCall(symbol)
         case "_dispatch_semaphore_create","_dispatch_semaphore_signal","_dispatch_semaphore_wait":
@@ -2008,7 +2045,7 @@ final class UIKitGuest {
             cpu.x[0] = source
         case "_dispatch_source_set_timer":
             guard timerSources.contains(id), cpu.x[1] >= -1, arg >= -1 else { throw Stop("未対応のタイマー時刻") }
-            let start = cpu.x[1] == 0 ? Int(clamping:DispatchTime.now().uptimeNanoseconds) : cpu.x[1]
+            let start = cpu.x[1] == 0 ? scheduler.now : cpu.x[1]
             attributes[id]?["deadline"] = start == -1 ? nil : start
             attributes[id]?["interval"] = arg
             attributes[id]?["data"] = 0
@@ -2053,7 +2090,7 @@ final class UIKitGuest {
         case "_dispatch_time":
             if id == -1 { cpu.x[0] = -1; return }
             guard id >= 0 else { throw Stop("未対応の Dispatch 時刻") }
-            let base = id == 0 ? Int(clamping:DispatchTime.now().uptimeNanoseconds) : id
+            let base = id == 0 ? scheduler.now : id
             let (time,overflow) = base.addingReportingOverflow(cpu.x[1])
             cpu.x[0] = overflow ? -1 : max(1,time)
         case "_dispatch_after":
@@ -2357,15 +2394,15 @@ final class UIKitGuest {
             let size = max(data?.size ?? 0,(bss?.address ?? base)-base + (bss?.size ?? 0))
             let offset = try image.load(id &+ 16)
             guard offset >= 0, offset < size, size <= 1<<20 else { throw Stop("スレッド変数の範囲外") }
-            if tls[inBackgroundBlock] == nil {
+            if tls[localThreadID] == nil {
                 let storage = try cpu.reserve(size)
                 for i in stride(from:0,to:data?.size ?? 0,by:8) {
                     let width = min(8,(data?.size ?? 0)-i)
                     try cpu.write(storage+i,image.load(base+i,width),width)
                 }
-                tls[inBackgroundBlock] = storage
+                tls[localThreadID] = storage
             }
-            cpu.x[0] = (tls[inBackgroundBlock] ?? 0) + offset
+            cpu.x[0] = (tls[localThreadID] ?? 0) + offset
         case "_uname":
             // Five 256-byte utsname fields. Keep hostname and version private.
             // A Windows probe has no iOS device model.
@@ -2411,7 +2448,7 @@ final class UIKitGuest {
         case "__ZNSt3__16chrono12system_clock3nowEv":
             cpu.x[0] = Int(Date().timeIntervalSince1970 * 1_000_000)
         case "__ZNSt3__16chrono12steady_clock3nowEv":
-            cpu.x[0] = Int(truncatingIfNeeded:DispatchTime.now().uptimeNanoseconds)
+            cpu.x[0] = scheduler.now
         case "_getenv":
             // The guest starts with an empty environment. No host variables are shared.
             cpu.x[0] = 0
@@ -2562,7 +2599,7 @@ final class UIKitGuest {
             #else
             switch clock {
             case 0: ns = Int(Date().timeIntervalSince1970 * 1_000_000_000)
-            case 4,5,6,8,9: ns = Int(clamping:DispatchTime.now().uptimeNanoseconds)
+            case 4,5,6,8,9: ns = scheduler.now
             default: throw Stop("未対応のクロック種別")
             }
             #endif
@@ -2609,7 +2646,7 @@ final class UIKitGuest {
         case "_CACurrentMediaTime":
             cpu.fp[0] = Int(truncatingIfNeeded:ProcessInfo.processInfo.systemUptime.bitPattern)
         case "_mach_absolute_time","_mach_continuous_time","_mach_approximate_time","_mach_continuous_approximate_time":
-            cpu.x[0] = Int(truncatingIfNeeded:DispatchTime.now().uptimeNanoseconds)
+            cpu.x[0] = scheduler.now
         case "_mach_task_self": cpu.x[0] = guestTask.name
         case "_mach_port_allocate","_mach_port_insert_right","_mach_port_deallocate",
              "_mach_port_mod_refs","_mach_port_destroy","_mach_port_type":

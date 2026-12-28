@@ -49,7 +49,43 @@ final class GuestCPU {
         // Never reuse guest pointers within the same session.
         guard address == 0 || allocations.removeValue(forKey:address) != nil else { throw Stop("無効なメモリ解放") }
     }
-    let low = 0x700000000
+    // Each live stack occupies an isolated 16 MiB address slot. The rest
+    // of the slot stays unmapped, including the guard below the stack.
+    private(set) var low = 0x700000000
+    private var parkedStacks = [Int:Data]()
+    func newStack(_ base:Int,size:Int) {
+        parkedStacks[base] = Data(count:size)
+    }
+    func releaseStack(_ base:Int) { parkedStacks.removeValue(forKey:base) }
+
+    struct Registers {
+        var x = [Int](repeating:0,count:32)
+        var fp = [Int](repeating:0,count:32)
+        var high = [Int](repeating:0,count:32)
+        var pc = 0, base = 0
+        var zero = false, negative = false, carry = false, overflow = false
+        var continuation:Int?
+    }
+    func exchange(_ state:inout Registers) throws {
+        guard let next = parkedStacks.removeValue(forKey:state.base) else { throw Stop("スレッドのスタックがありません") }
+        parkedStacks[low] = stack
+        stack = next
+        swap(&low,&state.base)
+        swap(&x,&state.x)
+        swap(&fp,&state.fp)
+        swap(&fpHigh,&state.high)
+        swap(&pc,&state.pc)
+        swap(&zero,&state.zero)
+        swap(&negative,&state.negative)
+        swap(&carry,&state.carry)
+        swap(&overflow,&state.overflow)
+        swap(&continuation,&state.continuation)
+        // Another guest thread can modify memory before we resume.
+        reservation = nil
+    }
+    var nextThreadTick = Int.max
+    var onThreadTick:(() throws -> Void)?
+    private(set) var atWorkerRoot = false
     let executionLimit:Int
     let objectLimit:Int
     let heapLimit:Int
@@ -106,6 +142,14 @@ final class GuestCPU {
             for i in 0..<size { v |= Int(stack[a-low+i]) << (i*8) }
             return v
         }
+        // A pointer passed between threads may address the caller's stack.
+        if a >= 0x700000000, let other = parkedStacks[a & ~0xffffff] {
+            let offset = a & 0xffffff
+            guard offset <= other.count-size else { throw Stop("スタック外の読み込み") }
+            var v = 0
+            for i in 0..<size { v |= Int(other[offset+i]) << (8*i) }
+            return v
+        }
         if size == 4, let offset = ivarOffsets[a] { return offset }
         let info = isCrashInfo(a,size)
         if info || isGlobal(a,size) {
@@ -136,6 +180,12 @@ final class GuestCPU {
             for i in 0..<size {
                 globals[(a+i)>>12]?.values[(a+i)&4095] = UInt16((v >> (i*8)) & 255)
             }
+            return
+        }
+        if a >= 0x700000000, let bytes = parkedStacks[a & ~0xffffff]?.count {
+            let offset = a & 0xffffff
+            guard offset <= bytes-size else { throw Stop("スタック外への書き込み") }
+            for i in 0..<size { parkedStacks[a & ~0xffffff]?[offset+i] = UInt8(truncatingIfNeeded:v >> (i*8)) }
             return
         }
         guard a >= low && a <= low+stack.count-size else { throw Stop("スタック外への書き込み") }
@@ -198,7 +248,20 @@ final class GuestCPU {
     func execute(_ entry: Int, call: (String) throws -> Void) throws {
         pc = entry
         x[30] = 0
+        try resume(worker:false,call:call)
+    }
+
+    // A worker can pause only between instructions in its outer interpreter.
+    // Nested guest calls must return to the Swift helper that made them.
+    func resume(worker:Bool,call:(String) throws -> Void) throws {
+        let previous = atWorkerRoot
+        atWorkerRoot = worker
+        defer { atWorkerRoot = previous }
         while pc != 0 {
+            if steps >= nextThreadTick {
+                if worker { return }
+                if low == 0x700000000 { try onThreadTick?() }
+            }
             steps += 1
             if startup {
                 guard steps <= 32_000_000 else { throw Stop("初期化の3200万命令上限") }

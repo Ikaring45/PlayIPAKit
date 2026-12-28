@@ -1,0 +1,386 @@
+import Foundation
+import XCTest
+@testable import PlayIPAKit
+
+final class GuestThreadTests: XCTestCase {
+    private let entry = 4096
+
+    private func guest(_ code:[UInt32],imports:[String] = []) throws -> UIKitGuest {
+        var data = Data(count:32)
+        for word in code {
+            withUnsafeBytes(of:word.littleEndian) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        let size = code.count*4
+        g.image.segments.append((entry,32,size))
+        g.image.sections["__text"] = (entry,size)
+        for (index,name) in imports.enumerated() { g.image.imports[entry+size+4*index] = name }
+        return g
+    }
+
+    private func pthread(_ g:UIKitGuest,_ operation:String,_ arguments:Int...) throws -> Int {
+        for (i,value) in arguments.enumerated() { g.cpu.x[i] = value }
+        try g.dispatch("_pthread_" + operation)
+        return g.cpu.x[0]
+    }
+
+    private func create(_ g:UIKitGuest,_ argument:Int) throws -> Int {
+        let slot = try g.cpu.reserve(16)
+        try g.cpu.write(slot,-1,8)
+        try g.cpu.write(slot+8,0x1234,8)
+        XCTAssertEqual(try pthread(g,"create",slot,0,entry,argument),0)
+        let child = try g.cpu.read(slot,8)
+        XCTAssertNotEqual(child,0)
+        XCTAssertEqual(try g.cpu.read(slot+8,8),0x1234)
+        return child
+    }
+
+    private func join(_ g:UIKitGuest,_ child:Int) throws -> Int {
+        let slot = try g.cpu.reserve(16)
+        try g.cpu.write(slot+8,0x5678,8)
+        XCTAssertEqual(try pthread(g,"join",child,slot),0)
+        XCTAssertEqual(try g.cpu.read(slot+8,8),0x5678)
+        return try g.cpu.read(slot,8)
+    }
+
+    func testGuestThreadArgumentsSharedWritesAndFullWidthReturnPointers() throws {
+        // Load argument[0], write its successor into argument[1] and return &argument[1].
+        let g = try guest([0xf9400009,0x91000529,0xf9000409,0x91002000,0xd65f03c0])
+        let a = try g.cpu.reserve(16), b = try g.cpu.reserve(16)
+        try g.cpu.write(a,0x100000010,8)
+        try g.cpu.write(b,89,8)
+        let first = try create(g,a), second = try create(g,b)
+        XCTAssertNotEqual(first,second)
+        let resultB = try join(g,second)
+        let resultA = try join(g,first)
+        XCTAssertEqual(resultA,a+8)
+        XCTAssertEqual(resultB,b+8)
+        XCTAssertEqual(try g.cpu.read(a+8,8),0x100000011)
+        XCTAssertEqual(try g.cpu.read(b+8,8),90)
+    }
+
+    func testGuestThreadIdentityAndCallerStackAndRegisterIsolation() throws {
+        // Save x19/LR, capture SP, pthread_self and pthread_main_np, clear v4,
+        // then restore the child's frame and return the argument.
+        let g = try guest([
+            0xa9bf7bf3,0xaa0003f3,0x910003e9,0xf9000269,
+            0x94000008,0xf9000660,0x94000007,0xf9000a60,
+            0x4f00e404,0xaa1303e0,0xa8c17bf3,0xd65f03c0
+        ],imports:["_pthread_self","_pthread_main_np"])
+        let cpu = g.cpu, argument = try cpu.reserve(24)
+        let parent = try pthread(g,"self")
+        XCTAssertEqual(try pthread(g,"main_np"),1)
+        let sp = cpu.x[31]
+        try cpu.write(sp-16,0x23456789,8)
+        try cpu.write(sp-8,0x789abcde,8)
+        try cpu.write(argument+16,-1,8)
+        cpu.pc = 120
+        cpu.x[19] = 321
+        cpu.x[30] = 456
+        cpu.fp[4] = 314
+        cpu.fpHigh[4] = 159
+        let child = try create(g,argument)
+        XCTAssertEqual(try join(g,child),argument)
+        let childSP = try cpu.read(argument,8)
+        XCTAssertTrue(childSP != 0 && childSP & 15 == 0)
+        XCTAssertNotEqual(child,parent)
+        XCTAssertEqual(try cpu.read(argument+8,8),child)
+        XCTAssertEqual(try cpu.read(argument+16,8),0)
+        XCTAssertEqual(cpu.x[31],sp)
+        XCTAssertEqual(try cpu.read(sp-16,8),0x23456789)
+        XCTAssertEqual(try cpu.read(sp-8,8),0x789abcde)
+        XCTAssertEqual(cpu.pc,120)
+        XCTAssertEqual(cpu.x[19],321)
+        XCTAssertEqual(cpu.x[30],456)
+        XCTAssertEqual(cpu.fp[4],314)
+        XCTAssertEqual(cpu.fpHigh[4],159)
+        XCTAssertEqual(try pthread(g,"self"),parent)
+        XCTAssertEqual(try pthread(g,"main_np"),1)
+    }
+
+    func testGuestThreadSharesTLSKeyButStartsWithIndependentValue() throws {
+        // Read and record the initial value, set a child-specific pointer,
+        // record the status, and return pthread_getspecific(key).
+        let g = try guest([
+            0xa9bf7bf3,0xaa0003f3,0xf9400260,0x9400000a,0xf9000660,
+            0xf9400260,0xf9400a61,0x94000007,0xf9000e60,
+            0xf9400260,0x94000003,0xa8c17bf3,0xd65f03c0
+        ],imports:["_pthread_getspecific","_pthread_setspecific"])
+        let cpu = g.cpu, argument = try cpu.reserve(32)
+        let parentValue = try cpu.reserve(8), childValue = try cpu.reserve(8)
+        XCTAssertEqual(try pthread(g,"key_create",argument,0),0)
+        let key = try cpu.read(argument,8)
+        XCTAssertEqual(try pthread(g,"setspecific",key,parentValue),0)
+        try cpu.write(argument+8,-1,8)
+        try cpu.write(argument+16,childValue,8)
+        try cpu.write(argument+24,-1,8)
+        let child = try create(g,argument)
+        XCTAssertEqual(try join(g,child),childValue)
+        XCTAssertEqual(try cpu.read(argument+8,8),0)
+        XCTAssertEqual(try cpu.read(argument+24,8),0)
+        XCTAssertEqual(try pthread(g,"getspecific",key),parentValue)
+        XCTAssertEqual(try pthread(g,"key_delete",key),0)
+    }
+
+    func testGuestThreadKeyDestructorRunsOnceWithChildValue() throws {
+        let g = try guest([
+            // Tail-call pthread_setspecific(argument[0], argument[1]).
+            0xf9400401,0xf9400000,0x14000005,
+            // Destructor at entry+12 increments the supplied counter.
+            0xf9400009,0x91000529,0xf9000009,0xd65f03c0
+        ],imports:["_pthread_setspecific"])
+        let cpu = g.cpu, argument = try cpu.reserve(32)
+        let childCounter = argument+16, parentCounter = argument+24
+        XCTAssertEqual(try pthread(g,"key_create",argument,entry+12),0)
+        let key = try cpu.read(argument,8)
+        try cpu.write(argument+8,childCounter,8)
+        XCTAssertEqual(try pthread(g,"setspecific",key,parentCounter),0)
+        let child = try create(g,argument)
+        XCTAssertEqual(try join(g,child),0)
+        XCTAssertEqual(try cpu.read(childCounter,8),1)
+        XCTAssertEqual(try cpu.read(parentCounter,8),0)
+        XCTAssertEqual(try pthread(g,"getspecific",key),parentCounter)
+        XCTAssertEqual(try pthread(g,"key_delete",key),0)
+    }
+
+    func testGuestPthreadExitReturnsPointerWithoutFallingThrough() throws {
+        // pthread_exit(argument+8) must skip the store and ordinary return.
+        let g = try guest([
+            0xa9bf7bf3,0xaa0003f3,0x91002000,0x94000005,
+            0xf9000260,0xd2800000,0xa8c17bf3,0xd65f03c0
+        ],imports:["_pthread_exit"])
+        let argument = try g.cpu.reserve(16)
+        try g.cpu.write(argument,77,8)
+        let child = try create(g,argument)
+        XCTAssertEqual(try join(g,child),argument+8)
+        XCTAssertEqual(try g.cpu.read(argument,8),77)
+    }
+
+    private func waitingGuest(_ wait:String) throws -> UIKitGuest {
+        // x19 points into the parent's stack: semaphore, progress, wait result.
+        // Increment progress once before waiting, then save the return status
+        // and increment again using the value the parent left while suspended.
+        try guest([
+            0xa9bf7bf3,0xaa0003f3,0xf9400669,0x91000529,0xf9000669,
+            0xf9400260,0x92800001,0x94000008,
+            0xf9000a60,0xf9400669,0x91000529,0xf9000669,
+            0xaa1303e0,0xa8c17bf3,0xd65f03c0
+        ],imports:[wait])
+    }
+
+    func testParentInterpreterSchedulesTwoComputeBoundChildrenBeforeJoining() throws {
+        // Each child decrements x9 in a flags-dependent loop, stores zero
+        // through x0, then returns. The parent executes no scheduling calls.
+        let worker:[UInt32] = [0xd2817709,0xf1000529,0x54ffffe1,0xf9000009,0xd65f03c0]
+        let g = try guest(worker + [UInt32](repeating:0xd503201f,count:4200) + [0xd65f03c0])
+        let a = try g.cpu.reserve(16)
+        try g.cpu.write(a,-1,8)
+        try g.cpu.write(a+8,-1,8)
+        let first = try create(g,a), second = try create(g,a+8)
+        try g.cpu.execute(entry+worker.count*4,call:g.dispatch)
+        XCTAssertTrue((g.scheduler.workers[first]?.slices ?? 0) > 1)
+        XCTAssertTrue((g.scheduler.workers[second]?.slices ?? 0) > 0)
+        XCTAssertEqual(try g.cpu.read(a,8),-1)
+        XCTAssertEqual(try join(g,first),a)
+        XCTAssertEqual(try join(g,second),a+8)
+        XCTAssertEqual(try g.cpu.read(a,8),0)
+        XCTAssertEqual(try g.cpu.read(a+8,8),0)
+    }
+
+    func testJoinAdvancesIdleGuestToChildSemaphoreTimeout() throws {
+        // child reads the semaphore and absolute timeout, tail-calls wait.
+        let g = try guest([0xf9400401,0xf9400000,0x14000001],imports:["_dispatch_semaphore_wait"])
+        let arg = try g.cpu.reserve(16)
+        g.cpu.x[0] = 0
+        try g.dispatch("_dispatch_semaphore_create")
+        let sem = g.cpu.x[0], deadline = g.scheduler.now + 30_000_000_000
+        try g.cpu.write(arg,sem,8)
+        try g.cpu.write(arg+8,deadline,8)
+        let child = try create(g,arg)
+        XCTAssertEqual(try join(g,child),1)
+        XCTAssertTrue(g.scheduler.now >= deadline)
+        g.cpu.x[0] = sem
+        try g.dispatch("_dispatch_semaphore_signal")
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testGuestThreadRejectsBadAttributesAndReclaimsDetachedStack() throws {
+        let g = try guest([0xd65f03c0])
+        let slot = try g.cpu.reserve(8), attr = try g.cpu.reserve(64)
+        XCTAssertEqual(try pthread(g,"create",slot,attr,entry,0),22)
+        XCTAssertEqual(try pthread(g,"create",slot,0,entry+4,0),22)
+        XCTAssertEqual(g.scheduler.stackBytes,0)
+        XCTAssertEqual(try pthread(g,"attr_init",attr),0)
+        XCTAssertEqual(try pthread(g,"attr_setdetachstate",attr,2),0)
+        XCTAssertEqual(try pthread(g,"create",slot,attr,entry,0),0)
+        let handle = try g.cpu.read(slot,8)
+        XCTAssertEqual(try pthread(g,"join",handle,0),22)
+        XCTAssertTrue(try g.runWorker())
+        XCTAssertEqual(g.scheduler.stackBytes,0)
+        XCTAssertEqual(try pthread(g,"join",handle,0),3)
+    }
+
+    func testMachSemaphoreResumesChildAtInstructionAfterWait() throws {
+        let g = try waitingGuest("_semaphore_wait"), cpu = g.cpu
+        let sp = cpu.x[31], argument = sp-32
+        cpu.x[31] = argument
+        defer { cpu.x[31] = sp }
+        try cpu.write(argument,0,8)
+        try cpu.write(argument+8,0,8)
+        try cpu.write(argument+16,-1,8)
+        cpu.x[0] = g.guestTask.name
+        cpu.x[1] = argument
+        cpu.x[2] = 0
+        cpu.x[3] = 0
+        try g.dispatch("_semaphore_create")
+        XCTAssertEqual(cpu.x[0],0)
+        let port = try cpu.read(argument,4)
+        let child = try create(g,argument)
+        XCTAssertTrue(try g.runWorker())
+        XCTAssertTrue(g.scheduler.workers[child]?.wait != nil)
+        XCTAssertEqual(try cpu.read(argument+8,8),1)
+        XCTAssertEqual(try cpu.read(argument+16,8),-1)
+        XCTAssertEqual(try g.runWorker(),false)
+        try cpu.write(argument+8,40,8)
+        cpu.x[0] = port
+        try g.dispatch("_semaphore_signal")
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertTrue(try g.runWorker())
+        XCTAssertEqual(try cpu.read(argument+8,8),41)
+        XCTAssertEqual(try cpu.read(argument+16,8),0)
+        XCTAssertEqual(try join(g,child),argument)
+        XCTAssertEqual(cpu.x[31],argument)
+        cpu.x[0] = port
+        cpu.x[1] = 0
+        try g.dispatch("_semaphore_timedwait")
+        XCTAssertEqual(cpu.x[0],49)
+    }
+
+    func testTwoParkedDispatchWorkersWakeInSignalOrder() throws {
+        let g = try waitingGuest("_dispatch_semaphore_wait"), cpu = g.cpu
+        let sp = cpu.x[31], a = sp-64, b = sp-32
+        cpu.x[31] = a
+        defer { cpu.x[31] = sp }
+        for argument in [a,b] {
+            cpu.x[0] = 0
+            try g.dispatch("_dispatch_semaphore_create")
+            try cpu.write(argument,cpu.x[0],8)
+            try cpu.write(argument+8,0,8)
+            try cpu.write(argument+16,-1,8)
+        }
+        let first = try create(g,a), second = try create(g,b)
+        XCTAssertTrue(try g.runWorker())
+        XCTAssertTrue(try g.runWorker())
+        for (child,argument) in [(first,a),(second,b)] {
+            XCTAssertTrue(g.scheduler.workers[child]?.wait != nil)
+            XCTAssertEqual(try cpu.read(argument+8,8),1)
+            XCTAssertEqual(try cpu.read(argument+16,8),-1)
+        }
+        func wake(_ argument:Int) throws {
+            cpu.x[0] = try cpu.read(argument,8)
+            try g.dispatch("_dispatch_semaphore_signal")
+            XCTAssertTrue(cpu.x[0] != 0)
+            XCTAssertTrue(try g.runWorker())
+            XCTAssertEqual(try cpu.read(argument+8,8),2)
+            XCTAssertEqual(try cpu.read(argument+16,8),0)
+        }
+        try wake(b)
+        XCTAssertEqual(try join(g,second),b)
+        XCTAssertTrue(g.scheduler.workers[first]?.wait != nil)
+        XCTAssertEqual(try cpu.read(a+8,8),1)
+        XCTAssertEqual(try cpu.read(a+16,8),-1)
+        try wake(a)
+        XCTAssertEqual(try join(g,first),a)
+        XCTAssertEqual(try cpu.read(b+8,8),2)
+        XCTAssertEqual(cpu.x[31],a)
+    }
+
+    func testContendedGuestMutexParksUntilOwnerUnlocks() throws {
+        // Record trylock, lock and unlock statuses at offsets 8, 16 and 24.
+        let g = try guest([
+            0xa9bf7bf3,0xaa0003f3,0xf9400260,0x9400000b,0xf9000660,
+            0xf9400260,0x94000009,0xf9000a60,
+            0xf9400260,0x94000007,0xf9000e60,
+            0xaa1303e0,0xa8c17bf3,0xd65f03c0
+        ],imports:["_pthread_mutex_trylock","_pthread_mutex_lock","_pthread_mutex_unlock"])
+        let cpu = g.cpu, mutex = try cpu.reserve(64), argument = try cpu.reserve(32)
+        try cpu.write(argument,mutex,8)
+        for offset in [8,16,24] { try cpu.write(argument+offset,-1,8) }
+        XCTAssertEqual(try pthread(g,"mutex_init",mutex,0),0)
+        XCTAssertEqual(try pthread(g,"mutex_lock",mutex),0)
+        let child = try create(g,argument)
+        XCTAssertTrue(try g.runWorker())
+        XCTAssertTrue(g.scheduler.workers[child]?.wait != nil)
+        XCTAssertEqual(try cpu.read(argument+8,8),16)
+        XCTAssertEqual(try cpu.read(argument+16,8),-1)
+        XCTAssertEqual(try g.runWorker(),false)
+        XCTAssertEqual(try pthread(g,"mutex_unlock",mutex),0)
+        XCTAssertEqual(try join(g,child),argument)
+        XCTAssertEqual(try cpu.read(argument+16,8),0)
+        XCTAssertEqual(try cpu.read(argument+24,8),0)
+        XCTAssertEqual(try pthread(g,"mutex_trylock",mutex),0)
+        XCTAssertEqual(try pthread(g,"mutex_unlock",mutex),0)
+        XCTAssertEqual(try pthread(g,"mutex_destroy",mutex),0)
+    }
+
+    private func conditionFixture(_ g:UIKitGuest) throws -> (Int,Int,Int) {
+        let mutex = try g.cpu.reserve(64), condition = try g.cpu.reserve(64)
+        let argument = try g.cpu.reserve(40)
+        try g.cpu.write(argument,mutex,8)
+        try g.cpu.write(argument+8,condition,8)
+        for offset in [16,24,32] { try g.cpu.write(argument+offset,-1,8) }
+        XCTAssertEqual(try pthread(g,"mutex_init",mutex,0),0)
+        XCTAssertEqual(try pthread(g,"cond_init",condition,0),0)
+        return (mutex,condition,argument)
+    }
+
+    func testSignalledConditionReacquiresMutexBeforeReturning() throws {
+        // Lock, wait on the condition, then yield while owning the mutex so
+        // the parent can test ownership before the worker unlocks and exits.
+        let g = try guest([
+            0xa9bf7bf3,0xaa0003f3,0xf9400260,0x9400000d,0xf9000a60,
+            0xf9400660,0xf9400261,0x9400000a,0xf9000e60,0x94000009,
+            0xf9400260,0x94000008,0xf9001260,
+            0xaa1303e0,0xa8c17bf3,0xd65f03c0
+        ],imports:["_pthread_mutex_lock","_pthread_cond_wait","_pthread_yield_np","_pthread_mutex_unlock"])
+        let (mutex,condition,argument) = try conditionFixture(g)
+        let child = try create(g,argument)
+        XCTAssertTrue(try g.runWorker())
+        XCTAssertTrue(g.scheduler.workers[child]?.wait != nil)
+        XCTAssertEqual(try g.cpu.read(argument+16,8),0)
+        XCTAssertEqual(try pthread(g,"cond_destroy",condition),16)
+        XCTAssertEqual(try pthread(g,"mutex_trylock",mutex),0)
+        XCTAssertEqual(try pthread(g,"cond_signal",condition),0)
+        XCTAssertEqual(try g.runWorker(),false)
+        XCTAssertEqual(try g.cpu.read(argument+24,8),-1)
+        XCTAssertEqual(try pthread(g,"mutex_unlock",mutex),0)
+        XCTAssertTrue(try g.runWorker())
+        XCTAssertEqual(try g.cpu.read(argument+24,8),0)
+        XCTAssertEqual(try g.cpu.read(argument+32,8),-1)
+        XCTAssertEqual(try pthread(g,"mutex_trylock",mutex),16)
+        XCTAssertEqual(try pthread(g,"mutex_unlock",mutex),1)
+        XCTAssertEqual(try join(g,child),argument)
+        XCTAssertEqual(try g.cpu.read(argument+32,8),0)
+        XCTAssertEqual(try pthread(g,"cond_destroy",condition),0)
+        XCTAssertEqual(try pthread(g,"mutex_destroy",mutex),0)
+    }
+
+    func testChildCannotWaitOnOrUnlockParentsMutex() throws {
+        // The child attempts both operations without acquiring the mutex.
+        let g = try guest([
+            0xa9bf7bf3,0xaa0003f3,0xf9400660,0xf9400261,0x94000007,
+            0xf9000a60,0xf9400260,0x94000005,0xf9000e60,
+            0xa8c17bf3,0xd65f03c0
+        ],imports:["_pthread_cond_wait","_pthread_mutex_unlock"])
+        let (mutex,condition,argument) = try conditionFixture(g)
+        XCTAssertEqual(try pthread(g,"mutex_lock",mutex),0)
+        let child = try create(g,argument)
+        XCTAssertEqual(try join(g,child),1)
+        XCTAssertEqual(try g.cpu.read(argument+16,8),1)
+        XCTAssertEqual(try g.cpu.read(argument+24,8),1)
+        XCTAssertEqual(try pthread(g,"mutex_destroy",mutex),16)
+        XCTAssertEqual(try pthread(g,"mutex_unlock",mutex),0)
+        XCTAssertEqual(try pthread(g,"cond_destroy",condition),0)
+        XCTAssertEqual(try pthread(g,"mutex_destroy",mutex),0)
+    }
+}

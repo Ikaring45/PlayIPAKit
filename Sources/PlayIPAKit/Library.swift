@@ -86,10 +86,10 @@ struct Library: Sendable {
                         version: info["CFBundleShortVersionString"] as? String ?? "–", bundle: bundle, executable: file, date: Date())
         return item
     }
-    func run(_ item: Item, input: UInt32, allowedHosts:Set<String> = []) throws -> Frame {
-        try GuestWorker.run(item) { try self.start($0,input:input,allowedHosts:allowedHosts) }
+    func run(_ item: Item, input: UInt32, allowedHosts:Set<String> = [], allowPOST:Bool = false) throws -> Frame {
+        try GuestWorker.run(item) { try self.start($0,input:input,allowedHosts:allowedHosts,allowPOST:allowPOST) }
     }
-    private func start(_ item: Item, input: UInt32, allowedHosts:Set<String>) throws -> Frame {
+    private func start(_ item: Item, input: UInt32, allowedHosts:Set<String>, allowPOST:Bool) throws -> Frame {
         let archive = try Archive(url: folder(item.id).appendingPathComponent("app.ipa"), accessMode: .read)
         guard let slash = item.executable.lastIndex(of:"/") else { throw Stop("実行ファイル名が不正です") }
         let folder = String(item.executable[...slash])
@@ -126,7 +126,7 @@ struct Library: Sendable {
             }
         }
         let bundles = try Self.resources(archive,folder:folder,languages:languages)
-        return try Interpreter.run(read(archive,item.executable,limit:256<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate,info:info ?? [:],bundles:bundles,localized:localized,allowedHosts:allowedHosts) { relative in
+        return try Interpreter.run(read(archive,item.executable,limit:256<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate,info:info ?? [:],bundles:bundles,localized:localized,allowedHosts:allowedHosts,allowPOST:allowPOST) { relative in
             let path = folder+"Frameworks/"+relative
             guard archive[path] != nil else { return nil }
             return try read(archive,path,limit:64<<20)

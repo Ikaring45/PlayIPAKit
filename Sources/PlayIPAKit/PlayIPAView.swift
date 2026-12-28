@@ -11,7 +11,7 @@ public struct PlayIPAView: View {
     @State private var output: Output?
     @State private var input = 0
     @State private var networkItem:Item?
-    @State private var approvedLaunch:(Item,Set<String>)?
+    @State private var approvedLaunch:(Item,Set<String>,Bool)?
 
     public init() {}
     private var library: Library {
@@ -74,13 +74,13 @@ public struct PlayIPAView: View {
             }
         }
         .sheet(item:$networkItem,onDismiss:{
-            if let (item,hosts) = approvedLaunch {
+            if let (item,hosts,post) = approvedLaunch {
                 approvedLaunch = nil
-                launch(item,hosts:hosts)
+                launch(item,hosts:hosts,allowPOST:post)
             }
         }) { item in
-            NetworkGrant(item:item) { hosts in
-                approvedLaunch = (item,hosts)
+            NetworkGrant(item:item) { hosts,post in
+                approvedLaunch = (item,hosts,post)
                 networkItem = nil
             }
         }
@@ -145,11 +145,11 @@ public struct PlayIPAView: View {
         } message: { Text(message ?? "") }
     }
 
-    @MainActor private func launch(_ item:Item,hosts:Set<String>) {
+    @MainActor private func launch(_ item:Item,hosts:Set<String>,allowPOST:Bool = false) {
         let store = library, seed = UInt32(input)
         perform {
             let frame = try await Task.detached(priority:.userInitiated) {
-                try store.run(item,input:seed,allowedHosts:hosts)
+                try store.run(item,input:seed,allowedHosts:hosts,allowPOST:allowPOST)
             }.value
             output = Output(id:UUID(),name:item.name,frame:frame)
         }
@@ -167,7 +167,8 @@ public struct PlayIPAView: View {
 
 private struct NetworkGrant: View {
     let item:Item
-    let approve:(Set<String>) -> Void
+    let approve:(Set<String>,Bool) -> Void
+    @State private var allowPOST = false
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
     private var names:Set<String> {
@@ -197,8 +198,10 @@ private struct NetworkGrant: View {
                     Text("信頼する公開サイトのホスト名をカンマ区切りで最大12件入力してください。サブドメインは個別に指定します。")
                 }
                 Section {
-                    Text("このIPAは許可した宛先へURLやヘッダーを送信できます。GETとHEADだけを許可します。HTTPは暗号化されず、iOSで拒否される場合があります。")
-                    Button("許可して実行") { approve(names) }.disabled(!valid)
+                    Toggle("POSTも許可", isOn:$allowPOST)
+                    Text(allowPOST ? "このIPAは指定先に本文を送信できます。個人情報を含む場合や、サーバー上のデータを変更する場合があります。信頼できるIPAと宛先に限ってください。" : "GETとHEADのみ許可します。URLや一部のヘッダーが送信されます。")
+                    Text("HTTPは暗号化されず、iOSで拒否される場合があります。")
+                    Button("許可して実行") { approve(names,allowPOST) }.disabled(!valid)
                 }
             }
             .navigationTitle("外部通信")

@@ -17,7 +17,7 @@ struct Frame {
 }
 
 enum Interpreter {
-    static func run(_ raw: Data, input: UInt32 = 0, storyboard: Storyboard? = nil, sceneDelegate: String? = nil, info:[String:Any] = [:], bundles:[String:Data] = [:], localized:[String:Any]? = nil, allowedHosts:Set<String> = [], framework:(String) throws -> Data? = { _ in nil }) throws -> Frame {
+    static func run(_ raw: Data, input: UInt32 = 0, storyboard: Storyboard? = nil, sceneDelegate: String? = nil, info:[String:Any] = [:], bundles:[String:Data] = [:], localized:[String:Any]? = nil, allowedHosts:Set<String> = [], allowPOST:Bool = false, framework:(String) throws -> Data? = { _ in nil }) throws -> Frame {
         let data = try MachImage.thin(raw)
         return try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Frame in
             func word(_ offset: Int) throws -> UInt32 {
@@ -46,7 +46,7 @@ enum Interpreter {
             try image.link(framework)
             if image.sections["__stubs"] != nil || image.sections["__objc_classlist"] != nil {
                 let runtime = UIKitGuest(image,info:info)
-                runtime.network = GuestHTTPAccess(allowedHosts:allowedHosts)
+                runtime.network = GuestHTTPAccess(allowedHosts:allowedHosts,allowPOST:allowPOST)
                 runtime.collection.bundles = bundles
                 runtime.localized = localized
                 return try runtime.run(storyboard:storyboard,sceneDelegate:sceneDelegate)

@@ -187,6 +187,78 @@ final class GuestDataTaskTests: XCTestCase {
         XCTAssertEqual(try send(g,response,"valueForHTTPHeaderField:",string(g,"Missing")),0)
     }
 
+    func testSessionTaskListsAreAsynchronousAndSessionScoped() throws {
+        let g = try guest()
+        let session = try send(g,sessionClass,"sharedSession")
+        let other = try send(g,sessionClass,"sessionWithConfiguration:",configuration(g))
+        let url = try send(g,urlClass,"URLWithString:",string(g,"https://example.com/"))
+        let task = try send(g,session,"dataTaskWithURL:",url)
+        try send(g,other,"dataTaskWithURL:",url)
+        let (block,out) = try completion(g)
+        try send(g,session,"getTasksWithCompletionHandler:",block)
+        XCTAssertEqual(try g.cpu.read(out+24,8),0)
+        try g.drainBlocks()
+        XCTAssertEqual(try g.cpu.read(out+24,8),1)
+        XCTAssertEqual(g.collection.arrays[try g.cpu.read(out,8)],[task])
+        XCTAssertEqual(g.collection.arrays[try g.cpu.read(out+8,8)],[])
+        XCTAssertEqual(g.collection.arrays[try g.cpu.read(out+16,8)],[])
+        try send(g,task,"cancel")
+        try g.drainBlocks()
+        let (next,result) = try completion(g)
+        try send(g,session,"getAllTasksWithCompletionHandler:",next)
+        try g.drainBlocks()
+        XCTAssertEqual(g.collection.arrays[try g.cpu.read(result,8)],[])
+        XCTAssertEqual(try g.cpu.read(result+24,8),1)
+        XCTAssertEqual(g.network.requests,0)
+    }
+
+    func testPostRequiresExplicitGrantAndCapturesImmutableBody() throws {
+        let g = try guest()
+        let source = try g.make("NSMutableData")
+        g.collection.data[source] = Data([1,2,3,4])
+        let url = try send(g,urlClass,"URLWithString:",string(g,"https://example.com/"))
+        let cls = 8256
+        g.image.imports[cls] = "_OBJC_CLASS_$_NSMutableURLRequest"
+        let r = try send(g,cls,"requestWithURL:",url)
+        try send(g,r,"setHTTPMethod:",string(g,"POST"))
+        try send(g,r,"setHTTPBody:",source)
+        g.collection.data[source] = Data()
+        let (block,result) = try completion(g)
+        g.network = GuestHTTPAccess(allowedHosts:["example.com"])
+        let session = try send(g,sessionClass,"sharedSession")
+        let task = try send(g,session,"dataTaskWithRequest:completionHandler:",r,block)
+        try send(g,r,"setHTTPBody:",0)
+        let copy = try send(g,task,"currentRequest")
+        let frozen = try send(g,copy,"HTTPBody")
+        XCTAssertEqual(g.collection.data[frozen],Data([1,2,3,4]))
+        XCTAssertEqual(try send(g,task,"countOfBytesExpectedToSend"),4)
+        try send(g,task,"resume")
+        try g.drainBlocks()
+        let error = try g.cpu.read(result+16,8)
+        XCTAssertEqual(try send(g,error,"code"),-1008)
+        XCTAssertEqual(try g.cpu.read(result+24,8),1)
+        XCTAssertEqual(try send(g,task,"countOfBytesSent"),0)
+        XCTAssertEqual(g.network.submitted,0)
+        XCTAssertEqual(g.network.requests,0)
+    }
+
+    func testAppendDataUsesCurrentBytesAndHandlesSelfAppend() throws {
+        let g = try guest()
+        let first = try g.make("NSMutableData"), second = try g.make("NSMutableData")
+        g.collection.data[first] = Data([1])
+        g.collection.data[second] = Data([2])
+        let p = try send(g,second,"mutableBytes")
+        try g.cpu.write(p,3,1)
+        try send(g,first,"appendData:",second)
+        try send(g,first,"appendData:",first)
+        XCTAssertEqual(g.collection.data[first],Data([1,3,1,3]))
+        try send(g,first,"setData:",second)
+        XCTAssertEqual(g.collection.data[first],Data([3]))
+        g.collection.data[first] = Data(count:1048576)
+        XCTAssertThrowsError(try send(g,first,"appendData:",second))
+        XCTAssertEqual(g.collection.data[first]?.count,1048576)
+    }
+
     func testDeniedHostAndCancelledTaskDeliverExactlyOneError() throws {
         let g = try guest()
         g.network = GuestHTTPAccess(allowedHosts:["example.com"])

@@ -1050,7 +1050,7 @@ extension UIKitGuest {
             }
             return object
         }
-        guard ui.staticObjects.count < cpu.objectLimit, objects.count < cpu.objectLimit,
+        guard ui.staticObjects.count < cpu.objectLimit, objects.count < cpu.handleLimit,
               objects[object] == nil, try cpu.read(token,8) == 0,
               try cpu.read(object,8) == 0, try cpu.read(object+8,8) == 0 else {
             throw Stop("Swift 静的オブジェクトを初期化できません")

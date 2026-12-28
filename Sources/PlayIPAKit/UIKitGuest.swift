@@ -51,6 +51,7 @@ final class UIKitGuest {
     var processInfo = 0, notificationCenter = 0, application = 0
     var collection = Collections()
     var network = GuestHTTPAccess(allowedHosts:[])
+    var assetSessions = [String:Int]()
     var interfaceLists = Set<Int>()
     var pictures = [Int:GuestPicture]()
     var pictureLayouts = [Int:PictureLayout]()
@@ -126,11 +127,11 @@ final class UIKitGuest {
         let route = operationRoute(queue,"guest.url")
         pendingBlocks.append(.init(0,task,route.main,route.label,nil,nil,queue))
     }
-    func enqueueOperation(_ handler:Int,queue:Int) throws {
+    func enqueueOperation(_ handler:Int,queue:Int,argument:Int? = nil, additional:(Int,Int)? = nil) throws {
         guard pendingBlocks.count < 256 else { throw Stop("操作キューの上限") }
         let (entry,copy) = try copyGuestBlock(handler)
         let route = operationRoute(queue,"guest.operation")
-        pendingBlocks.append(.init(entry,copy,route.main,route.label,nil,nil,queue,releaseAfterCall:true))
+        pendingBlocks.append(.init(entry,copy,route.main,route.label,nil,argument,queue,releaseAfterCall:true,additional:additional))
     }
     var currentQueue = 0
     var queueSpecific = [Int:[Int:Int]]()
@@ -261,8 +262,10 @@ final class UIKitGuest {
     private struct WorkItem {
         let entry:Int, context:Int, main:Bool, label:String
         let group:Int?, argument:Int?, queue:Int, releaseAfterCall:Bool
+        let additional:(Int,Int)?
         init(_ entry:Int,_ context:Int,_ main:Bool,_ label:String,_ group:Int?,_ argument:Int?,_ queue:Int,
-             releaseAfterCall:Bool = false) {
+             releaseAfterCall:Bool = false, additional:(Int,Int)? = nil) {
+            self.additional = additional
             self.entry = entry; self.context = context; self.main = main; self.label = label
             self.group = group; self.argument = argument; self.queue = queue
             self.releaseAfterCall = releaseAfterCall
@@ -433,6 +436,7 @@ final class UIKitGuest {
             inBackgroundBlock = !block.main
             cpu.x[0] = block.context
             if let argument = block.argument { cpu.x[1] = argument }
+            if let pair = block.additional { cpu.x[2] = pair.0; cpu.x[3] = pair.1 }
             if attributes[block.context]?["reachHandler"] == block.entry {
                 cpu.x[2] = attributes[block.context]?["reachInfo"] ?? 0
             }
@@ -441,6 +445,8 @@ final class UIKitGuest {
                     try runSwiftJob(block.context)
                 } else if block.entry == 0 && type(block.context) == "NSURLSessionDataTask" {
                     try completeDataTask(block.context)
+                } else if block.entry == 0 && type(block.context) == "AVAssetDownloadURLSession" {
+                    try completeAssetInvalidation(block.context)
                 } else { try cpu.execute(block.entry,call:dispatch) }
                 if block.releaseAfterCall {
                     try releaseCopiedBlock(block.context)
@@ -514,6 +520,7 @@ final class UIKitGuest {
             cpu.x[31] = (registers[31]-256) & ~15
             cpu.x[0] = item.context
             cpu.x[1] = item.argument ?? 0
+            if let pair = item.additional { cpu.x[2] = pair.0; cpu.x[3] = pair.1 }
             if attributes[item.context]?["reachHandler"] == item.entry {
                 cpu.x[2] = attributes[item.context]?["reachInfo"] ?? 0
             }
@@ -522,6 +529,8 @@ final class UIKitGuest {
                     try runSwiftJob(item.context)
                 } else if item.entry == 0 && type(item.context) == "NSURLSessionDataTask" {
                     try completeDataTask(item.context)
+                } else if item.entry == 0 && type(item.context) == "AVAssetDownloadURLSession" {
+                    try completeAssetInvalidation(item.context)
                 } else { try cpu.execute(item.entry,call:dispatch) }
                 if item.releaseAfterCall { try releaseCopiedBlock(item.context) }
                 if let group = item.group { try leaveGroup(group) }
@@ -620,12 +629,22 @@ final class UIKitGuest {
     }
 
     func make(_ type: String) throws -> Int {
-        guard objects.count < cpu.objectLimit else { throw Stop("オブジェクト数超過") }
-        guard cpu.heap.count <= cpu.heapLimit-512 else { throw Stop("オブジェクト用のヒープ上限") }
-        let size = try classIDs[type].map { try instanceSize($0) } ?? 0
-        let next = try size > 512 ? cpu.reserve(size) : cpu.allocate()
+        guard objects.count < cpu.handleLimit else { throw Stop("オブジェクト数超過") }
+        let size:Int
+        if let cls = classIDs[type] { size = max(512,try instanceSize(cls)) }
+        else {
+            // Only compact built-in types whose payload lives in the bridge.
+            // Fast enumeration exposes an eight-byte mutation word at +128.
+            switch type {
+            case "NSDictionary","NSMutableDictionary","NSArray","NSMutableArray",
+                 "NSSet","NSMutableSet","NSOrderedSet","NSMutableOrderedSet": size = 160
+            case "NSString","NSNumber","UIColor","NSLock","UITraitCollection": size = 128
+            default: size = 512
+            }
+        }
+        let next = try size > 512 ? cpu.reserve(size) : cpu.allocate(size)
         objects[next] = type
-        propertyStorage[next] = max(512,size)
+        propertyStorage[next] = size
         return next
     }
     func type(_ id: Int) -> String {
@@ -855,6 +874,7 @@ final class UIKitGuest {
 
     private static let foundationParents = [
         "NSURLSessionDataTask":"NSURLSessionTask","NSHTTPURLResponse":"NSURLResponse",
+        "AVAssetDownloadURLSession":"NSURLSession",
         "NSMutableOrderedSet":"NSOrderedSet","NSCountedSet":"NSMutableSet",
         "NSMutableDictionary":"NSDictionary","NSMutableArray":"NSArray","NSMutableData":"NSData",
         "NSMutableIndexSet":"NSIndexSet","NSMutableString":"NSString","NSMutableSet":"NSSet","NSMutableURLRequest":"NSURLRequest"
@@ -1438,7 +1458,7 @@ final class UIKitGuest {
             let aligned = try instanceSize(id)
             if symbol == "_class_getInstanceSize" { cpu.x[0] = aligned; return }
             let extra = cpu.x[1]
-            guard (0...1048576).contains(extra), objects.count < cpu.objectLimit else { throw Stop("追加領域の上限") }
+            guard (0...1048576).contains(extra), objects.count < cpu.handleLimit else { throw Stop("追加領域の上限") }
             let instance = try cpu.reserve(max(512,aligned+extra))
             objects[instance] = kind
             propertyStorage[instance] = max(512,aligned+extra)

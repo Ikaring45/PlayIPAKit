@@ -65,6 +65,68 @@ final class GuestHTTPTransportTests:XCTestCase {
         }
     }
 
+    func testPOSTRequiresIndependentPermissionAndExactHost() throws {
+        let bytes = Data([0,1,127,255])
+        XCTAssertThrowsError(try transport.request(url:url,method:"POST",headers:[:],body:bytes)) { error in
+            XCTAssertEqual((error as? URLError)?.code,.resourceUnavailable)
+        }
+        let permitted = GuestHTTPTransport(allowedHosts:["example.com"],allowPOST:true)
+        let other = try XCTUnwrap(URL(string:"https://www.example.com/"))
+        XCTAssertThrowsError(try permitted.request(url:other,method:"POST",headers:[:],body:bytes))
+        for method in ["GET","HEAD","PUT","DELETE","post","POST\n"] {
+            XCTAssertThrowsError(try permitted.request(url:url,method:method,headers:[:],body:bytes))
+        }
+        for scheme in ["http","https"] {
+            let target = try XCTUnwrap(URL(string:scheme+"://example.com/echo?format=json"))
+            let request = try permitted.request(url:target,method:"POST",headers:[:],body:bytes)
+            XCTAssertEqual(request.httpMethod,"POST")
+            XCTAssertEqual(request.httpBody,bytes)
+            XCTAssertNil(request.httpBodyStream)
+            XCTAssertFalse(request.httpShouldHandleCookies)
+            XCTAssertNil(request.value(forHTTPHeaderField:"Authorization"))
+        }
+    }
+
+    func testPOSTBodyLimitAndNoBodyOnReadMethods() throws {
+        let permitted = GuestHTTPTransport(allowedHosts:["example.com"],allowPOST:true)
+        let bytes = Data(repeating:0xAB,count:512*1024)
+        XCTAssertEqual(try permitted.request(url:url,method:"POST",headers:[:],body:bytes).httpBody,bytes)
+        XCTAssertThrowsError(try permitted.request(url:url,method:"POST",headers:[:],body:bytes+Data([1]))) { error in
+            XCTAssertEqual((error as? URLError)?.code,.dataLengthExceedsMaximum)
+        }
+        XCTAssertNoThrow(try permitted.request(url:url,method:"POST",headers:[:]))
+        for method in ["GET","HEAD"] {
+            XCTAssertThrowsError(try permitted.request(url:url,method:method,headers:[:],body:Data()))
+        }
+    }
+
+    func testPOSTHeaderAllowlistAndCredentialRejection() throws {
+        let permitted = GuestHTTPTransport(allowedHosts:["example.com"],allowPOST:true)
+        let headers = [
+            "Content-Type":"application/octet-stream", "Content-Encoding":"identity",
+            "X-Goog-API-Format-Version":"2", "X-YouTube-Client-Name":"TEST",
+            "X-YouTube-Client-Version":"1.0"
+        ]
+        let request = try permitted.request(url:url,method:"POST",headers:headers)
+        for (name,value) in headers {
+            XCTAssertEqual(request.value(forHTTPHeaderField:name),value)
+            XCTAssertThrowsError(try permitted.request(url:url,method:"GET",headers:[name:value]))
+        }
+        for name in ["Authorization","Proxy-Authorization","Cookie","X-Goog-API-Key","X-Api-Key",
+                     "X-Goog-Visitor-Id","X-Device-ID","X-YouTube-Device","Content-Length",
+                     "Transfer-Encoding","Host","Content-Type\r\n"] {
+            XCTAssertThrowsError(try permitted.request(url:url,method:"POST",headers:[name:"test"]))
+        }
+        for malformed in [["Content-Type":"x\r\ny"],["Content-Encoding":"a\0b"],
+                          ["Content-Type":"a","content-type":"b"],["X-Goog-API-Format-Version":"1\n"]] {
+            XCTAssertThrowsError(try permitted.request(url:url,method:"POST",headers:malformed))
+        }
+        for name in ["key","apiKey","X-Goog-Api-Key","access_token","device-id","visitorId","%61uth"] {
+            let target = try XCTUnwrap(URL(string:"https://example.com/?v=1&"+name+"=test"))
+            XCTAssertThrowsError(try permitted.request(url:target,method:"POST",headers:[:]))
+        }
+    }
+
     func testStreamingCapCoversMultipleChunksWithoutContentLength() throws {
         var buffer = GuestHTTPTransport.Buffer(limit:5)
         try buffer.append(Data([1,2]))

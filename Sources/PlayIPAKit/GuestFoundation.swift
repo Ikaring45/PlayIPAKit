@@ -280,6 +280,7 @@ extension UIKitGuest {
         if kind == "NSURLComponents" || kind == "NSURLQueryItem" {
             return try componentCall(selector,object,kind,arg)
         }
+        if kind == "AVAssetDownloadURLSession", try assetDownloadCall(selector,object,arg) { return true }
         if kind == "NSURLSessionDataTask" || kind == "NSURLSessionTask" || (kind == "NSURLSession" && selector.hasPrefix("dataTask")) {
             if try dataTaskCall(selector,object,kind,arg) { return true }
         }
@@ -451,8 +452,21 @@ extension UIKitGuest {
                 guard count <= 1048576, growth <= cpu.remainingTransfer else { throw Stop("可変データの上限") }
                 cpu.remainingTransfer -= growth
                 bytes.count = count
+            case "appendData:", "setData:":
+                guard var source = collection.data[arg] else { throw Stop("未知の NSData") }
+                let prefix = selector == "appendData:" ? bytes.count : 0
+                guard source.count <= 1048576-prefix, source.count <= cpu.remainingTransfer else {
+                    throw Stop("可変データの上限")
+                }
+                cpu.remainingTransfer -= source.count
+                // mutableBytes may have changed since the last Objective-C call.
+                if arg != object, type(arg) == "NSMutableData", let base = attributes[arg]?["bytes"] {
+                    for i in source.indices { source[i] = UInt8(try cpu.read(base &+ i,1)) }
+                    collection.data[arg] = source
+                }
+                if selector == "appendData:" { bytes.append(source) } else { bytes = source }
             case "appendBytes:length:":
-                guard (0...min(cpu.remainingTransfer,1048576-bytes.count)).contains(second) else { throw Stop("可変データの上限") }
+                guard second >= 0, second <= min(cpu.remainingTransfer,1048576-bytes.count) else { throw Stop("可変データの上限") }
                 cpu.remainingTransfer -= second
                 for i in 0..<second { bytes.append(UInt8(try cpu.read(arg &+ i,1))) }
             case "copy","copyWithZone:","mutableCopy","mutableCopyWithZone:":

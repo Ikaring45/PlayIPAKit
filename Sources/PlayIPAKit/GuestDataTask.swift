@@ -35,10 +35,11 @@ extension UIKitGuest {
             let (entry,block) = try handler == 0 ? (0,0) : copyGuestBlock(handler)
             let identifier = (attributes[object]?["lastTaskIdentifier"] ?? 0) + 1
             attributes[object,default:[:]]["lastTaskIdentifier"] = identifier
+            let body = collection.requests[request]?.body ?? 0
             attributes[task] = [
                 "session":object, "taskIdentifier":identifier, "state":1, "suspensions":1,
                 "originalRequest":request, "currentRequest":request, "entry":entry, "block":block,
-                "countOfBytesExpectedToReceive":-1, "countOfBytesExpectedToSend":-1
+                "countOfBytesExpectedToReceive":-1, "countOfBytesExpectedToSend":collection.data[body]?.count ?? -1
             ]
             cpu.x[0] = task
             return true
@@ -136,6 +137,8 @@ extension UIKitGuest {
                 let expected = attributes[response]?["expectedContentLength"] ?? count
                 attributes[task]?["countOfBytesExpectedToReceive"] = expected
                 attributes[task]?["countOfBytesReceived"] = count
+                let sent = attributes[response]?["bytesSent"] ?? 0
+                attributes[task]?["countOfBytesSent"] = sent
                 if block == 0, count > 0 {
                     try notify("URLSession:dataTask:didReceiveData:",data)
                     // The delegate can suspend or cancel here. A later resume

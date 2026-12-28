@@ -48,6 +48,27 @@ extension UIKitGuest {
             attributes[session] = ["delegate":delegate,"delegateQueue":queue,"configuration":config]
             if shared { collection.sharedSession = session }
             cpu.x[0] = session
+        case "getTasksWithCompletionHandler:", "getAllTasksWithCompletionHandler:":
+            guard let queue = attributes[id]?["delegateQueue"], arg != 0 else {
+                throw Stop("セッションの完了処理がありません")
+            }
+            let active = attributes.compactMap { ref,info -> Int? in
+                guard info["session"] == id, info["state"] != 3, type(ref) == "NSURLSessionDataTask" else { return nil }
+                return ref
+            }.sorted()
+            guard collection.entries + active.count <= cpu.objectLimit*8 else { throw Stop("タスク一覧の上限") }
+            let data = try make("NSArray")
+            collection.arrays[data] = active
+            collection.entries += active.count
+            var additional:(Int,Int)?
+            if selector == "getTasksWithCompletionHandler:" {
+                let uploads = try make("NSArray"), downloads = try make("NSArray")
+                collection.arrays[uploads] = []
+                collection.arrays[downloads] = []
+                additional = (uploads,downloads)
+            }
+            try enqueueOperation(arg,queue:queue,argument:data,additional:additional)
+            cpu.x[0] = 0
         case "delegate", "delegateQueue", "sessionDescription": cpu.x[0] = attributes[id]?[selector] ?? 0
         case "setSessionDescription:": attributes[id,default:[:]]["sessionDescription"] = arg
         case "configuration":

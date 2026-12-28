@@ -10,16 +10,19 @@ final class GuestCPU {
     // Bounded backing store for guest object fields, with no host pointer access.
     let heapBase = 0x600000000
     var heap = Data()
-    func allocate() -> Int {
+    func allocate(_ bytes:Int) throws -> Int {
+        guard bytes > 0, bytes <= 512, bytes & 15 == 0, heap.count <= heapLimit - bytes else {
+            throw Stop("オブジェクト用のヒープ上限")
+        }
         let address = heapBase + heap.count
-        heap.append(Data(count: 512))
-        objectSlots.insert(address)
+        heap.append(Data(count:bytes))
+        objectSlots[address] = bytes
         return address
     }
     private var allocations = [Int:Int]()
-    private var objectSlots = Set<Int>()
+    private var objectSlots = [Int:Int]()
     func allocationSize(_ address:Int) -> Int {
-        if objectSlots.contains(address) { return 512 }
+        if let bytes = objectSlots[address] { return bytes }
         guard let size = allocations[address] else { return 0 }
         return max(16,(size+15) & ~15)
     }
@@ -91,7 +94,9 @@ final class GuestCPU {
     private(set) var atWorkerRoot = false
     private(set) var interpreterDepth = 0
     let executionLimit:Int
+    // Keep collection/metadata quotas independent from compact object slots.
     let objectLimit:Int
+    let handleLimit:Int
     let heapLimit:Int
     var pc = 0, steps = 0
     var startup = false, startupSteps = 0
@@ -102,6 +107,7 @@ final class GuestCPU {
         let large = image.bytes.count >= 32<<20
         executionLimit = large ? 16_000_000 : 500_000
         objectLimit = large ? 49152 : 8192
+        handleLimit = large ? 98304 : 8192
         heapLimit = large ? 32<<20 : 16<<20
         x[31] = low + stack.count - 256
     }

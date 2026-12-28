@@ -14,16 +14,21 @@ struct GuestHTTPTransport {
         let mimeType:String?
         let textEncodingName:String?
         let expectedContentLength:Int64
+        var bytesSent = 0
     }
 
     private let allowedHosts:Set<String>
     private let byteLimit:Int
     private let timeout:TimeInterval
+    private let allowPOST:Bool
+    static let postBodyLimit = 512*1024
 
-    init(allowedHosts:Set<String>, byteLimit:Int = 2*1024*1024, timeout:TimeInterval = 8) {
+    init(allowedHosts:Set<String>, byteLimit:Int = 2*1024*1024, timeout:TimeInterval = 8,
+         allowPOST:Bool = false) {
         self.allowedHosts = Set(allowedHosts.filter(Self.validHost).map { $0.lowercased() })
         self.byteLimit = min(max(byteLimit,0),2*1024*1024)
         self.timeout = timeout.isFinite ? min(max(timeout,0),8) : 0
+        self.allowPOST = allowPOST
     }
 
     static func validHost(_ host:String) -> Bool {
@@ -39,7 +44,22 @@ struct GuestHTTPTransport {
         }
     }
 
-    func request(url:URL, method:String, headers:[String:String]) throws -> URLRequest {
+    // POST is a separate permission. The guest-supplied body is opaque, so
+    // grant it only to trusted guests and destinations. Do not add credentials.
+    private func checkPOST(_ url:URL, body:Data?) throws {
+        guard allowPOST, let parts = URLComponents(url:url,resolvingAgainstBaseURL:true) else {
+            throw URLError(.resourceUnavailable)
+        }
+        guard (body?.count ?? 0) <= Self.postBodyLimit else { throw URLError(.dataLengthExceedsMaximum) }
+        for item in parts.queryItems ?? [] {
+            let name = item.name.lowercased().filter { $0 != "-" && $0 != "_" }
+            guard !["key","apikey","xgoogapikey","token","accesstoken","refreshtoken","idtoken",
+                    "authorization","auth","cookie","deviceid","visitorid"].contains(name)
+            else { throw URLError(.resourceUnavailable) }
+        }
+    }
+
+    func request(url:URL, method:String, headers:[String:String], body:Data? = nil) throws -> URLRequest {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw URLError(.unsupportedURL)
         }
@@ -49,20 +69,25 @@ struct GuestHTTPTransport {
               let delimiter = raw.range(of:"://"), raw[..<delimiter.lowerBound].lowercased() == scheme,
               raw[delimiter.upperBound...].prefix(while:{ !"/?#".contains($0) }).lowercased() == host.lowercased()
         else { throw URLError(.badURL) }
-        guard allowedHosts.contains(host.lowercased()), method == "GET" || method == "HEAD" else {
-            throw URLError(.resourceUnavailable)
-        }
+        guard allowedHosts.contains(host.lowercased()) else { throw URLError(.resourceUnavailable) }
+        let post = method == "POST"
+        if post { try checkPOST(url,body:body) }
+        else if body != nil || (method != "GET" && method != "HEAD") { throw URLError(.resourceUnavailable) }
         guard timeout > 0 else { throw URLError(.timedOut) }
         var request = URLRequest(url:url.absoluteURL,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:timeout)
         request.httpMethod = method
+        if post { request.httpBody = body }
         request.httpShouldHandleCookies = false
         request.setValue("PlayIPAKit",forHTTPHeaderField:"User-Agent")
         request.setValue("*",forHTTPHeaderField:"Accept-Language")
         var seen = Set<String>()
         for (name,value) in headers {
             let key = name.lowercased()
-            guard ["accept","accept-language","range","if-modified-since","if-none-match",
-                   "cache-control","user-agent"].contains(key), seen.insert(key).inserted,
+            let common = ["accept","accept-language","range","if-modified-since","if-none-match",
+                          "cache-control","user-agent"].contains(key)
+            let postOnly = ["content-type","content-encoding","x-goog-api-format-version",
+                            "x-youtube-client-name","x-youtube-client-version"].contains(key)
+            guard common || (post && postOnly), seen.insert(key).inserted,
                   name.utf8.allSatisfy({ $0 < 128 }), value.utf8.count <= 4096,
                   value.utf8.allSatisfy({ (32...126).contains($0) })
             else { throw URLError(.resourceUnavailable) }
@@ -73,8 +98,8 @@ struct GuestHTTPTransport {
 
     // Called by the interpreter's worker. URLSession runs delegate callbacks on
     // its own serial queue. No guest memory or task state crosses that boundary.
-    func fetch(url:URL, method:String, headers:[String:String]) throws -> Response {
-        let request = try request(url:url,method:method,headers:headers)
+    func fetch(url:URL, method:String, headers:[String:String], body:Data? = nil) throws -> Response {
+        let request = try request(url:url,method:method,headers:headers,body:body)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
@@ -181,7 +206,11 @@ struct GuestHTTPTransport {
                 let code:URLError.Code? = ns.domain == NSURLErrorDomain ? URLError.Code(rawValue:ns.code) : nil
                 finish(.failure(URLError(code ?? .unknown)))
             } else if let response = task.response as? HTTPURLResponse {
-                do { finish(.success(try buffer.response(response))) }
+                do {
+                    var result = try buffer.response(response)
+                    result.bytesSent = max(0,Int(clamping:task.countOfBytesSent))
+                    finish(.success(result))
+                }
                 catch { finish(.failure(URLError(.dataLengthExceedsMaximum))) }
             } else {
                 finish(.failure(URLError(.badServerResponse)))

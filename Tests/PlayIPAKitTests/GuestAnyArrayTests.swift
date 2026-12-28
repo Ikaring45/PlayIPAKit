@@ -354,6 +354,26 @@ final class GuestAnyArrayTests: XCTestCase {
         XCTAssertThrowsError(try convert(g,array))
     }
 
+    func testImportedCoreDataOptionsAreSeparateStringKeys() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        g.image.imports[4096] = "_NSMigratePersistentStoresAutomaticallyOption"
+        g.image.imports[4104] = "_NSInferMappingModelAutomaticallyOption"
+        g.image.imports[4112] = "_NSSQLiteStoreType"
+        for ref in [4096,4104,4112] { XCTAssertEqual(g.type(ref),"NSString") }
+        XCTAssertEqual(try g.text(4112),"SQLite")
+        let dict = try g.make("NSMutableDictionary")
+        let first = try g.make("NSObject"), second = try g.make("NSObject")
+        for (key,value) in [(4096,first),(4104,second)] {
+            g.cpu.x[3] = key
+            XCTAssertTrue(try g.foundation("setObject:forKey:",dict,"NSMutableDictionary",value))
+        }
+        XCTAssertEqual(g.collection.dictionaries[dict]?.count,2)
+        for (key,value) in [(4096,first),(4104,second)] {
+            XCTAssertTrue(try g.foundation("objectForKey:",dict,"NSMutableDictionary",key))
+            XCTAssertEqual(g.cpu.x[0],value)
+        }
+    }
+
     func testGuestModelBundleRequiresCurrentModelAndReturnsEntityHashBytes() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)),info:["CFBundleExecutable":"Sample"])
         let expected = Data(repeating:0x12,count:32)

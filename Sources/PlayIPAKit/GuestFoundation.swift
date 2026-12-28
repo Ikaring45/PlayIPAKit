@@ -104,7 +104,19 @@ extension UIKitGuest {
     }
     static func fileSystemConstant(_ symbol:String) -> String? {
         switch symbol {
-        case "_NSFileSystemSize", "_NSFileSystemFreeSize", "_NSFileSystemNodes",
+        case "_NSSQLiteStoreType": return "SQLite"
+        case "_NSInMemoryStoreType": return "InMemory"
+        case "_NSBinaryStoreType": return "Binary"
+        // Keep imported option keys distinct in guest dictionaries. Resolving
+        // a key does not attach a store or perform a migration.
+        case "_NSMigratePersistentStoresAutomaticallyOption","_NSInferMappingModelAutomaticallyOption",
+             "_NSPersistentStoreFileProtectionKey","_NSPersistentStoreTimeoutOption",
+             "_NSPersistentStoreRemoteChangeNotificationPostOptionKey","_NSPersistentHistoryTrackingKey",
+             "_NSSQLitePragmasOption","_NSSQLiteAnalyzeOption","_NSSQLiteManualVacuumOption",
+             "_NSReadOnlyPersistentStoreOption","_NSIgnorePersistentStoreVersioningOption",
+             "_NSFileProtectionNone","_NSFileProtectionComplete","_NSFileProtectionCompleteUnlessOpen",
+             "_NSFileProtectionCompleteUntilFirstUserAuthentication",
+             "_NSFileSystemSize", "_NSFileSystemFreeSize", "_NSFileSystemNodes",
              "_NSFileSystemFreeNodes", "_NSFileSystemNumber": return String(symbol.dropFirst())
         default: return nil
         }

@@ -71,6 +71,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - 通常のキュー登録、標準 Actor への切り替え、一時領域の確保と解放、1ワードの TaskLocal の継承、キャンセル状態の照会、`Task.yield()`、非 throwing タスクの結果待ちに対応します。結果型は Void、Bool、Int、UInt、Int64、UInt64 に限ります。
 - [継続処理](https://github.com/swiftlang/swift/blob/main/stdlib/public/Concurrency/CheckedContinuation.swift) では、コールバックが待機前と待機後のどちらで返っても再開は1回です。CheckedContinuation での成功値の受け渡しと Error の記録、`[String: Data]` のストレージ参照の受け渡しに対応します。辞書の全操作は実装していません。
 - Swift の DispatchQueue.async から既定の QoS と空のフラグでゲストのブロックを登録できます。集合のブロック列挙、仮想ディレクトリの走査、ファイル名・種類などの取得、バックアップ除外フラグの保存にも対応します。ファイルとフラグはゲストのセッション内だけで保持します。dyld のイメージ照会は読み込んだアプリと同梱 Framework を対象にします。
+- [VTIsHardwareDecodeSupported](https://developer.apple.com/documentation/videotoolbox/vtishardwaredecodesupported(_:)) は Apple 環境で VideoToolbox にコーデックの対応状況を照会します。VideoToolbox を使えない環境では非対応を返します。この照会だけでは動画のデコードや通信は始まりません。
 - 同時に複数のゲスト命令を実行することはありません。優先度によるスケジューリング、TaskGroup、throwing タスクの完了処理、任意の Executor、外部サービスの非同期 API は未対応です。タスクは1セッション256件までで、中断後の再開にもキューの実行回数上限が適用されます。
 
 ## 0.21 の Core Data と SQLite

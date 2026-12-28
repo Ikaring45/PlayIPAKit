@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(VideoToolbox)
+import VideoToolbox
+#endif
 
 // A render request, not a claim that a decoder has opened the media.
 struct GuestVideo {
@@ -12,6 +15,16 @@ struct GuestVideo {
 }
 
 extension UIKitGuest {
+    // Only the codec fourCC crosses this boundary. No session or output is
+    // created by a capability query.
+    static func hardwareDecodeAvailable(_ codec:UInt32) -> Bool {
+        #if canImport(VideoToolbox)
+        return VTIsHardwareDecodeSupported(codec)
+        #else
+        return false
+        #endif
+    }
+
     // Resolve only guest file handles. Never pass a guest path or URL to a
     // host player. The renderer validates the bytes before opening the media.
     private func videoSource(_ item:Int) -> (bytes:Data?,error:Int) {

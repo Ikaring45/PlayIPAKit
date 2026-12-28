@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(VideoToolbox)
+import VideoToolbox
+#endif
 @testable import PlayIPAKit
 
 final class GuestRuntimeTests: XCTestCase {
@@ -909,6 +912,20 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(try g.cpu.read(slot+16,4),minutes & 0xffffffff)
         XCTAssertEqual(try g.cpu.read(slot+20,4),daylight ? 1 : 0)
         XCTAssertTrue(try g.cpu.read(slot+8,4) < 1_000_000)
+    }
+
+    func testHardwareDecodeQueryUsesFourCCAndDoesNotStartVideo() throws {
+        let g = try guest()
+        for codec:UInt32 in [0x61766331,0x68766331,0x76703039,0x61763031] {
+            g.cpu.x[0] = Int(codec) | (123 << 32)
+            try g.dispatch("_VTIsHardwareDecodeSupported")
+            #if canImport(VideoToolbox)
+            XCTAssertEqual(g.cpu.x[0],VTIsHardwareDecodeSupported(codec) ? 1 : 0)
+            #else
+            XCTAssertEqual(g.cpu.x[0],0)
+            #endif
+            XCTAssertEqual(g.pendingWorkCount,0)
+        }
     }
 
     func testGuestImageAddress() throws {

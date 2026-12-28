@@ -2613,6 +2613,8 @@ final class UIKitGuest {
                 for (i,b) in buffer.enumerated() { try cpu.write(id &+ i,Int(b),1) }
             }
         case "_getpid": cpu.x[0] = 1 // One process within this guest.
+        case "_VTIsHardwareDecodeSupported":
+            cpu.x[0] = Self.hardwareDecodeAvailable(UInt32(truncatingIfNeeded:id)) ? 1 : 0
         case "_getsectiondata":
             func sectionName(_ pointer:Int) throws -> String? {
                 guard pointer != 0 else { return nil }

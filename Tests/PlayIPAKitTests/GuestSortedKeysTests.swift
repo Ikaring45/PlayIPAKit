@@ -3,6 +3,15 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestSortedKeysTests: XCTestCase {
+    func testNowReturnsCurrentDateIndependentOfFloatingPointArguments() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let before = Date().timeIntervalSinceReferenceDate
+        g.cpu.fp[0] = Int(truncatingIfNeeded:Double.nan.bitPattern)
+        XCTAssertTrue(try g.foundation("now",0,"NSDate",0))
+        let time = try XCTUnwrap(g.collection.dates[g.cpu.x[0]])
+        XCTAssertTrue(time >= before && time <= Date().timeIntervalSinceReferenceDate)
+    }
+
     func testCacheDateOrderPreservesOriginalKeysAndValues() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let selector = "keysSortedByValueUsingSelector:", compare = try g.registerSelector("compare:")

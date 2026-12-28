@@ -2043,13 +2043,13 @@ extension UIKitGuest {
             let date = try make(kind)
             collection.dates[date] = (selector == "distantPast" ? Date.distantPast : Date.distantFuture).timeIntervalSinceReferenceDate
             cpu.x[0] = date
-        case ("NSDate","date"), ("NSDate","dateWithTimeIntervalSince1970:"),
+        case ("NSDate","date"), ("NSDate","now"), ("NSDate","dateWithTimeIntervalSince1970:"),
              ("NSDate","dateWithTimeIntervalSinceReferenceDate:"), ("NSDate","dateWithTimeIntervalSinceNow:"):
             let time = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
             let date = try make(kind)
             let now = Date().timeIntervalSinceReferenceDate
             switch selector {
-            case "date": collection.dates[date] = now
+            case "date","now": collection.dates[date] = now
             case "dateWithTimeIntervalSince1970:": collection.dates[date] = time-Date.timeIntervalBetween1970AndReferenceDate
             case "dateWithTimeIntervalSinceNow:": collection.dates[date] = now+time
             default: collection.dates[date] = time

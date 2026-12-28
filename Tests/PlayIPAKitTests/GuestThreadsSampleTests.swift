@@ -1,9 +1,13 @@
 import Foundation
 import XCTest
+#if os(macOS)
+import AppKit
+import SwiftUI
+#endif
 @testable import PlayIPAKit
 
 final class GuestThreadsSampleTests: XCTestCase {
-    func testTwoJoinedGuestThreadsProduceTheLabel() throws {
+    func testTwoJoinedGuestThreadsProduceTheLabel() async throws {
         guard let path = ProcessInfo.processInfo.environment["THREADS_IPA"] else {
             throw XCTSkip("Use the Threads workflow to build the UIKit guest")
         }
@@ -19,6 +23,17 @@ final class GuestThreadsSampleTests: XCTestCase {
         let label = try XCTUnwrap(frame.screen?.labels.first { !$0.text.isEmpty })
         XCTAssertEqual(label.text,"Threads OK")
         XCTAssertEqual(label.rect,[32,180,280,56])
+        #if os(macOS)
+        if let destination = ProcessInfo.processInfo.environment["THREADS_SCREEN"] {
+            let screen = try XCTUnwrap(frame.screen)
+            try await MainActor.run {
+                let view = GuestDisplay(screen:screen,tap:{ _ in }).frame(width:390,height:844)
+                let image = try XCTUnwrap(ImageRenderer(content:view).cgImage)
+                let png = try XCTUnwrap(NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]))
+                try png.write(to:URL(fileURLWithPath:destination))
+            }
+        }
+        #endif
         print("Threads guest",frame.steps,"steps, two joined workers,",label.text)
     }
 }

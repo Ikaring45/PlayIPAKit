@@ -2183,17 +2183,27 @@ extension UIKitGuest {
              ("NSSet","isSubsetOfSet:"), ("NSMutableSet","isSubsetOfSet:"),
              ("NSSet","isEqualToSet:"), ("NSMutableSet","isEqualToSet:"),
              ("NSMutableSet","unionSet:"), ("NSMutableSet","minusSet:"),
-             ("NSMutableSet","intersectSet:"), ("NSMutableSet","addObjectsFromArray:"):
+             ("NSMutableSet","intersectSet:"), ("NSMutableSet","addObjectsFromArray:"),
+             ("NSOrderedSet","intersectsOrderedSet:"), ("NSMutableOrderedSet","intersectsOrderedSet:"),
+             ("NSOrderedSet","isSubsetOfOrderedSet:"), ("NSMutableOrderedSet","isSubsetOfOrderedSet:"),
+             ("NSOrderedSet","isEqualToOrderedSet:"), ("NSMutableOrderedSet","isEqualToOrderedSet:"),
+             ("NSMutableOrderedSet","unionOrderedSet:"), ("NSMutableOrderedSet","minusOrderedSet:"),
+             ("NSMutableOrderedSet","intersectOrderedSet:"), ("NSMutableOrderedSet","addObjectsFromArray:"),
+             ("NSMutableOrderedSet","unionSet:"), ("NSMutableOrderedSet","minusSet:"),
+             ("NSMutableOrderedSet","intersectSet:"):
             let lhs = try elements(object), rhs = try elements(arg)
             guard lhs.count <= 4096 && rhs.count <= 4096 else { throw Stop("集合演算の上限") }
             var keys = Set(try lhs.map(setKey))
             let other = Set(try rhs.map(setKey))
             switch selector {
-            case "intersectsSet:": cpu.x[0] = keys.isDisjoint(with:other) ? 0 : 1
-            case "isSubsetOfSet:": cpu.x[0] = keys.isSubset(of:other) ? 1 : 0
+            case "intersectsSet:", "intersectsOrderedSet:": cpu.x[0] = keys.isDisjoint(with:other) ? 0 : 1
+            case "isSubsetOfSet:", "isSubsetOfOrderedSet:": cpu.x[0] = keys.isSubset(of:other) ? 1 : 0
             case "isEqualToSet:": cpu.x[0] = keys == other ? 1 : 0
-            case "minusSet:", "intersectSet:":
-                collection.arrays[object] = try lhs.filter { try other.contains(setKey($0)) == (selector == "intersectSet:") }
+            case "isEqualToOrderedSet:":
+                cpu.x[0] = try lhs.map(setKey) == rhs.map(setKey) ? 1 : 0
+            case "minusSet:", "intersectSet:", "minusOrderedSet:", "intersectOrderedSet:":
+                let keepMatches = selector.hasPrefix("intersect")
+                collection.arrays[object] = try lhs.filter { try other.contains(setKey($0)) == keepMatches }
             default:
                 let added = try rhs.filter { try keys.insert(setKey($0)).inserted }
                 try charge(added.count)

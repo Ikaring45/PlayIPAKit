@@ -3,6 +3,31 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestOrderedProjectionTests: XCTestCase {
+    func testOrderedSetAlgebraPreservesLeftOrderAndAppendsOnlyNewValues() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let l = try g.make("NSMutableOrderedSet"), r = try g.make("NSOrderedSet")
+        let a = try g.modelText("a"), b = try g.modelText("b"), c = try g.modelText("c")
+        let equalB = try g.modelText("b")
+        g.collection.arrays[l] = [b,a]
+        g.collection.arrays[r] = [c,equalB]
+        func send(_ selector:String) throws {
+            XCTAssertTrue(try g.foundation(selector,l,"NSMutableOrderedSet",r))
+        }
+        try send("unionOrderedSet:")
+        XCTAssertEqual(g.collection.arrays[l],[b,a,c])
+        try send("intersectOrderedSet:")
+        XCTAssertEqual(g.collection.arrays[l],[b,c])
+        try send("isEqualToOrderedSet:")
+        XCTAssertEqual(g.cpu.x[0],0)
+        try send("isSubsetOfOrderedSet:")
+        XCTAssertEqual(g.cpu.x[0],1)
+        try send("intersectsOrderedSet:")
+        XCTAssertEqual(g.cpu.x[0],1)
+        try send("minusOrderedSet:")
+        XCTAssertEqual(g.collection.arrays[l],[])
+        XCTAssertEqual(g.collection.arrays[r],[c,equalB])
+    }
+
     func testOrderedSetProjectionOmitsMissingValuesAndPreservesFirstOccurrence() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let key = try g.modelText("name")

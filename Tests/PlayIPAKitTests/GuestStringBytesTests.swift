@@ -56,6 +56,22 @@ final class GuestStringBytesTests: XCTestCase {
         XCTAssertEqual(try compare(long,long+[1]),-1)
     }
 
+    func testGuestLoggerRetainAndRelease() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        cpu.x[0] = try g.registerSelector("guest")
+        cpu.x[1] = try g.registerSelector("unit")
+        try g.dispatch("_os_log_create")
+        let logger = cpu.x[0]
+        try g.dispatch("_os_retain")
+        XCTAssertEqual(cpu.x[0],logger)
+        XCTAssertEqual(g.attributes[logger]?["references"],2)
+        try g.dispatch("_os_release")
+        XCTAssertEqual(g.attributes[logger]?["references"],1)
+        try g.dispatch("_os_release")
+        XCTAssertNil(g.attributes[logger])
+        XCTAssertThrowsError(try g.dispatch("_os_release"))
+    }
+
     func testFputsAndFlushOnlyAcceptVirtualStandardStreams() throws {
         let image = try MachImage(Data(count:32))
         image.imports[8] = "___stderrp"
@@ -63,6 +79,23 @@ final class GuestStringBytesTests: XCTestCase {
         let g = UIKitGuest(image), cpu = g.cpu
         let line = try g.registerSelector("a\nb")
         for stream in [8,16] {
+            cpu.x[0] = stream
+            try g.dispatch("_fileno")
+            XCTAssertEqual(cpu.x[0],stream == 8 ? 2 : 1)
+            let descriptor = cpu.x[0]
+            let info = try cpu.reserve(144)
+            cpu.x[1] = info
+            try g.dispatch("_fstat")
+            XCTAssertEqual(cpu.x[0],0)
+            XCTAssertEqual(try cpu.read(info+4,2),0o020222)
+            cpu.x[0] = descriptor
+            try g.dispatch("_isatty")
+            XCTAssertEqual(cpu.x[0],0)
+            XCTAssertEqual(try cpu.read(g.guestErrno,4),25)
+            cpu.x[0] = descriptor
+            try g.dispatch("_fsync")
+            XCTAssertEqual(cpu.x[0],0xffffffff)
+            XCTAssertEqual(try cpu.read(g.guestErrno,4),22)
             cpu.x[0] = line
             cpu.x[1] = stream
             let before = cpu.remainingTransfer
@@ -77,6 +110,10 @@ final class GuestStringBytesTests: XCTestCase {
         cpu.x[0] = line
         cpu.x[1] = 42
         XCTAssertThrowsError(try g.dispatch("_fputs"))
+        XCTAssertThrowsError(try g.dispatch("_fileno"))
+        cpu.x[0] = 999
+        try g.dispatch("_isatty")
+        XCTAssertEqual(try cpu.read(g.guestErrno,4),9)
         XCTAssertTrue(g.collection.files.isEmpty)
     }
 

@@ -150,16 +150,21 @@ extension UIKitGuest {
             cpu.x[0] = x[2]
             return
         }
-        guard let file = resolved ?? descriptors[fd] else { return try fail(9) }
         if statPath || symbol == "_fstat" || symbol == "_fstat$INODE64" {
             // Darwin arm64 struct stat. The fixed layout is independent of the
             // host platform. The guest filesystem does not keep timestamps.
             guard x[1] != 0 else { return try fail(14) }
             let size:Int, mode:Int
-            switch file {
-            case .snapshot(let bytes,_): size = bytes.count; mode = 0o100444
-            case .random: size = 0; mode = 0o020444
-            case .directory: size = 0; mode = 0o040555
+            if !statPath && fd <= 2 {
+                size = 0
+                mode = fd == 0 ? 0o020444 : 0o020222
+            } else {
+                guard let file = resolved ?? descriptors[fd] else { return try fail(9) }
+                switch file {
+                case .snapshot(let bytes,_): size = bytes.count; mode = 0o100444
+                case .random: size = 0; mode = 0o020444
+                case .directory: size = 0; mode = 0o040555
+                }
             }
             for i in stride(from:0,to:144,by:8) { try cpu.write(x[1] &+ i,0,8) }
             try cpu.write(x[1] &+ 4,mode,2)
@@ -170,6 +175,7 @@ extension UIKitGuest {
             cpu.x[0] = 0
             return
         }
+        guard let file = descriptors[fd] else { return try fail(9) }
         if symbol == "_close" {
             descriptors[fd] = nil
             cpu.x[0] = 0

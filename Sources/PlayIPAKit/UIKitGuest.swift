@@ -2199,8 +2199,13 @@ final class UIKitGuest {
             }
         case "_os_log_create":
             let logger = try make("OS_os_log")
-            attributes[logger] = ["subsystem":id,"category":cpu.x[1]]
+            attributes[logger] = ["subsystem":id,"category":cpu.x[1],"references":1]
             cpu.x[0] = logger
+        case "_os_retain","_os_release":
+            guard kind == "OS_os_log", let count = attributes[id]?["references"],
+                  (1...Int(Int32.max)).contains(count) else { throw Stop("未対応の OS オブジェクト参照") }
+            if symbol == "_os_release" && count == 1 { attributes[id] = nil }
+            else { attributes[id]?["references"] = count + (symbol == "_os_retain" ? 1 : -1) }
         case "_os_log_type_enabled","_os_signpost_enabled":
             // Guest diagnostics are not routed into the host OS log.
             cpu.x[0] = 0
@@ -2362,6 +2367,20 @@ final class UIKitGuest {
         case "_abort": throw Stop("ゲストが abort() を呼び出しました")
         case "_strerror_r":
             try guestErrorString(Int(Int32(truncatingIfNeeded:id)),cpu.x[1],arg)
+        case "_fileno":
+            switch image.imports[id] {
+            case "___stdinp": cpu.x[0] = 0
+            case "___stdoutp": cpu.x[0] = 1
+            case "___stderrp": cpu.x[0] = 2
+            default: throw Stop("未対応の C ファイルストリーム")
+            }
+        case "_isatty","_fsync","_fsync$NOCANCEL":
+            // The guest has neither a terminal nor disk-backed descriptors.
+            let fd = id & 0xffffffff
+            let valid = fd <= 2 || descriptors[fd] != nil
+            if guestErrno == 0 { guestErrno = try make("errno") }
+            try cpu.write(guestErrno,valid ? (symbol == "_isatty" ? 25 : 22) : 9,4)
+            cpu.x[0] = symbol == "_isatty" ? 0 : 0xffffffff
         case "_fputs","_fflush":
             // The two guest FILE streams have the same discard-only behavior
             // as writes to fd 1 and 2. Never pass guest FILE* values to libc.

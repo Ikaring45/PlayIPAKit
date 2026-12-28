@@ -23,6 +23,13 @@ extension UIKitGuest {
                 request = try make("NSURLRequest")
                 collection.requests[request] = snapshot
             }
+            // Zero lets the virtual session provide the default request interval.
+            if collection.requests[request]?.timeout == 0 {
+                let config = attributes[object]?["configuration"] ?? 0
+                let bits = attributes[config]?["timeoutIntervalForRequest"] ?? 0
+                let interval = Double(bitPattern:UInt64(truncatingIfNeeded:bits))
+                collection.requests[request]?.timeout = interval.isFinite && interval > 0 ? interval : 60
+            }
             let task = try make("NSURLSessionDataTask")
             let (entry,block) = try handler == 0 ? (0,0) : copyGuestBlock(handler)
             let identifier = (attributes[object]?["lastTaskIdentifier"] ?? 0) + 1

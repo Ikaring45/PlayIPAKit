@@ -1178,7 +1178,7 @@ extension UIKitGuest {
             guard prefix.utf8.count + suffix.utf8.count <= 65536 else { throw Stop("文字列上限") }
             stringValues[object] = prefix + suffix
             cpu.x[0] = object
-        case ("NSMutableString","copy"), ("NSMutableString","copyWithZone:"),
+        case ("NSMutableString","description"), ("NSMutableString","copy"), ("NSMutableString","copyWithZone:"),
              ("NSString","mutableCopy"), ("NSMutableString","mutableCopy"):
             let value = try make(selector == "mutableCopy" ? "NSMutableString" : "NSString")
             stringValues[value] = try text(object)
@@ -1410,6 +1410,7 @@ extension UIKitGuest {
             stringValues[result] = value
             cpu.x[0] = result
         case ("NSString","characterAtIndex:"): cpu.x[0] = try guestCharacter(object,at:arg)
+        case ("NSString","description"): cpu.x[0] = object
         case ("NSString","length"): cpu.x[0] = try text(object).utf16.count
         case ("NSObject","isEqual:"): cpu.x[0] = object == arg ? 1 : 0
         case ("NSObject","hash"): cpu.x[0] = object

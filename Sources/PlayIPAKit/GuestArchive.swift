@@ -24,6 +24,8 @@ final class GuestArchives {
 
     fileprivate var active = [Int:Scope]()
     fileprivate var saved = [Data:[String:Value]]()
+    fileprivate var secure = Set<Int>()
+    fileprivate enum EncodingFailure: Error { case unsupportedClass }
     fileprivate var depth = 0
     private var remaining = 32768, byteBudget = 4 << 20
     fileprivate func charge(_ bytes:Int = 0) throws {
@@ -92,6 +94,13 @@ extension UIKitGuest {
             return .dictionary(kind,values)
         default:
             guard objects[id] != nil else { throw Stop("不明なゲストオブジェクト") }
+            if archives.secure.contains(coder) {
+                let name = "supportsSecureCoding"
+                guard let cls = classIDs[kind], let entry = try inheritedMethod(cls,name,isClass:true),
+                      try runBlockHelper(entry,cls,registerSelector(name)) & 0xff != 0 else {
+                    throw GuestArchives.EncodingFailure.unsupportedClass
+                }
+            }
             return .custom(kind,try archiveCallback(coder,id,"encodeWithCoder:",[:]).1)
         }
     }
@@ -138,7 +147,8 @@ extension UIKitGuest {
     func archiveCall(_ selector:String,_ object:Int,_ kind:String,_ arg:Int) throws -> Bool {
         let writing = kind == "NSKeyedArchiver"
         switch (writing,selector) {
-        case (true,"archivedDataWithRootObject:"), (false,"unarchiveObjectWithData:"):
+        case (true,"archivedDataWithRootObject:"), (true,"archivedDataWithRootObject:requiringSecureCoding:error:"),
+             (false,"unarchiveObjectWithData:"):
             if !writing && (arg == 0 || collection.data[arg]?.isEmpty == true) {
                 cpu.x[0] = 0
                 return true
@@ -146,7 +156,11 @@ extension UIKitGuest {
             let coder = try make(kind), root = try make("NSString")
             stringValues[root] = "root"
             let saved = cpu.x[3]
+            let modern = writing && selector.hasSuffix("requiringSecureCoding:error:")
+            let errorOut = modern ? cpu.x[4] : 0
+            if modern && saved & 0xff != 0 { archives.secure.insert(coder) }
             defer {
+                archives.secure.remove(coder)
                 cpu.x[3] = saved
                 archives.active[coder] = nil
             }
@@ -155,7 +169,18 @@ extension UIKitGuest {
                 collection.data[data] = Data()
                 _ = try archiveCall("initForWritingWithMutableData:",coder,kind,data)
                 cpu.x[3] = root
-                _ = try archiveCall("encodeObject:forKey:",coder,kind,arg)
+                do {
+                    _ = try archiveCall("encodeObject:forKey:",coder,kind,arg)
+                } catch GuestArchives.EncodingFailure.unsupportedClass {
+                    if errorOut != 0 {
+                        let domain = try make("NSString"), error = try make("NSError")
+                        stringValues[domain] = "NSCocoaErrorDomain"
+                        attributes[error] = ["code":4866,"domain":domain]
+                        try cpu.write(errorOut,error,8)
+                    }
+                    cpu.x[0] = 0
+                    return true
+                }
                 _ = try archiveCall("finishEncoding",coder,kind,0)
                 let copy = try make("NSData")
                 collection.data[copy] = collection.data[data]
@@ -185,7 +210,7 @@ extension UIKitGuest {
             cpu.x[0] = object
             return true
         case (_,"allowsKeyedCoding"): cpu.x[0] = 1; return true
-        case (_,"requiresSecureCoding"): cpu.x[0] = 0; return true
+        case (_,"requiresSecureCoding"): cpu.x[0] = archives.secure.contains(object) ? 1 : 0; return true
         default: break
         }
         guard let scope = archives.active[object], writing == (scope.output != 0) else { return false }

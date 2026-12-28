@@ -147,10 +147,35 @@ extension UIKitGuest {
         case "_nw_path_monitor_cancel":
             guard type(id) == "OS_nw_path_monitor" else { throw Stop("不正な監視対象") }
             attributes[id,default:[:]]["cancelled"] = 1
+        case "_nw_path_enumerate_interfaces":
+            guard type(id) == "OS_nw_path", arg != 0 else { throw Stop("不正なネットワーク経路または列挙ブロック") }
+            guard network.enabled else { return }
+            let interface:Int
+            if let stored = attributes[id]?["interface"] { interface = stored }
+            else {
+                interface = try make("OS_nw_interface")
+                attributes[id,default:[:]]["interface"] = interface
+            }
+            // One virtual interface of type 'other'. Each enumeration runs
+            // synchronously and shares neither names nor indexes with the host.
+            try runBlockHelper(cpu.read(arg &+ 16,8),arg,interface)
+        case "_nw_interface_get_name","_nw_interface_get_index","_nw_interface_get_type":
+            guard type(id) == "OS_nw_interface" else { throw Stop("通信インターフェイスが不正です") }
+            if symbol.hasSuffix("_type") { cpu.x[0] = 0 }
+            else if symbol.hasSuffix("_index") { cpu.x[0] = 1 }
+            else if let pointer = attributes[id]?["nameBytes"] { cpu.x[0] = pointer }
+            else {
+                let pointer = try cpu.reserve(8)
+                for (i,b) in "guest0".utf8CString.enumerated() { try cpu.write(pointer+i,Int(b),1) }
+                attributes[id,default:[:]]["nameBytes"] = pointer
+                cpu.x[0] = pointer
+            }
+        case "_nw_path_uses_interface_type":
+            cpu.x[0] = type(id) == "OS_nw_path" && network.enabled && arg == 0 ? 1 : 0
         case "_nw_path_get_status": cpu.x[0] = type(id) == "OS_nw_path" ? (network.enabled ? 1 : 2) : 0
         case "_nw_path_has_dns": cpu.x[0] = type(id) == "OS_nw_path" && network.enabled ? 1 : 0
         case "_nw_path_is_expensive", "_nw_path_is_constrained", "_nw_path_has_ipv4",
-             "_nw_path_has_ipv6", "_nw_path_uses_interface_type",
+             "_nw_path_has_ipv6",
              "_nw_path_get_unsatisfied_reason", "_nw_path_copy_effective_local_endpoint",
              "_nw_path_copy_effective_remote_endpoint": cpu.x[0] = 0
         default: throw Stop("未対応の外部関数 " + symbol)

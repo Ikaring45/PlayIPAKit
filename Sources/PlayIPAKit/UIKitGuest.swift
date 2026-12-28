@@ -51,6 +51,7 @@ final class UIKitGuest {
     var processInfo = 0, notificationCenter = 0, application = 0
     var collection = Collections()
     var network = GuestHTTPAccess(allowedHosts:[])
+    var interfaceLists = Set<Int>()
     var pictures = [Int:GuestPicture]()
     var pictureLayouts = [Int:PictureLayout]()
     var namedImages = [String:Int]()
@@ -287,11 +288,11 @@ final class UIKitGuest {
         return deadline <= tick
     }
     private var needsNextFrame:Bool { !pendingBlocks.isEmpty || hasTimedWork }
-    var hasTimedWork:Bool { workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil } }
+    var hasTimedWork:Bool { workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
     func workIsDue(now:Double) -> Bool {
         let tick = scheduler.now
         return !pendingBlocks.isEmpty || workerDue(by:tick) || delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
-            timers.values.contains { $0.loop != nil && $0.deadline <= now }
+            timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] && $0.deadline <= now }
     }
     func dueWork(now:Int) throws {
         for source in timerSources.sorted() where timerDue(source,by:now) {
@@ -2584,6 +2585,20 @@ final class UIKitGuest {
              "_UIAccessibilityIsVoiceOverRunning", "_UIAccessibilityIsSwitchControlRunning":
             // The virtual screen has no assistive services or color filters.
             cpu.x[0] = 0
+        case "_socket":
+            // Only URLSession has a route. Never hand out a native descriptor.
+            if guestErrno == 0 { guestErrno = try make("errno") }
+            try cpu.write(guestErrno,1,4) // EPERM
+            cpu.x[0] = 0xffffffff
+        case "_getifaddrs":
+            guard id != 0 else { cpu.x[0] = -1; return }
+            try cpu.write(id,guestInterfaces(),8)
+            cpu.x[0] = 0
+        case "_freeifaddrs":
+            if id != 0 {
+                guard interfaceLists.remove(id) != nil else { throw Stop("不正なインターフェイス一覧") }
+                try cpu.release(id)
+            }
         case "_inet_addr", "_inet_aton":
             let address = try guestIPv4(id)
             if symbol == "_inet_addr" {
@@ -2596,7 +2611,7 @@ final class UIKitGuest {
             }
         case "_htonl", "_ntohl": cpu.x[0] = Int(UInt32(truncatingIfNeeded:id).byteSwapped)
         case "_htons", "_ntohs": cpu.x[0] = Int(UInt16(truncatingIfNeeded:id).byteSwapped)
-        case _ where symbol.hasPrefix("_nw_path_") || symbol.hasPrefix("_SCNetworkReachability"):
+        case _ where symbol.hasPrefix("_nw_path_") || symbol.hasPrefix("_nw_interface_") || symbol.hasPrefix("_SCNetworkReachability"):
             try pathCall(symbol,id,cpu.x[1])
         case "_CC_SHA256":
             try guestSHA256(input:id,count:cpu.x[1] & 0xffffffff,output:arg)

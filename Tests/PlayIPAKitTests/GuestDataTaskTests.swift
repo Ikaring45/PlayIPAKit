@@ -145,6 +145,171 @@ final class GuestDataTaskTests: XCTestCase {
         XCTAssertEqual(try g.cpu.read(delegate+40,8),0)
     }
 
+    func testResponsePreservesStatusAndHeadersIncludingHTTPErrorBodies() throws {
+        let g = try guest()
+        let url = try send(g,urlClass,"URLWithString:",string(g,"https://example.com/"))
+        let result = GuestHTTPTransport.Response(data:Data([0,32,255]),statusCode:404,
+            headers:["Content-Type":"application/octet-stream","ETag":"abc"],
+            mimeType:"application/octet-stream",textEncodingName:nil,expectedContentLength:-1)
+        let (data,response,code) = try g.httpResponse(result,request:GuestRequest(url:url))
+        XCTAssertEqual(code,0)
+        XCTAssertEqual(g.collection.data[data],Data([0,32,255]))
+        XCTAssertEqual(g.type(response),"NSHTTPURLResponse")
+        XCTAssertEqual(try send(g,response,"statusCode"),404)
+        XCTAssertEqual(try send(g,response,"URL"),url)
+        XCTAssertEqual(try send(g,response,"expectedContentLength"),-1)
+        XCTAssertEqual(try g.text(send(g,response,"MIMEType")),"application/octet-stream")
+        XCTAssertEqual(try send(g,response,"textEncodingName"),0)
+        let fields = try send(g,response,"allHeaderFields")
+        XCTAssertEqual(try send(g,fields,"count"),2)
+        XCTAssertEqual(try g.text(send(g,response,"valueForHTTPHeaderField:",string(g,"etag"))),"abc")
+        XCTAssertEqual(try send(g,response,"valueForHTTPHeaderField:",string(g,"Missing")),0)
+    }
+
+    func testDeniedHostAndCancelledTaskDeliverExactlyOneError() throws {
+        let g = try guest()
+        g.network = GuestHTTPAccess(allowedHosts:["example.com"])
+        let session = try send(g,sessionClass,"sharedSession")
+        for cancel in [true,false] {
+            let url = try send(g,urlClass,"URLWithString:",string(g,cancel ? "https://example.com/" : "https://www.example.com/"))
+            let (block,result) = try completion(g)
+            let task = try send(g,session,"dataTaskWithURL:completionHandler:",url,block)
+            try send(g,task,"resume")
+            if cancel { try send(g,task,"cancel") }
+            try g.drainBlocks()
+            try g.drainBlocks()
+            let error = try g.cpu.read(result+16,8)
+            XCTAssertEqual(try send(g,error,"code"),cancel ? -999 : -1008)
+            XCTAssertEqual(try g.cpu.read(result+24,8),1)
+            XCTAssertEqual(try g.cpu.read(result+8,8),0)
+            XCTAssertEqual(try g.cpu.read(result,8),0)
+            XCTAssertEqual(g.network.requests,cancel ? 0 : 1)
+            XCTAssertEqual(g.network.received,0)
+        }
+        let other = try guest()
+        XCTAssertFalse(other.network.enabled)
+    }
+
+    func testInterfaceEnumerationRunsGuestBlockAndDoesNotExposeHostDetails() throws {
+        let g = try guest()
+        let path = try g.make("OS_nw_path")
+        let (block,result) = try completion(g)
+        try g.pathCall("_nw_path_enumerate_interfaces",path,block)
+        XCTAssertEqual(try g.cpu.read(result+24,8),0)
+        g.network = GuestHTTPAccess(allowedHosts:["example.com"])
+        try g.pathCall("_nw_path_enumerate_interfaces",path,block)
+        let interface = try g.cpu.read(result,8)
+        XCTAssertEqual(g.type(interface),"OS_nw_interface")
+        try g.pathCall("_nw_interface_get_name",interface,0)
+        let name = g.cpu.x[0]
+        let bytes = try (0..<7).map { UInt8(try g.cpu.read(name+$0,1)) }
+        XCTAssertEqual(bytes,Array("guest0".utf8)+[0])
+        try g.pathCall("_nw_interface_get_index",interface,0)
+        XCTAssertEqual(g.cpu.x[0],1)
+        try g.pathCall("_nw_interface_get_type",interface,0)
+        XCTAssertEqual(g.cpu.x[0],0)
+        try g.pathCall("_nw_path_enumerate_interfaces",path,block)
+        XCTAssertEqual(try g.cpu.read(result,8),interface)
+        XCTAssertEqual(try g.cpu.read(result+24,8),2)
+    }
+
+    func testNetworkPermissionDoesNotGrantRawSockets() throws {
+        let g = try guest()
+        g.network = GuestHTTPAccess(allowedHosts:["example.com"])
+        g.cpu.x[0] = 2
+        g.cpu.x[1] = 2
+        g.cpu.x[2] = 0
+        try g.dispatch("_socket")
+        XCTAssertEqual(g.cpu.x[0],0xffffffff)
+        try g.dispatch("___error")
+        XCTAssertEqual(try g.cpu.read(g.cpu.x[0],4),1)
+        XCTAssertEqual(g.network.requests,0)
+    }
+
+    func testGuestInterfaceListHasNoHostAddress() throws {
+        let g = try guest()
+        let out = try g.cpu.reserve(8)
+        func list() throws -> Int {
+            g.cpu.x[0] = out
+            try g.dispatch("_getifaddrs")
+            XCTAssertEqual(g.cpu.x[0],0)
+            return try g.cpu.read(out,8)
+        }
+        XCTAssertEqual(try list(),0)
+        g.network = GuestHTTPAccess(allowedHosts:["example.com"])
+        let first = try list()
+        XCTAssertEqual(try g.cpu.read(first,8),0)
+        XCTAssertEqual(try g.cpu.read(first+16,4),65)
+        let address = try g.cpu.read(first+24,8)
+        XCTAssertEqual(try g.cpu.read(first+8,8),address+8)
+        XCTAssertEqual(try g.cpu.read(address+1,1),18)
+        XCTAssertEqual(try g.cpu.read(address+2,2),1)
+        XCTAssertEqual(try g.cpu.read(address+5,1),6)
+        XCTAssertEqual(try g.cpu.read(address+6,1),0)
+        XCTAssertEqual(try g.cpu.read(first+48,8),0)
+        g.cpu.x[0] = first
+        try g.dispatch("_freeifaddrs")
+        XCTAssertEqual(g.cpu.allocationSize(first),0)
+        g.cpu.x[0] = first
+        XCTAssertThrowsError(try g.dispatch("_freeifaddrs"))
+    }
+
+    func testRouteIsRestrictedToTheLaunchGrant() throws {
+        let g = try guest()
+        g.network = GuestHTTPAccess(allowedHosts:["Example.com"])
+        let slot = try g.cpu.reserve(64)
+        for name in ["example.com","www.example.com","EXAMPLE.COM"] {
+            for (i,b) in name.utf8CString.enumerated() { try g.cpu.write(slot+i,Int(b),1) }
+            try g.pathCall("_SCNetworkReachabilityCreateWithName",0,slot)
+            let ref = g.cpu.x[0]
+            try g.pathCall("_SCNetworkReachabilityGetFlags",ref,slot+56)
+            XCTAssertEqual(try g.cpu.read(slot+56,4),name == "www.example.com" ? 0 : 2)
+        }
+        let path = try g.make("OS_nw_path")
+        try g.pathCall("_nw_path_get_status",path,0)
+        XCTAssertEqual(g.cpu.x[0],1)
+        XCTAssertEqual(g.network.requests,0)
+    }
+
+    func testZeroTimeoutUsesCapturedSessionDefault() throws {
+        let g = try guest()
+        let config = try configuration(g)
+        g.cpu.fp[0] = Int(Double(3).bitPattern)
+        try send(g,config,"setTimeoutIntervalForRequest:")
+        let session = try send(g,sessionClass,"sessionWithConfiguration:",config)
+        let url = try send(g,urlClass,"URLWithString:",string(g,"https://example.com/"))
+        g.cpu.fp[0] = 0
+        let request = try send(g,requestClass,"requestWithURL:cachePolicy:timeoutInterval:",url,0)
+        let task = try send(g,session,"dataTaskWithRequest:",request)
+        let frozen = try send(g,task,"originalRequest")
+        XCTAssertEqual(g.collection.requests[request]?.timeout,0)
+        XCTAssertEqual(g.collection.requests[frozen]?.timeout,3)
+        XCTAssertEqual(g.network.requests,0)
+    }
+
+    func testBackgroundTimerStaysOnItsOwnRunLoop() throws {
+        let g = try guest()
+        let (block,result) = try completion(g)
+        try send(g,try g.make("NSRunLoop"),"mainRunLoop")
+        g.inBackgroundBlock = true
+        g.cpu.fp[0] = Int(Double(2).bitPattern)
+        g.cpu.x[2] = 0
+        g.cpu.x[3] = block
+        XCTAssertTrue(try g.timerCall("scheduledTimerWithTimeInterval:repeats:block:",0,"NSTimer",0))
+        let timer = g.cpu.x[0]
+        XCTAssertEqual(g.timers[timer]?.loop,g.runLoopObjects[0])
+        let deadline = try XCTUnwrap(g.timers[timer]?.deadline)
+        g.inBackgroundBlock = false
+        XCTAssertFalse(g.hasTimedWork)
+        try g.runTimers(now:deadline)
+        XCTAssertEqual(try g.cpu.read(result+24,8),0)
+        g.inBackgroundBlock = true
+        try g.runTimers(now:deadline)
+        XCTAssertEqual(try g.cpu.read(result+24,8),1)
+        XCTAssertEqual(try g.cpu.read(result,8),timer)
+        XCTAssertNil(g.timers[timer])
+    }
+
     func testGuestOfflineAndCancelledRequests() throws {
         let g = try guest()
         let session = try send(g,sessionClass,"sessionWithConfiguration:",configuration(g))

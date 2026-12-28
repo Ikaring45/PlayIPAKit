@@ -19,6 +19,17 @@ final class GuestArchiveTests: XCTestCase {
         return (coder,data)
     }
 
+    func testStringDescriptionUsesAnImmutableValue() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let name = try g.make("NSMutableString")
+        g.stringValues[name] = "first"
+        let value = try send(g,name,"description")
+        g.stringValues[name] = "second"
+        XCTAssertEqual(g.type(value),"NSString")
+        XCTAssertEqual(try g.text(value),"first")
+        XCTAssertEqual(try send(g,value,"description"),value)
+    }
+
     func testArchiveConvenienceCalls() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let name = try g.make("NSString")
@@ -30,6 +41,32 @@ final class GuestArchiveTests: XCTestCase {
         XCTAssertEqual(try g.text(g.cpu.x[0]),"Example")
         XCTAssertTrue(try g.foundation("unarchiveObjectWithData:",0,"NSKeyedUnarchiver",0))
         XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testSecureConvenienceChecksNestedTypesAndReportsError() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let archiver = 8192, value = try g.make("NSString"), array = try g.make("NSArray")
+        g.image.imports[archiver] = "_OBJC_CLASS_$_NSKeyedArchiver"
+        let selector = "archivedDataWithRootObject:requiringSecureCoding:error:"
+        let out = try g.cpu.reserve(8)
+        g.stringValues[value] = "roundtrip"
+        g.collection.arrays[array] = [value]
+        g.cpu.x[4] = out
+        let data = try send(g,archiver,selector,array,1)
+        XCTAssertEqual(g.type(data),"NSData")
+        XCTAssertTrue(try g.foundation("unarchiveObjectWithData:",0,"NSKeyedUnarchiver",data))
+        let restored = g.cpu.x[0]
+        XCTAssertEqual(try g.text(g.collection.arrays[restored]?.first ?? 0),"roundtrip")
+        let unsupported = try g.make("UnsupportedObject")
+        g.collection.arrays[array] = [unsupported]
+        g.cpu.x[4] = out
+        XCTAssertEqual(try send(g,archiver,selector,array,1),0)
+        let error = try g.cpu.read(out,8)
+        XCTAssertEqual(g.type(error),"NSError")
+        XCTAssertEqual(g.attributes[error]?["code"],4866)
+        g.cpu.x[4] = 0
+        XCTAssertEqual(try send(g,archiver,selector,array,1),0)
+        XCTAssertEqual(try g.type(send(g,archiver,selector,value,0)),"NSData")
     }
 
     func testArchiveRootKey() throws {

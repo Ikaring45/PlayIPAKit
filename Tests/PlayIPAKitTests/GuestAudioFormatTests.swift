@@ -39,6 +39,31 @@ final class GuestAudioFormatTests:XCTestCase {
         }
     }
 
+    func testAACAndOpusInformationMatchesNativeQueries() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let spec = try g.cpu.reserve(40), output = try g.cpu.reserve(4)
+        for codec:UInt32 in [0x61616320,0x6f707573] {
+            #if canImport(AudioToolbox)
+            var description = AudioStreamBasicDescription()
+            description.mFormatID = codec
+            var size:UInt32 = 0
+            let status = AudioFormatGetPropertyInfo(0x61646e63,40,&description,&size)
+            #else
+            let status:Int32 = 0x666d743f, size:UInt32 = 0
+            #endif
+            try g.cpu.write(spec+8,Int(codec),4)
+            g.cpu.x[0] = 0x61646e63
+            g.cpu.x[1] = 40
+            g.cpu.x[2] = spec
+            g.cpu.x[3] = output
+            try g.dispatch("_AudioFormatGetPropertyInfo")
+            XCTAssertEqual(g.cpu.x[0],Int(UInt32(bitPattern:status)))
+            let written = try g.cpu.read(output,4)
+            if status == 0 { XCTAssertEqual(written,Int(size)) }
+            print("Guest adnc",String(codec,radix:16),"status",status,"result bytes",size)
+        }
+    }
+
     func testDecodeChannelCountsAndByteCapacity() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let cpu = g.cpu, spec = try cpu.reserve(40), size = try cpu.reserve(8)

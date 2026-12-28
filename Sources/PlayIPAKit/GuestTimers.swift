@@ -21,7 +21,8 @@ extension UIKitGuest {
             if loops[main] == nil { loops[main] = try make("CFRunLoop") }
             cpu.x[0] = loops[main] ?? 0
         case ("NSRunLoop","addTimer:forMode:"):
-            guard runLoopObjects[1] == object, timers[arg] != nil else { throw Stop("メインループのタイマーが必要です") }
+            guard runLoopObjects.values.contains(object), let timer = timers[arg],
+                  timer.loop == nil || timer.loop == object else { throw Stop("タイマーと登録先のループが一致しません") }
             timers[arg]?.loop = object
         case ("NSTimer","initWithFireDate:interval:target:selector:userInfo:repeats:"),
              ("NSTimer","scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"),
@@ -48,8 +49,7 @@ extension UIKitGuest {
                                    block:0,target:target,action:action,userInfo:cpu.x[first+2])
             }
             if selector.hasPrefix("scheduled") {
-                guard !inBackgroundBlock else { throw Stop("メインループのタイマーが必要です") }
-                _ = try timerCall("mainRunLoop",0,"NSRunLoop",0)
+                _ = try timerCall("currentRunLoop",0,"NSRunLoop",0)
                 timer.loop = cpu.x[0]
             }
             timers[id] = timer
@@ -104,7 +104,8 @@ extension UIKitGuest {
 
     // Poll once per guest run loop turn. Missed intervals do not cause bursts.
     func runTimers(now:Double) throws {
-        let due = timers.filter { $0.value.loop != nil && $0.value.deadline <= now }
+        guard let current = runLoopObjects[localThreadID] else { return }
+        let due = timers.filter { $0.value.loop == current && $0.value.deadline <= now }
             .sorted { ($0.value.deadline,$0.key) < ($1.value.deadline,$1.key) }
         guard !due.isEmpty else { return }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh

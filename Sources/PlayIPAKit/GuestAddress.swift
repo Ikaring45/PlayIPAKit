@@ -1,5 +1,25 @@
 // Pure address conversion for the little-endian arm64 guest. No host sockets.
 extension UIKitGuest {
+    // ARM64 Darwin ifaddrs followed by a sockaddr_dl in guest storage.
+    // This is a URLSession-only route with no IP or hardware address.
+    func guestInterfaces() throws -> Int {
+        guard network.enabled else { return 0 }
+        guard interfaceLists.count < 64 else { throw Stop("インターフェイス一覧の上限") }
+        let list = try cpu.reserve(80)
+        let link = list+56
+        try cpu.write(list+8,link+8,8)
+        try cpu.write(list+16,0x41,4) // IFF_UP | IFF_RUNNING
+        try cpu.write(list+24,link,8)
+        try cpu.write(link,20,1)
+        try cpu.write(link+1,18,1) // AF_LINK
+        try cpu.write(link+2,1,2) // guest interface index
+        try cpu.write(link+4,1,1) // IFT_OTHER
+        try cpu.write(link+5,6,1)
+        for (i,b) in "guest0".utf8CString.enumerated() { try cpu.write(link+8+i,Int(b),1) }
+        interfaceLists.insert(list)
+        return list
+    }
+
     // BSD inet_addr and inet_aton share the same numeric syntax. The last
     // component fills 32, 24, 16 or 8 bits depending on the number of dots.
     func guestIPv4(_ pointer:Int) throws -> UInt32? {

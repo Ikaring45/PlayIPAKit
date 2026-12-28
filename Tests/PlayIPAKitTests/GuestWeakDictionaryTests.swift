@@ -4,7 +4,7 @@ import XCTest
 
 final class GuestWeakDictionaryTests: XCTestCase {
     private let base = 4096, key = 64, wrapper = 128, fields = 208
-    private let accessor = 256, metadata = 288, name = 320
+    private let accessor = 256, metadata = 288, nameOffset = 320
     private let suffix = "y_So5DemoP_pGG"
 
     // Synthetic image with an indirect enum descriptor and a direct generic
@@ -19,15 +19,15 @@ final class GuestWeakDictionaryTests: XCTestCase {
         func text(_ offset:Int,_ value:String) {
             for (i,byte) in value.utf8.enumerated() { bytes[32+offset+i] = byte }
         }
-        put(name,2,1)
-        relative(name+1,16)
-        text(name+5,"y")
-        put(name+6,2,1)
-        relative(name+7,24)
-        put(name+11,1,1)
-        relative(name+12,wrapper)
-        text(name+16,ending ?? suffix)
-        if let arraySuffix { text(name+11,arraySuffix) }
+        put(nameOffset,2,1)
+        relative(nameOffset+1,16)
+        text(nameOffset+5,"y")
+        put(nameOffset+6,2,1)
+        relative(nameOffset+7,24)
+        put(nameOffset+11,1,1)
+        relative(nameOffset+12,wrapper)
+        text(nameOffset+16,ending ?? suffix)
+        if let arraySuffix { text(nameOffset+11,arraySuffix) }
 
         put(key,0x52)
         relative(key+12,accessor)
@@ -68,7 +68,7 @@ final class GuestWeakDictionaryTests: XCTestCase {
 
     func testWordEnumWeakDictionaryResolvesBothDescriptorsAndProtocol() throws {
         let g = try fixture()
-        let layout = try XCTUnwrap(g.dictionaryLayout(base+name,length:16+suffix.utf8.count))
+        let layout = try XCTUnwrap(g.dictionaryLayout(base+nameOffset,length:16+suffix.utf8.count))
         XCTAssertEqual(layout,.wordEnumWeak(key:base+key,wrapper:base+wrapper,protocolName:"DemoP"))
         XCTAssertEqual(layout.keyStride,8)
         XCTAssertEqual(layout.valueStride,8)
@@ -80,7 +80,7 @@ final class GuestWeakDictionaryTests: XCTestCase {
         }
         let suffix = "SaySo5DemoP_pGG", length = 11+suffix.utf8.count
         let g = try make(suffix)
-        let layout = try XCTUnwrap(g.dictionaryLayout(base+name,length:length))
+        let layout = try XCTUnwrap(g.dictionaryLayout(base+nameOffset,length:length))
         XCTAssertEqual(layout,.classProtocolArray(key:base+key,protocolName:"DemoP"))
         XCTAssertEqual(layout.keyStride,8)
         XCTAssertEqual(layout.valueStride,8)
@@ -88,20 +88,20 @@ final class GuestWeakDictionaryTests: XCTestCase {
         g.ui.dictionaryLayouts[metadata] = layout
         let storage = try g.allocateDictionary(metadata,capacity:4)
         XCTAssertThrowsError(try g.bridgeDictionary(storage))
-        XCTAssertNil(try g.dictionaryLayout(base+name,length:length-1))
-        XCTAssertNil(try make("SaySo6DemoP_pGG").dictionaryLayout(base+name,length:length))
-        XCTAssertNil(try make(suffix,flags:0x51).dictionaryLayout(base+name,length:length))
-        XCTAssertNil(try make(suffix,flags:0xd0).dictionaryLayout(base+name,length:length))
+        XCTAssertNil(try g.dictionaryLayout(base+nameOffset,length:length-1))
+        XCTAssertNil(try make("SaySo6DemoP_pGG").dictionaryLayout(base+nameOffset,length:length))
+        XCTAssertNil(try make(suffix,flags:0x51).dictionaryLayout(base+nameOffset,length:length))
+        XCTAssertNil(try make(suffix,flags:0xd0).dictionaryLayout(base+nameOffset,length:length))
     }
 
     func testRejectsTruncatedAndMalformedProtocolNames() throws {
         let g = try fixture()
         let length = 16+suffix.utf8.count
-        for n in 0..<length { XCTAssertNil(try g.dictionaryLayout(base+name,length:n)) }
-        XCTAssertNil(try g.dictionaryLayout(base+name,length:length+1))
+        for n in 0..<length { XCTAssertNil(try g.dictionaryLayout(base+nameOffset,length:n)) }
+        XCTAssertNil(try g.dictionaryLayout(base+nameOffset,length:length+1))
         for ending in ["y_So4DemoP_pGG","y_So5Dem.P_pGG","y_So5DemoP_pG","y_So5DemoPCGG"] {
             let malformed = try fixture(ending:ending)
-            XCTAssertNil(try malformed.dictionaryLayout(base+name,length:16+ending.utf8.count))
+            XCTAssertNil(try malformed.dictionaryLayout(base+nameOffset,length:16+ending.utf8.count))
         }
     }
 
@@ -110,18 +110,18 @@ final class GuestWeakDictionaryTests: XCTestCase {
         for (offset,value) in [(key+20,1),(accessor+12,0),(metadata,0x200),(metadata+8,base+wrapper),
                                (wrapper+20,2),(fields+12,2)] {
             let g = try fixture(changes:[offset:value])
-            XCTAssertNil(try g.dictionaryLayout(base+name,length:length))
+            XCTAssertNil(try g.dictionaryLayout(base+nameOffset,length:length))
         }
         let narrow = try fixture()
         narrow.image.imports[base+metadata-8] = "_$sBi32_WV"
-        XCTAssertNil(try narrow.dictionaryLayout(base+name,length:length))
+        XCTAssertNil(try narrow.dictionaryLayout(base+nameOffset,length:length))
         let strong = try fixture(field:"xSg")
-        XCTAssertNil(try strong.dictionaryLayout(base+name,length:length))
+        XCTAssertNil(try strong.dictionaryLayout(base+nameOffset,length:length))
     }
 
     func testWeakStorageResizesWithWordStridesAndRejectsObjectiveCBridge() throws {
         let g = try fixture()
-        g.cpu.x[0] = base+name
+        g.cpu.x[0] = base+nameOffset
         g.cpu.x[1] = 16+suffix.utf8.count
         try g.dispatch("_swift_getTypeByMangledNameInContext2")
         let type = g.cpu.x[0]
@@ -156,7 +156,7 @@ final class GuestWeakDictionaryTests: XCTestCase {
         let object = try g.make("NSObject")
         for optional in [false,true] {
             let ending = optional ? "y_So5DemoP_pGSg" : "y_So5DemoP_pG"
-            cpu.x[0] = base+name+11
+            cpu.x[0] = base+nameOffset+11
             cpu.x[1] = 5+ending.utf8.count
             try g.dispatch("_swift_getTypeByMangledNameInContext2")
             let type = cpu.x[0], table = try cpu.read(type-8,8)
@@ -216,7 +216,7 @@ final class GuestWeakDictionaryTests: XCTestCase {
     func testOptionalWeakArrayCopyOverlappingMovesAndDestroy() throws {
         let ending = "y_So5DemoP_pGSg"
         let g = try fixture(ending:ending), cpu = g.cpu
-        cpu.x[0] = base+name+11
+        cpu.x[0] = base+nameOffset+11
         cpu.x[1] = 5+ending.utf8.count
         try g.dispatch("_swift_getTypeByMangledNameInContext2")
         let type = cpu.x[0]

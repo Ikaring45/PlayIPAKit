@@ -30,6 +30,8 @@ final class SwiftUIRuntime {
     var anyMetadata = [String:Int]()
     var optionalObject = 0, nullObject = 0
     var emptySet = 0
+    var referenceSetTypes = [Int:Int]()
+    var referenceSets = [Int:GuestReferenceSet]()
     var mainDispatchQueue:Int?
     var mainActorType = 0, mainActor = 0
     var conformance: Int?
@@ -303,6 +305,10 @@ extension UIKitGuest {
                 cpu.x[0] = cls
                 return true
             }
+            if let desc = try? referenceSetDescriptor(x[0],length:x[1]) {
+                cpu.x[0] = try referenceSetMetadata(desc)
+                return true
+            }
             if let shape = try? weakShape(x[0],length:x[1]) {
                 cpu.x[0] = try weakMetadata(shape)
                 return true
@@ -338,7 +344,7 @@ extension UIKitGuest {
             cpu.x[0] = storage+8
         case "_swift_arrayInitWithCopy","_swift_arrayInitWithTakeNoAlias","_swift_arrayInitWithTakeFrontToBack",
              "_swift_arrayInitWithTakeBackToFront","_swift_arrayDestroy":
-            try weakArrayOperation(symbol)
+            try guestArrayOperation(symbol)
         case let name where name.hasPrefix("PlayIPA.weak.") || name.hasPrefix("PlayIPA.weakOptional."):
             try weakOperation(name)
         case "PlayIPA.destroy": break
@@ -486,6 +492,16 @@ extension UIKitGuest {
             let (lo,hi) = try encodeString(swiftString(x[0],x[1]) + swiftString(x[2],x[3]))
             cpu.x[0] = lo
             cpu.x[1] = hi
+        case "_$sSh15minimumCapacityShyxGSi_tcfC":
+            guard classes[x[1]] != nil, x[2] != 0 else { throw Stop("未対応の Swift Set 要素型") }
+            let meta = try referenceSetMetadata(image.load(x[1] &+ 64,8))
+            cpu.x[0] = try allocateReferenceSet(meta,minimum:x[0])
+        case "_$ss11_SetStorageC4copy8originalAByxGs05__RawaB0C_tFZ":
+            cpu.x[0] = try copyReferenceSet(x[0],metadata:x[20],minimum:nil)
+        case "_$ss11_SetStorageC6resize8original8capacity4moveAByxGs05__RawaB0C_SiSbtFZ":
+            cpu.x[0] = try copyReferenceSet(x[0],metadata:x[20],minimum:x[1])
+        case "_$ss11_SetStorageC8allocate8capacityAByxGSi_tFZ":
+            cpu.x[0] = try allocateReferenceSet(x[20],minimum:x[0])
         case "_$sSh10FoundationE36_unconditionallyBridgeFromObjectiveCyShyxGSo5NSSetCSgFZ":
             guard x[0] == 0 || (objects[x[0]] == "NSSet" && collection.arrays[x[0],default:[]].isEmpty) else { throw Stop("未対応の NSSet") }
             // Only empty connection options are produced by the guest scene.

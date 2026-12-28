@@ -108,15 +108,38 @@ extension UIKitGuest {
 
     // Preserve Optional tags and leave tail padding untouched. The directional
     // move variants can slide overlapping ranges of the same array.
-    func weakArrayOperation(_ symbol:String) throws {
+    func guestArrayOperation(_ symbol:String) throws {
         let destroy = symbol == "_swift_arrayDestroy"
         let dst = cpu.x[0], src = destroy ? dst : cpu.x[1]
         let count = cpu.x[destroy ? 1 : 2], metadata = cpu.x[destroy ? 2 : 3]
         if count == 0 { return }
-        guard (1...4096).contains(count),
-              let shape = ui.weakTypes.first(where:{ $0.value == metadata })?.key
-        else { throw Stop("未対応の Swift 配列要素または個数") }
-        let stride = shape.optional ? 16 : 8, size = shape.optional ? 9 : 8
+        guard (1...4096).contains(count) else { throw Stop("Swift 配列の個数が不正です") }
+        let shape = ui.weakTypes.first(where:{ $0.value == metadata })?.key
+        let stride:Int, size:Int, witness:Int
+        let slot = destroy ? 8 : (symbol.hasSuffix("Copy") ? 16 : 32)
+        if let shape {
+            stride = shape.optional ? 16 : 8
+            size = shape.optional ? 9 : 8
+            witness = 0
+        } else {
+            // A concrete struct can supply its own value operations. Interpret
+            // only static witnesses from the guest's executable text section.
+            guard metadata >= 8, metadata & 7 == 0, try image.load(metadata,8) == 0x200,
+                  try image.load(image.load(metadata &+ 8,8),4) & 0x9f == 17,
+                  let text = image.sections["__text"], text.size >= 4 else {
+                throw Stop("未対応の Swift 配列要素型")
+            }
+            let table = try image.load(metadata-8,8)
+            size = try image.load(table &+ 64,8)
+            stride = try image.load(table &+ 72,8)
+            let mask = try image.load(table &+ 80,1)
+            witness = try image.load(table &+ slot,8)
+            guard (1...4096).contains(size), [0,1,3,7].contains(mask),
+                  stride == (size + mask) & ~mask, witness & 3 == 0, witness >= text.address,
+                  witness - text.address <= text.size - 4, image.imports[witness] == nil else {
+                throw Stop("Swift 配列要素の操作テーブルが不正です")
+            }
+        }
         let span = (count-1)*stride + size
         func valid(_ p:Int) -> Bool {
             p & 7 == 0 && ((p >= cpu.heapBase && p <= cpu.heapBase+cpu.heap.count-span) ||
@@ -130,14 +153,18 @@ extension UIKitGuest {
                   (dst-src) % stride == 0 else { throw Stop("Swift 配列の重複範囲が不正です") }
         }
         cpu.remainingTransfer -= span
-        let prefix = shape.optional ? "PlayIPA.weakOptional." : "PlayIPA.weak."
+        let prefix = shape?.optional == true ? "PlayIPA.weakOptional." : "PlayIPA.weak."
         let op = destroy ? "destroy" : (symbol.hasSuffix("Copy") ? "copy" : "take")
         defer { cpu.x[0] = dst; cpu.x[1] = destroy ? count : src }
         for i in 0..<count {
             let offset = (backward ? count-1-i : i)*stride
-            cpu.x[0] = dst+offset
-            cpu.x[1] = src+offset
-            try weakOperation(prefix+op)
+            if witness != 0 {
+                _ = try runBlockHelper(witness,dst+offset,destroy ? metadata : src+offset,metadata)
+            } else {
+                cpu.x[0] = dst+offset
+                cpu.x[1] = src+offset
+                try weakOperation(prefix+op)
+            }
         }
     }
 

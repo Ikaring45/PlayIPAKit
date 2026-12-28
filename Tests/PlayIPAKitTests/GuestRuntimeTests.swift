@@ -2,6 +2,47 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestRuntimeTests: XCTestCase {
+    func testPropertyHelpersUseReceiverAllocationForLargeInstances() throws {
+        let base = 4096
+        var data = Data(count:32+256)
+        func put(_ address:Int,_ value:Int) {
+            for i in 0..<8 { data[32+address+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        put(32,base+64)
+        put(64+8,640)
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((base,32,256))
+        g.classes[base] = "Wide"
+        g.classIDs["Wide"] = base
+        let receiver = try g.make("Wide"), next = try g.make("NSObject")
+        let value = try g.modelText("value")
+        try g.cpu.write(next,99,8)
+        func set(_ address:Int,_ offset:Int,_ copy:Bool = false) throws {
+            g.cpu.x[0] = address
+            g.cpu.x[2] = value
+            g.cpu.x[3] = offset
+            try g.dispatch(copy ? "_objc_setProperty_atomic_copy" : "_objc_setProperty_nonatomic")
+        }
+        func get(_ offset:Int) throws -> Int {
+            g.cpu.x[0] = receiver
+            g.cpu.x[2] = offset
+            try g.dispatch("_objc_getProperty")
+            return g.cpu.x[0]
+        }
+        try set(receiver,632)
+        XCTAssertEqual(try get(632),value)
+        try set(receiver,520,true)
+        XCTAssertEqual(try g.text(get(520)),"value")
+        for offset in [-1,633,640,Int.max] {
+            XCTAssertThrowsError(try set(receiver,offset))
+            XCTAssertThrowsError(try set(receiver,offset,true))
+            XCTAssertThrowsError(try get(offset))
+        }
+        XCTAssertThrowsError(try set(next,512))
+        XCTAssertThrowsError(try set(receiver+8,0))
+        XCTAssertEqual(try g.cpu.read(next,8),99)
+    }
+
     private func guest() throws -> UIKitGuest {
         // Empty image with no load commands, used only for guest memory tests.
         try UIKitGuest(MachImage(Data(count:32)))

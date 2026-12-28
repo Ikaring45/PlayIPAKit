@@ -489,6 +489,13 @@ final class UIKitGuest {
     var resolving = Set<String>()
     var selectors = [Int:String]()
     var objects = [Int:String]()
+    // Property offsets belong to the original allocation even if the
+    // receiver's runtime class changes during initialization.
+    private var propertyStorage = [Int:Int]()
+    private func hasPropertySlot(_ ref:Int,_ offset:Int) -> Bool {
+        guard objects[ref] != nil, let bytes = propertyStorage[ref] else { return false }
+        return offset >= 0 && offset <= bytes-8
+    }
     var associations = [Int:[Int:Int]]()
     var attributes = [Int:[String:Int]]()
     var children = [Int:[Int]]()
@@ -525,6 +532,7 @@ final class UIKitGuest {
         let size = try classIDs[type].map { try instanceSize($0) } ?? 0
         let next = try size > 512 ? cpu.reserve(size) : cpu.allocate()
         objects[next] = type
+        propertyStorage[next] = max(512,size)
         return next
     }
     func type(_ id: Int) -> String {
@@ -1181,14 +1189,14 @@ final class UIKitGuest {
             cpu.x[0] = try cpu.read(id,8)
         case "_objc_setProperty_nonatomic_copy","_objc_setProperty_atomic_copy":
             let offset = cpu.x[3]
-            guard objects[id] != nil, (0...504).contains(offset) else { throw Stop("コピー先の範囲外") }
+            guard hasPropertySlot(id,offset) else { throw Stop("コピー先の範囲外") }
             let copied = try copyGuestObject(arg)
             try cpu.write(id &+ offset,copied,8)
         case "_objc_setProperty_nonatomic","_objc_setProperty_atomic":
-            guard objects[id] != nil, (0...504).contains(cpu.x[3]) else { throw Stop("オブジェクトの格納範囲外") }
+            guard hasPropertySlot(id,cpu.x[3]) else { throw Stop("オブジェクトの格納範囲外") }
             try cpu.write(id &+ cpu.x[3],arg,8)
         case "_objc_getProperty":
-            guard objects[id] != nil, (0...504).contains(arg) else { throw Stop("オブジェクトの参照範囲外") }
+            guard hasPropertySlot(id,arg) else { throw Stop("オブジェクトの参照範囲外") }
             cpu.x[0] = try cpu.read(id &+ arg,8)
         case "_imp_implementationWithBlock":
             guard blockMethods.count < 4096 else { throw Stop("ブロックメソッドの上限") }
@@ -1307,6 +1315,7 @@ final class UIKitGuest {
             guard (0...1048576).contains(extra), objects.count < cpu.objectLimit else { throw Stop("追加領域の上限") }
             let instance = try cpu.reserve(max(512,aligned+extra))
             objects[instance] = kind
+            propertyStorage[instance] = max(512,aligned+extra)
             try cpu.write(instance,id,8)
             try constructFields(instance,of:id)
             cpu.x[0] = instance

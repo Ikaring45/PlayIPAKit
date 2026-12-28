@@ -705,6 +705,11 @@ extension UIKitGuest {
             cpu.x[0] = try kind == "NSURL" ? fileURL(path) : property(path)
         case ("NSURL","fileURLWithPath:"), ("NSURL","fileURLWithPath:isDirectory:"):
             cpu.x[0] = try fileURL(text(arg))
+        case ("NSURL","checkResourceIsReachableAndReturnError:"):
+            guard let path = collection.filePaths[object] else { throw Stop("ゲストのファイル URL がありません") }
+            if collection.files[path] != nil || collection.directories.contains(path) || sql.contains(path) {
+                cpu.x[0] = 1
+            } else { try reportFileSystemError(arg,code:260) }
         case ("NSURL","isFileURL"): cpu.x[0] = collection.filePaths[object] == nil ? 0 : 1
         case ("NSURL","lastPathComponent"):
             guard let path = collection.filePaths[object] else { throw Stop("ゲストのファイル URL がありません") }
@@ -1374,11 +1379,14 @@ extension UIKitGuest {
             guard attributes[object]?["held"] == 1 else { throw Stop("未取得の NSConditionLock") }
             if selector == "unlockWithCondition:" { attributes[object]?["condition"] = arg }
             attributes[object]?["held"] = 0
-        case ("NSConditionLock","setName:"), ("NSLock","setName:"), ("NSRecursiveLock","setName:"):
+        case ("NSCondition","wait"), ("NSCondition","signal"), ("NSCondition","broadcast"):
+            try foundationCondition(object,selector)
+        case ("NSCondition","setName:"), ("NSConditionLock","setName:"), ("NSLock","setName:"), ("NSRecursiveLock","setName:"):
             attributes[object,default:[:]]["name"] = try arg == 0 ? 0 : property(text(arg))
-        case ("NSConditionLock","name"), ("NSLock","name"), ("NSRecursiveLock","name"):
+        case ("NSCondition","name"), ("NSConditionLock","name"), ("NSLock","name"), ("NSRecursiveLock","name"):
             cpu.x[0] = attributes[object]?["name"] ?? 0
-        case ("NSLock","lock"), ("NSLock","tryLock"), ("NSLock","unlock"),
+        case ("NSCondition","lock"), ("NSCondition","unlock"),
+             ("NSLock","lock"), ("NSLock","tryLock"), ("NSLock","unlock"),
              ("NSRecursiveLock","lock"), ("NSRecursiveLock","tryLock"), ("NSRecursiveLock","unlock"):
             try recursiveLock(object,lock:selector != "unlock",attempt:selector == "tryLock",recursive:kind == "NSRecursiveLock")
         case ("NSLocale","preferredLanguages"):

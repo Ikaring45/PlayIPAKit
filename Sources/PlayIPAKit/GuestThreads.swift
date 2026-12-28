@@ -294,11 +294,38 @@ extension UIKitGuest {
             scheduler.conditions[id] = nil
             cpu.x[0] = 0
         default:
-            let count = scheduler.conditions[id]?.count ?? 0
-            for _ in 0..<(symbol == "_pthread_cond_broadcast" ? count : min(count,1)) {
-                scheduler.conditions[id]?.removeFirst().signalled = true
+            notifyCondition(id,all:symbol == "_pthread_cond_broadcast")
+            cpu.x[0] = 0
+        }
+    }
+
+    private func notifyCondition(_ id:Int,all:Bool) {
+        let count = scheduler.conditions[id]?.count ?? 0
+        for _ in 0..<(all ? count : min(count,1)) {
+            scheduler.conditions[id]?.removeFirst().signalled = true
+        }
+        if count > 0 { scheduler.needsPoll = true }
+    }
+
+    func foundationCondition(_ id:Int,_ selector:String) throws {
+        let owner = threadID
+        guard recursiveLocks[id] == 1, scheduler.mutexOwner[id] == owner else {
+            throw Stop("NSCondition のロックを取得していません")
+        }
+        if selector == "wait" {
+            // Enqueue before yielding. The waiter must reacquire the same
+            // NSCondition lock before returning to its guest caller.
+            let token = GuestCondition()
+            scheduler.conditions[id,default:[]].append(token)
+            try recursiveLock(id,lock:false,attempt:false,recursive:false)
+            try awaitThreadOperation { guest in
+                guard token.signalled, guest.recursiveLocks[id] == 0 else { return nil }
+                guest.recursiveLocks[id] = 1
+                guest.scheduler.mutexOwner[id] = owner
+                return 0
             }
-            if count > 0 { scheduler.needsPoll = true }
+        } else {
+            notifyCondition(id,all:selector == "broadcast")
             cpu.x[0] = 0
         }
     }

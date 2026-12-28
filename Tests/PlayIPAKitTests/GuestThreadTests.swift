@@ -43,6 +43,39 @@ final class GuestThreadTests: XCTestCase {
         return try g.cpu.read(slot,8)
     }
 
+    func testFoundationConditionWakesWorkersOnlyAfterUnlock() throws {
+        // Retain the condition in x19. Workers call lock, wait, unlock and
+        // return the condition pointer. Unlock checks the reacquired owner.
+        let g = try guest([
+            0xa9bf7bf3,0xaa0003f3,0x94000008,0xaa1303e0,
+            0x94000007,0xaa1303e0,0x94000006,0xaa1303e0,
+            0xa8c17bf3,0xd65f03c0
+        ],imports:["_objc_msgSend$lock","_objc_msgSend$wait","_objc_msgSend$unlock"])
+        let condition = try g.make("NSCondition")
+        func call(_ selector:String) throws {
+            _ = try g.foundation(selector,condition,"NSCondition",0)
+        }
+        XCTAssertThrowsError(try call("unlock"))
+        XCTAssertThrowsError(try call("wait"))
+        let a = try create(g,condition)
+        XCTAssertTrue(try g.runWorker())
+        let b = try create(g,condition)
+        XCTAssertTrue(try g.runWorker())
+        XCTAssertEqual(g.scheduler.conditions[condition]?.count,2)
+        try call("lock")
+        try call("signal")
+        XCTAssertEqual(g.scheduler.conditions[condition]?.count,1)
+        XCTAssertEqual(try g.runWorker(),false)
+        try call("unlock")
+        XCTAssertEqual(try join(g,a),condition)
+        try call("lock")
+        try call("broadcast")
+        XCTAssertEqual(g.scheduler.conditions[condition]?.count,0)
+        try call("unlock")
+        XCTAssertEqual(try join(g,b),condition)
+        XCTAssertEqual(g.recursiveLocks[condition],0)
+    }
+
     func testGuestThreadArgumentsSharedWritesAndFullWidthReturnPointers() throws {
         // Load argument[0], write its successor into argument[1] and return &argument[1].
         let g = try guest([0xf9400009,0x91000529,0xf9000409,0x91002000,0xd65f03c0])

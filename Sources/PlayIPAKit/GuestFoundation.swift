@@ -1140,6 +1140,8 @@ extension UIKitGuest {
             cpu.x[0] = result
         case ("NSString","characterAtIndex:"): cpu.x[0] = try guestCharacter(object,at:arg)
         case ("NSString","length"): cpu.x[0] = try text(object).utf16.count
+        case ("NSObject","isEqual:"): cpu.x[0] = object == arg ? 1 : 0
+        case ("NSObject","hash"): cpu.x[0] = object
         case ("NSString","isEqualToString:"), ("NSString","isEqual:"):
             cpu.x[0] = try arg != 0 && text(object) == text(arg) ? 1 : 0
         case ("NSUserDefaults","initWithSuiteName:"):
@@ -1363,6 +1365,12 @@ extension UIKitGuest {
                 collection.arrays[snapshot] = collection.pendingNotifications.sorted { $0.key < $1.key }.map { $0.value }
                 try enqueueCallback(arg,argument:snapshot)
             }
+        case ("UILargeContentViewerInteraction","initWithDelegate:"):
+            attributes[object,default:[:]]["delegate"] = arg
+            cpu.x[0] = object
+        case ("UILargeContentViewerInteraction","delegate"): cpu.x[0] = attributes[object]?["delegate"] ?? 0
+        case ("UILargeContentViewerInteraction","view"): cpu.x[0] = attributes[object]?["interactionView"] ?? 0
+        case ("UILargeContentViewerInteraction","isEnabled"): cpu.x[0] = 0
         case ("UNUserNotificationCenter","setDelegate:"):
             attributes[object,default:[:]]["delegate"] = arg
         case ("UIApplication","delegate"), ("UIWindowScene","delegate"), ("UNUserNotificationCenter","delegate"):
@@ -1491,11 +1499,25 @@ extension UIKitGuest {
         case ("UIView","convertPoint:toView:"), ("UIView","convertPoint:fromView:"),
              ("UIView","convertRect:toView:"), ("UIView","convertRect:fromView:"):
             try convertViewCoordinates(selector,object,arg)
-        case ("UILabel","intrinsicContentSize"), ("UIImageView","intrinsicContentSize"),
+        case ("UIView","sizeThatFits:"), ("UIView","sizeToFit"),
+             ("UIButton","intrinsicContentSize"), ("UIButton","sizeThatFits:"), ("UIButton","sizeToFit"),
+             ("UILabel","intrinsicContentSize"), ("UIImageView","intrinsicContentSize"),
              ("UIView","intrinsicContentSize"), ("UILabel","sizeThatFits:"),
              ("UIImageView","sizeThatFits:"), ("UILabel","sizeToFit"), ("UIImageView","sizeToFit"):
             let limit = selector == "sizeThatFits:" ? Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0])) : nil
-            let value = try guestIntrinsicSize(object,kind:kind,limit:limit)
+            var value:(width:Double,height:Double) = (0,0)
+            if selector == "sizeToFit", let cls = classIDs[type(object)],
+               let method = try inheritedMethod(cls,"sizeThatFits:",isClass:false) {
+                // Preserve the guest's sizing override and the existing frame origin.
+                readViewFrame(object,bounds:true)
+                cpu.fp[0] = cpu.fp[2]
+                cpu.fp[1] = cpu.fp[3]
+                try runBlockHelper(method,object,registerSelector("sizeThatFits:"),captureSize:{ value = ($0,$1) })
+                guard value.width.isFinite, value.height.isFinite else { throw Stop("ビュー寸法が不正です") }
+            } else if kind == "UIView", selector != "intrinsicContentSize" {
+                let rect = viewFrames[object] ?? labels[object]?.rect ?? [0,0,0,0]
+                value = (rect[2],rect[3])
+            } else { value = try guestIntrinsicSize(object,kind:kind,limit:limit) }
             if selector == "sizeToFit" {
                 readViewFrame(object,bounds:false)
                 cpu.fp[2] = Int(max(0,value.width).bitPattern)
@@ -1550,6 +1572,17 @@ extension UIKitGuest {
                 cpu.fp[i] = Int(truncatingIfNeeded:values[i].bitPattern)
                 cpu.fpHigh[i] = 0
             }
+        case ("UIButton","setContentHorizontalAlignment:"), ("UIControl","setContentHorizontalAlignment:"):
+            guard (0...5).contains(arg) else { throw Stop("コントロールの横方向の配置が不正です") }
+            attributes[object,default:[:]]["horizontalAlignment"] = arg
+            if kind == "UIButton" { labels[object]?.alignment = buttonTextAlignment(object) }
+        case ("UIButton","contentHorizontalAlignment"), ("UIControl","contentHorizontalAlignment"):
+            cpu.x[0] = attributes[object]?["horizontalAlignment"] ?? 0
+        case ("UIButton","setContentVerticalAlignment:"), ("UIControl","setContentVerticalAlignment:"):
+            guard (0...3).contains(arg) else { throw Stop("コントロールの縦方向の配置が不正です") }
+            attributes[object,default:[:]]["verticalAlignment"] = arg
+        case ("UIButton","contentVerticalAlignment"), ("UIControl","contentVerticalAlignment"):
+            cpu.x[0] = attributes[object]?["verticalAlignment"] ?? 0
         case ("UIButton","state"), ("UIControl","state"):
             cpu.x[0] = attributes[object]?["controlState"] ?? 0
         case ("UIButton","isEnabled"), ("UIControl","isEnabled"),
@@ -2286,6 +2319,7 @@ extension UIKitGuest {
              ("NSArray","enumerateObjectsWithOptions:usingBlock:"), ("NSMutableArray","enumerateObjectsWithOptions:usingBlock:"),
              ("NSOrderedSet","enumerateObjectsUsingBlock:"), ("NSMutableOrderedSet","enumerateObjectsUsingBlock:"),
              ("NSEnumerator","countByEnumeratingWithState:objects:count:"),
+             ("NSMapTable","countByEnumeratingWithState:objects:count:"),
              ("NSDictionary","keysSortedByValueUsingSelector:"), ("NSMutableDictionary","keysSortedByValueUsingSelector:"),
              ("NSDictionary","allKeys"), ("NSMutableDictionary","allKeys"),
              ("NSDictionary","allValues"), ("NSMutableDictionary","allValues"),
@@ -2295,7 +2329,14 @@ extension UIKitGuest {
              ("NSOrderedSet","countByEnumeratingWithState:objects:count:"), ("NSMutableSet","countByEnumeratingWithState:objects:count:"), ("NSSet","countByEnumeratingWithState:objects:count:"), ("NSMutableArray","countByEnumeratingWithState:objects:count:"),
              ("NSArray","countByEnumeratingWithState:objects:count:"):
             let items:[Int]
-            if kind.hasSuffix("Dictionary") {
+            if kind == "NSMapTable" {
+                let entries = collection.dictionaries[object] ?? [:]
+                guard entries.count <= 16384 else { throw Stop("NSMapTable の列挙上限") }
+                items = try entries.keys.sorted().map { raw in
+                    guard let key = Int(raw), key != 0 else { throw Stop("NSMapTable のキー不正") }
+                    return key
+                }
+            } else if kind.hasSuffix("Dictionary") {
                 let dict = collection.dictionaries[object] ?? [:]
                 let byValue = selector == "keysSortedByValueUsingSelector:"
                 var keys = dict.keys.sorted()

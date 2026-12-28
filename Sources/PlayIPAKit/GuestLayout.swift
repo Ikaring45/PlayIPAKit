@@ -8,6 +8,7 @@ extension UIKitGuest {
         "setContentMode:","contentMode","setTag:","tag","setTintAdjustmentMode:","tintAdjustmentMode",
         "setAccessibilityIdentifier:","accessibilityIdentifier","setAccessibilityLabel:","accessibilityLabel",
         "setAccessibilityElementsHidden:","accessibilityElementsHidden",
+        "setAccessibilityIgnoresInvertColors:","accessibilityIgnoresInvertColors",
         "setAccessibilityHint:","accessibilityHint","setAccessibilityValue:","accessibilityValue",
         "setIsAccessibilityElement:","isAccessibilityElement","setAccessibilityTraits:","accessibilityTraits",
         "setNeedsUpdateConstraints","needsUpdateConstraints","updateConstraintsIfNeeded","updateConstraints",
@@ -31,7 +32,8 @@ extension UIKitGuest {
         // The host already dispatches taps serially. Retain each view's
         // own preferences without manufacturing simultaneous touches.
         case "setExclusiveTouch:", "setMultipleTouchEnabled:", "setOpaque:",
-             "setTranslatesAutoresizingMaskIntoConstraints:", "setIsAccessibilityElement:", "setAccessibilityElementsHidden:":
+             "setTranslatesAutoresizingMaskIntoConstraints:", "setIsAccessibilityElement:", "setAccessibilityElementsHidden:",
+             "setAccessibilityIgnoresInvertColors:":
             attributes[id,default:[:]][selector] = arg & 1
         case "isExclusiveTouch": cpu.x[0] = attributes[id]?["setExclusiveTouch:"] ?? 0
         case "isMultipleTouchEnabled": cpu.x[0] = attributes[id]?["setMultipleTouchEnabled:"] ?? 0
@@ -44,7 +46,7 @@ extension UIKitGuest {
              "setAccessibilityLabel:", "setAccessibilityTraits:", "setAccessibilityHint:", "setAccessibilityValue:":
             attributes[id,default:[:]][selector] = arg
         case "contentMode","tag","tintAdjustmentMode","accessibilityIdentifier","accessibilityLabel","accessibilityTraits",
-             "accessibilityElementsHidden","accessibilityHint","accessibilityValue":
+             "accessibilityElementsHidden","accessibilityHint","accessibilityValue","accessibilityIgnoresInvertColors":
             let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
             cpu.x[0] = attributes[id]?[key] ?? 0
         case "setNeedsLayout": attributes[id,default:[:]]["layoutDirty"] = 1

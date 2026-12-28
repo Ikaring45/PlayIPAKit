@@ -149,6 +149,17 @@ extension UIKitGuest {
         if kind == "UIImageView", let p = pictures[attributes[id]?["image"] ?? 0] ?? labels[id]?.picture {
             return (Double(p.width)/p.scale,Double(p.height)/p.scale)
         }
+        if kind == "UIButton" {
+            let edges = labels[id]?.contentInsets ?? [0,0,0,0]
+            let state = attributes[id]?["controlState"] ?? 0
+            let image = attributes[id]?["buttonImage"+String(state)] ?? attributes[id]?["buttonImage0"] ?? 0
+            let picture = pictures[image]
+            let w = picture.map { Double($0.width)/$0.scale } ?? 0
+            let h = picture.map { Double($0.height)/$0.scale } ?? 0
+            let horizontal = edges[1]+edges[3]
+            let label = try guestIntrinsicSize(id,kind:"UILabel",limit:limit.map { $0-horizontal-w })
+            return (max(0,label.width+w+horizontal),max(0,max(label.height,h)+edges[0]+edges[2]))
+        }
         guard kind == "UILabel" else { return (-1,-1) }
         let label = labels[attributes[id]?["buttonOwner"] ?? id] ?? GuestLabel()
         guard !label.text.isEmpty else { return (0,0) }
@@ -175,6 +186,15 @@ extension UIKitGuest {
             }
         }
         return (ceil(min(available,max(width,line))*label.fontSize),Double(rows)*ceil(label.fontSize*1.28))
+    }
+
+    func buttonTextAlignment(_ object:Int) -> Int {
+        // Guest interface direction is left-to-right.
+        switch attributes[object]?["horizontalAlignment"] ?? 0 {
+        case 1,4: return 0
+        case 2,5: return 2
+        default: return 1
+        }
     }
 
     func buttonImageView(_ object:Int) throws -> Int {

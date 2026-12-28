@@ -3,6 +3,35 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestControllerGetterTests: XCTestCase {
+    func testLargeContentInteractionMovesBetweenViewsWithoutAddingSubviews() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let a = try g.make("UIView"), b = try g.make("UIView")
+        let viewer = try g.make("UILargeContentViewerInteraction")
+        @discardableResult func send(_ id:Int,_ selector:String,_ arg:Int = 0) throws -> Int {
+            g.cpu.x[0] = id
+            g.cpu.x[2] = arg
+            try g.dispatch("_objc_msgSend$"+selector)
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try send(viewer,"initWithDelegate:",a),viewer)
+        XCTAssertEqual(try send(viewer,"delegate"),a)
+        XCTAssertEqual(try send(viewer,"view"),0)
+        try send(a,"addInteraction:",viewer)
+        try send(a,"addInteraction:",viewer)
+        let snapshot = try send(a,"interactions")
+        try send(b,"addInteraction:",viewer)
+        try send(a,"removeInteraction:",viewer)
+        XCTAssertEqual(try send(viewer,"view"),b)
+        XCTAssertEqual(g.collection.arrays[snapshot],[viewer])
+        let aItems = try send(a,"interactions"), bItems = try send(b,"interactions")
+        XCTAssertEqual(g.collection.arrays[aItems],[])
+        XCTAssertEqual(g.collection.arrays[bItems],[viewer])
+        XCTAssertNil(g.children[b])
+        try send(b,"removeInteraction:",viewer)
+        XCTAssertEqual(try send(viewer,"view"),0)
+        XCTAssertThrowsError(try send(b,"addInteraction:",a))
+    }
+
     func testGuestWindowAndViewGettersReadTheirOwnIvars() throws {
         let base = 4096
         var bytes = Data(count:32+256)
@@ -117,6 +146,122 @@ final class GuestControllerGetterTests: XCTestCase {
         XCTAssertEqual(g.labels[label]?.text,"Caption")
         _ = try invoke("setText:",0)
         XCTAssertEqual(g.labels[label]?.text,"")
+    }
+
+    func testButtonSizeToFitExecutesGuestOverrideWithOriginalBounds() throws {
+        let base = 4096
+        var bytes = Data(count:32+256)
+        func put(_ offset:Int,_ value:Int,_ size:Int = 8) {
+            for i in 0..<size { bytes[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        put(8,8192)
+        put(32,base+64)
+        put(64+8,48,4)
+        put(64+32,base+128)
+        put(128,24,4)
+        put(132,1,4)
+        put(136,base+168)
+        put(152,base+192)
+        for (i,byte) in "sizeThatFits:".utf8.enumerated() { put(168+i,Int(byte),1) }
+        put(192,0xfd000800,4) // str d0, [x0,#16]
+        put(196,0xfd000c01,4) // str d1, [x0,#24]
+        put(200,0xfd400c00,4) // ldr d0, [x0,#24]
+        put(204,0xfd400801,4) // ldr d1, [x0,#16]
+        put(208,0xd65f03c0,4)
+        let g = try UIKitGuest(MachImage(bytes))
+        g.image.segments.append((base,32,256))
+        g.image.imports[8192] = "_OBJC_CLASS_$_UIButton"
+        g.classes[base] = "SwapButton"
+        g.classIDs["SwapButton"] = base
+        g.initializedClasses.insert(base)
+        let button = try g.make("SwapButton")
+        g.viewFrames[button] = [3,5,46,27]
+        g.cpu.x[0] = button
+        try g.dispatch("_objc_msgSend$sizeToFit")
+        XCTAssertEqual(g.viewFrames[button],[3,5,27,46])
+        let plain = try g.make("UIButton")
+        g.labels[plain] = GuestLabel()
+        g.labels[plain]?.text = "猫"
+        g.labels[plain]?.fontSize = 20
+        g.labels[plain]?.contentInsets = [3,4,5,6]
+        g.viewFrames[plain] = [1,2,3,4]
+        g.cpu.x[0] = plain
+        try g.dispatch("_objc_msgSend$sizeToFit")
+        XCTAssertEqual(g.viewFrames[plain],[1,2,30,34])
+    }
+
+    func testImportedControllerInheritsIdentityComparison() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let first = try g.make("UIViewController"), second = try g.make("UIViewController")
+        for other in [first,second,0] {
+            g.cpu.x[0] = first
+            g.cpu.x[2] = other
+            try g.dispatch("_objc_msgSend$isEqual:")
+            XCTAssertEqual(g.cpu.x[0],other == first ? 1 : 0)
+        }
+        g.cpu.x[0] = first
+        try g.dispatch("_objc_msgSend$hash")
+        XCTAssertEqual(g.cpu.x[0],first)
+        let a = try g.make("NSString"), b = try g.make("NSString")
+        g.stringValues[a] = "Title"
+        g.stringValues[b] = "Title"
+        g.cpu.x[0] = a
+        g.cpu.x[2] = b
+        try g.dispatch("_objc_msgSend$isEqual:")
+        XCTAssertEqual(g.cpu.x[0],1)
+    }
+
+    func testImageViewInvertColorsFlagIsPerView() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let icon = try g.make("UIImageView"), other = try g.make("UIImageView")
+        for flag in [1,0] {
+            g.cpu.x[0] = icon
+            g.cpu.x[2] = flag
+            try g.dispatch("_objc_msgSend$setAccessibilityIgnoresInvertColors:")
+            for view in [icon,other] {
+                g.cpu.x[0] = view
+                try g.dispatch("_objc_msgSend$accessibilityIgnoresInvertColors")
+                XCTAssertEqual(g.cpu.x[0],view == icon ? flag : 0)
+            }
+        }
+    }
+
+    func testViewSizeThatFitsDefaultsToExistingBounds() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let view = try g.make("UIView")
+        g.viewFrames[view] = [8,9,30,11]
+        g.cpu.x[0] = view
+        g.cpu.fp[0] = Int(150.0.bitPattern)
+        g.cpu.fp[1] = Int(81.0.bitPattern)
+        try g.dispatch("_objc_msgSend$sizeThatFits:")
+        XCTAssertEqual(g.cpu.fp[0],Int(30.0.bitPattern))
+        XCTAssertEqual(g.cpu.fp[1],Int(11.0.bitPattern))
+        g.cpu.x[0] = view
+        try g.dispatch("_objc_msgSend$sizeToFit")
+        XCTAssertEqual(g.viewFrames[view],[8,9,30,11])
+    }
+
+    func testButtonAlignmentBeforeAndAfterSettingTitle() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let button = try g.make("UIButton"), title = try g.make("NSString")
+        g.stringValues[title] = "Title"
+        @discardableResult func send(_ selector:String,_ arg:Int = 0) throws -> Int {
+            g.cpu.x[0] = button
+            g.cpu.x[2] = arg
+            g.cpu.x[3] = 0
+            try g.dispatch("_objc_msgSend$"+selector)
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try send("contentHorizontalAlignment"),0)
+        try send("setContentHorizontalAlignment:",5)
+        try send("setTitle:forState:",title)
+        XCTAssertEqual(g.labels[button]?.alignment,2)
+        try send("setContentHorizontalAlignment:",1)
+        XCTAssertEqual(g.labels[button]?.alignment,0)
+        try send("setContentVerticalAlignment:",2)
+        XCTAssertEqual(try send("contentVerticalAlignment"),2)
+        XCTAssertThrowsError(try send("setContentHorizontalAlignment:",6))
+        XCTAssertEqual(try send("contentHorizontalAlignment"),1)
     }
 
     func testIntrinsicSizeUsesTextLineLimitAndGuestFontSize() throws {

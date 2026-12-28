@@ -73,6 +73,19 @@ extension UIKitGuest {
         let slot = reference &+ 1
         let delta = Int(Int32(truncatingIfNeeded:try image.load(slot,4)))
         guard delta != 0 else { return nil }
+        if kind == 2, image.imports[slot &+ delta] == "_$ss5ErrorMp" {
+            if ui.errorExistential == 0 {
+                // Error is a special one-word existential holding an error box.
+                let storage = try make("Swift.Error.Type")
+                try installReferenceTable(storage)
+                try cpu.write(storage+8,0x303,8)
+                try cpu.write(storage+16,0x81000001,4)
+                try cpu.write(storage+20,1,4)
+                try cpu.write(storage+24,slot &+ delta,8)
+                ui.errorExistential = storage+8
+            }
+            return ui.errorExistential
+        }
         let desc = try kind == 1 ? slot &+ delta : image.load(slot &+ delta)
         if let existing = ui.protocolTypes[desc] { return existing }
         guard desc != 0, image.imports[desc] == nil else { return nil }

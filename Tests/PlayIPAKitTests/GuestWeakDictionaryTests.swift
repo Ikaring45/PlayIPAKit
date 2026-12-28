@@ -30,6 +30,11 @@ final class GuestWeakDictionaryTests: XCTestCase {
         if let arraySuffix { text(nameOffset+11,arraySuffix) }
 
         put(key,0x52)
+        relative(key+8,448)
+        text(448,"ExampleError")
+        put(480,2,1)
+        relative(481,40)
+        text(485,"_p")
         relative(key+12,accessor)
         put(key+24,5)
         put(accessor,0x90000000)
@@ -61,6 +66,7 @@ final class GuestWeakDictionaryTests: XCTestCase {
         let g = try UIKitGuest(MachImage(bytes))
         g.image.segments.append((base,32,512))
         g.image.imports[base+16] = "_$ss18_DictionaryStorageCMn"
+        g.image.imports[base+40] = "_$ss5ErrorMp"
         g.image.relocated[base+24] = base+key
         g.image.imports[base+metadata-8] = "_$sBi64_WV"
         return g
@@ -287,6 +293,68 @@ final class GuestWeakDictionaryTests: XCTestCase {
         h.combine(id)
         XCTAssertEqual(try hash(id,57),h.finalize())
         XCTAssertThrowsError(try hash(0,0))
+    }
+
+    func testWordEnumErrorKeepsPayloadAcrossThrowAndProjection() throws {
+        let g = try fixture(), cpu = g.cpu
+        let meta = base+metadata, witness = base+accessor
+        cpu.x[0] = meta
+        cpu.x[1] = witness
+        cpu.x[2] = 0
+        cpu.x[3] = 0
+        try g.dispatch("_swift_allocError")
+        let ref = cpu.x[0], payload = cpu.x[1]
+        try cpu.write(payload,4,8)
+        cpu.x[21] = ref
+        try g.dispatch("_swift_willThrow")
+        XCTAssertEqual(cpu.x[21],ref)
+        let result = try cpu.reserve(24)
+        cpu.x[0] = ref
+        cpu.x[2] = result
+        try g.dispatch("_swift_getErrorValue")
+        XCTAssertEqual(try cpu.read(cpu.read(result,8),8),4)
+        XCTAssertEqual(try cpu.read(result+8,8),meta)
+        XCTAssertEqual(try cpu.read(result+16,8),witness)
+        cpu.x[0] = ref
+        try g.dispatch("_$s10Foundation22_convertErrorToNSErrorySo0E0Cs0C0_pF")
+        XCTAssertEqual(cpu.x[0],ref)
+        XCTAssertEqual(g.type(ref),"NSError")
+        XCTAssertEqual(g.attributes[ref]?["code"],4)
+        let domain = try XCTUnwrap(g.attributes[ref]?["domain"])
+        XCTAssertEqual(g.stringValues[domain],"ExampleError")
+        try g.dispatch("_$s10Foundation22_convertNSErrorToErrorys0E0_pSo0C0CSgF")
+        XCTAssertEqual(cpu.x[0],ref)
+        cpu.x[0] = base+480
+        cpu.x[1] = 7
+        try g.dispatch("_swift_getTypeByMangledNameInContext2")
+        let errorType = cpu.x[0]
+        XCTAssertEqual(errorType,g.ui.errorExistential)
+        let table = try cpu.read(errorType-8,8)
+        XCTAssertNotEqual(try cpu.read(table+48,8),0)
+        XCTAssertNotEqual(try cpu.read(table+56,8),0)
+        let source = try cpu.reserve(8)
+        try cpu.write(source,ref,8)
+        cpu.x[0] = result
+        cpu.x[1] = source
+        cpu.x[2] = errorType
+        cpu.x[3] = meta
+        cpu.x[4] = 0
+        try g.dispatch("_swift_dynamicCast")
+        XCTAssertEqual(cpu.x[0],1)
+        XCTAssertEqual(try cpu.read(result,8),4)
+        XCTAssertEqual(try cpu.read(result+8,8),meta)
+        cpu.x[0] = ref
+        cpu.x[1] = meta
+        try g.dispatch("_swift_deallocError")
+        XCTAssertThrowsError(try g.dispatch("_swift_getErrorValue"))
+        XCTAssertThrowsError(try g.dispatch("_swift_willThrow"))
+        XCTAssertThrowsError(try g.dispatch("_$s10Foundation22_convertErrorToNSErrorySo0E0Cs0C0_pF"))
+        XCTAssertNil(g.attributes[ref])
+        cpu.x[0] = meta
+        cpu.x[1] = witness
+        cpu.x[2] = 0
+        cpu.x[3] = 1
+        XCTAssertThrowsError(try g.dispatch("_swift_allocError"))
     }
 
     func testAllocationSizeDistinguishesObjectSlotBaseAndFreedStorage() throws {

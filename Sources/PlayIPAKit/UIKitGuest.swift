@@ -144,7 +144,8 @@ final class UIKitGuest {
     private var copyDepth = 0
 
     @discardableResult
-    func runBlockHelper(_ entry:Int,_ dest:Int,_ source:Int,_ argument:Int = 0,_ fourth:Int = 0,_ fifth:Int = 0) throws -> Int {
+    func runBlockHelper(_ entry:Int,_ dest:Int,_ source:Int,_ argument:Int = 0,_ fourth:Int = 0,_ fifth:Int = 0,
+                        captureSize:((Double,Double) -> Void)? = nil) throws -> Int {
         guard entry != 0, copyDepth < 16 else { throw Stop("ブロックのコピー処理上限") }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc, resume = cpu.continuation
         let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
@@ -161,6 +162,8 @@ final class UIKitGuest {
         cpu.x[3] = fourth
         cpu.x[4] = fifth
         try cpu.execute(entry,call:dispatch)
+        captureSize?(Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0])),
+                     Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[1])))
         return cpu.x[0]
     }
 
@@ -473,6 +476,7 @@ final class UIKitGuest {
     var attributes = [Int:[String:Int]]()
     var children = [Int:[Int]]()
     var gestures = [Int:[Int]]()
+    var interactions = [Int:[Int]]()
     var gestureTargets = [Int:[(target:Int,action:String)]]()
     var viewFrames = [Int:[Double]]()
     var labels = [Int:GuestLabel]()
@@ -829,7 +833,7 @@ final class UIKitGuest {
     func inheritedUIKit(_ selector:String,_ object:Int,_ start:String,_ arg:Int) throws -> Bool {
         var kind = start
         for _ in 0..<16 {
-            guard kind.hasPrefix("UI") else { return false }
+            guard kind.hasPrefix("UI") || (kind == "NSObject" && (selector == "isEqual:" || selector == "hash")) else { return false }
             if try foundation(selector,object,kind,arg) { return true }
             guard let parent = Self.externalParents[kind] else { return false }
             kind = parent
@@ -1354,6 +1358,17 @@ final class UIKitGuest {
             // Only reference payloads are supported. All references live
             // until the guest session ends, including consumed source values.
             let source = cpu.x[1], target = cpu.x[3], flags = cpu.x[4]
+            if ui.errorExistential != 0, arg == ui.errorExistential {
+                let ref = try cpu.read(source,8)
+                guard let box = ui.errorBoxes[ref], flags & ~7 == 0 else { throw Stop("未対応の Swift エラー変換元") }
+                if box.metadata == target {
+                    try cpu.write(id,cpu.read(box.payload,8),8)
+                    cpu.x[0] = 1
+                } else if (try? image.load(target,8)) == 0x201, flags & 1 == 0 {
+                    cpu.x[0] = 0
+                } else { throw Stop("未対応の Swift エラー変換先") }
+                return
+            }
             let dynamic = try image.imports[arg] == "_$sypN" ? cpu.read(source &+ 24,8) : arg
             guard flags & ~7 == 0, dynamic != 0,
                   image.imports[dynamic] == "_$syXlN" || classes[dynamic] != nil ||
@@ -2759,7 +2774,7 @@ final class UIKitGuest {
                 if cpu.x[3] == 0 {
                     labels[id,default:GuestLabel()].text = try text(arg)
                     labels[id]?.button = id
-                    labels[id]?.alignment = 1
+                    labels[id]?.alignment = buttonTextAlignment(id)
                     labels[id]?.color = "whiteColor"
                 }
             case "setTitleColor:forState:":
@@ -2784,6 +2799,26 @@ final class UIKitGuest {
             case "insertSubview:atIndex:","insertSubview:belowSubview:","insertSubview:aboveSubview:",
                  "bringSubviewToFront:","sendSubviewToBack:","exchangeSubviewAtIndex:withSubviewAtIndex:":
                 try reorderView(selector,parent:id,child:arg,relative:cpu.x[3])
+            case "addInteraction:", "removeInteraction:":
+                guard type(arg) == "UILargeContentViewerInteraction", objects[arg] != nil, arg != id else {
+                    throw Stop("未対応の UIInteraction " + type(arg))
+                }
+                let previous = attributes[arg]?["interactionView"]
+                let adding = selector == "addInteraction:"
+                if adding {
+                    guard previous != id else { return }
+                    guard (interactions[id]?.count ?? 0) < 256 else { throw Stop("UIInteraction の登録上限") }
+                } else if previous != id { return }
+                if let previous { interactions[previous]?.removeAll { $0 == arg } }
+                attributes[arg,default:[:]]["interactionView"] = adding ? id : nil
+                if adding { interactions[id,default:[]].append(arg) }
+            case "interactions":
+                let items = interactions[id] ?? []
+                guard collection.entries + items.count <= cpu.objectLimit*8 else { throw Stop("UIInteraction 一覧の上限") }
+                let array = try make("NSArray")
+                collection.arrays[array] = items
+                collection.entries += items.count
+                cpu.x[0] = array
             case "addGestureRecognizer:", "removeGestureRecognizer:":
                 try setGesture(arg,on:id,adding:selector == "addGestureRecognizer:")
             case "gestureRecognizers":

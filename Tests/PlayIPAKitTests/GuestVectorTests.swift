@@ -13,6 +13,40 @@ final class GuestVectorTests:XCTestCase {
         return g
     }
 
+    func testPackedIntegerEqualityAndUnsignedReduction() throws {
+        for match in [true,false] {
+            // cmeq v0.4s,v0.4s,v1.4s followed by umaxv s0,v0.4s
+            let g = try example([0x6ea18c00,0x6eb0a800]), cpu = g.cpu
+            cpu.fp[0] = 5 | 5 << 32
+            cpu.fpHigh[0] = cpu.fp[0]
+            cpu.fp[1] = 6 | 7 << 32
+            cpu.fpHigh[1] = 8 | (match ? 5 : 9) << 32
+            try cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(cpu.fp[0],match ? 0xffffffff : 0)
+            XCTAssertEqual(cpu.fpHigh[0],0)
+        }
+        let g = try example([0x2e618c00,0x2e70a802]), cpu = g.cpu
+        cpu.fp[0] = 0x0100020003000400
+        cpu.fp[1] = 0x0100020103000401
+        cpu.fpHigh[0] = -1
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[0],Int(truncatingIfNeeded:UInt64(0xffff0000ffff0000)))
+        XCTAssertEqual(cpu.fpHigh[0],0)
+        XCTAssertEqual(cpu.fp[2],65535)
+        let both = try example([0x6ee18c00])
+        both.cpu.fp[0] = -1
+        both.cpu.fp[1] = -2
+        both.cpu.fpHigh[0] = 1234
+        both.cpu.fpHigh[1] = 1234
+        try both.cpu.execute(4096,call:both.dispatch)
+        XCTAssertEqual(both.cpu.fp[0],0)
+        XCTAssertEqual(both.cpu.fpHigh[0],-1)
+        for op:UInt32 in [0x2ee18c00,0x2eb0a800,0x6ef0a800] {
+            let invalid = try example([op])
+            XCTAssertThrowsError(try invalid.cpu.execute(4096,call:invalid.dispatch))
+        }
+    }
+
     func testLoadReplicateWidthsAndWriteback() throws {
         for (word,target,base,bytes,expected,wide,increment) in [
             (0x4d40cd02,2,8,8,-2,true,0), // ld1r {v2.2d}, [x8]

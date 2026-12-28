@@ -43,6 +43,8 @@ final class SwiftUIRuntime {
     var dictionarySources = [Int:Int]()
     var dictionaryLayouts = [Int:GuestDictionaryLayout]()
     var weakTypes = [GuestWeakShape:Int]()
+    var errorBoxes = [Int:(payload:Int,metadata:Int,witness:Int)]()
+    var errorExistential = 0
     var groupObserverType = 0
     var eligibilityPublishers = [Int:Int]()
     var dictionaries = [Int:GuestDictionaryStorage]()
@@ -132,6 +134,28 @@ extension UIKitGuest {
         cpu.x[8] = buffer
         try cpu.execute(closure.entry,call:dispatch)
         return try textValue(buffer)
+    }
+
+    private func errorTypeName(_ descriptor:Int) throws -> String {
+        var current = descriptor, path = [String]()
+        for _ in 0..<8 {
+            let kind = try image.load(current,4) & 0x1f
+            guard kind == 0 || (16...18).contains(kind) else { break }
+            let site = current &+ 8
+            let offset = Int(Int32(truncatingIfNeeded:try image.load(site,4)))
+            guard offset != 0 else { break }
+            let component = try image.cString(site &+ offset)
+            guard !component.isEmpty, component.utf8.count <= 512 else { break }
+            path.append(component)
+            if kind == 0 { break }
+            let link = current &+ 4
+            let delta = Int(Int32(truncatingIfNeeded:try image.load(link,4)))
+            if delta == 0 { break }
+            let target = link &+ (delta & ~1)
+            current = try delta & 1 == 0 ? target : image.load(target,8)
+        }
+        guard !path.isEmpty else { throw Stop("Swift エラー型名がありません") }
+        return path.reversed().joined(separator:".")
     }
 
     func swiftCall(_ symbol: String) throws -> Bool {
@@ -435,6 +459,52 @@ extension UIKitGuest {
         case "_swift_initStaticObject":
             cpu.x[0] = try initializeStaticObject(metadata:x[0],at:x[1])
             cpu.frameworkCalls[symbol,default:0] += 1
+        case "_swift_allocError":
+            // The returned pair contains the error reference and writable
+            // payload. A null source lets the caller initialize the latter.
+            let meta = x[0]
+            guard meta >= 8, meta & 7 == 0, image.imports[meta-8] == "_$sBi64_WV",
+                  try image.load(meta,8) == 0x201, x[1] != 0, x[3] == 0 || (x[2] != 0 && x[3] == 1) else {
+                throw Stop("未対応の Swift エラー型")
+            }
+            let descriptor = try image.load(meta &+ 8,8)
+            guard try image.load(descriptor,4) & 0x9f == 18,
+                  try image.load(descriptor &+ 20,4) == 0 else { throw Stop("未対応の Swift エラー列挙型") }
+            let ref = try make("Swift.Error"), payload = ref+32
+            if x[2] != 0 { try cpu.write(payload,cpu.read(x[2],8),8) }
+            ui.errorBoxes[ref] = (payload,meta,x[1])
+            cpu.x[0] = ref
+            cpu.x[1] = payload
+        case "_swift_willThrow":
+            // The debugger hook leaves the error register (x21) intact.
+            guard ui.errorBoxes[x[21]] != nil || type(x[21]) == "NSError" else { throw Stop("未登録の Swift エラー送出") }
+        case "_swift_getErrorValue":
+            guard let box = ui.errorBoxes[x[0]] else { throw Stop("未登録の Swift エラー値") }
+            try cpu.write(x[2],box.payload,8)
+            try cpu.write(x[2] &+ 8,box.metadata,8)
+            try cpu.write(x[2] &+ 16,box.witness,8)
+        case "_$s10Foundation22_convertNSErrorToErrorys0E0_pSo0C0CSgF":
+            guard x[0] != 0, type(x[0]) == "NSError" else { throw Stop("NSError が必要です") }
+            // NSError is already a reference and round-trips the same box.
+            cpu.x[0] = x[0]
+        case "_$s10Foundation22_convertErrorToNSErrorySo0E0Cs0C0_pF":
+            let ref = x[0]
+            if type(ref) == "NSError" { return true }
+            guard let box = ui.errorBoxes[ref] else { throw Stop("未対応の Swift エラー変換") }
+            let desc = try image.load(box.metadata &+ 8,8)
+            let domain = try make("NSString")
+            stringValues[domain] = try errorTypeName(desc)
+            let info = try make("NSDictionary")
+            collection.dictionaries[info] = [:]
+            // Imported word enums use their raw integer as the guest code.
+            // CustomNSError domains and userInfo providers are not modeled.
+            attributes[ref] = ["domain":domain,"code":try cpu.read(box.payload,8),"userInfo":info]
+            objects[ref] = "NSError"
+        case "_swift_deallocError":
+            guard ui.errorBoxes[x[0]]?.metadata == x[1] else { throw Stop("Swift エラーの型が一致しません") }
+            ui.errorBoxes[x[0]] = nil
+            objects[x[0]] = nil
+            attributes[x[0]] = nil
         case "_swift_allocObject":
             guard (0...512).contains(x[1]) else { throw Stop("Swift オブジェクト容量超過") }
             // Swift allocates both closure contexts and ordinary class instances

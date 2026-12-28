@@ -522,14 +522,6 @@ final class GuestCPU {
                 }
                 fp[d] = negativeMask(fp[n])
                 fpHigh[d] = op & 0x40000000 == 0 ? 0 : negativeMask(fpHigh[n])
-            case _ where op & 0xbffffc00 == 0x2e30a800:
-                var maximum = 0
-                for lane in 0..<(op & 0x40000000 == 0 ? 8 : 16) {
-                    let value = lane < 8 ? fp[n] : fpHigh[n]
-                    maximum = max(maximum,(value >> (8*(lane%8))) & 255)
-                }
-                fp[d] = maximum
-                fpHigh[d] = 0
             case _ where op & 0xbffffc00 == 0x0e617800:
                 let raw = op & 0x40000000 == 0 ? fp[n] : fpHigh[n]
                 func widen(_ bits:Int) -> Int {
@@ -666,29 +658,37 @@ final class GuestCPU {
                 let result = pack(fp[n]) | (pack(fpHigh[n]) << 32)
                 if op & 0x40000000 == 0 { fp[d] = result; fpHigh[d] = 0 }
                 else { fpHigh[d] = result }
-            // UMINV with unsigned 8/16/32-bit elements.
-            case _ where op & 0xbf3ffc00 == 0x2e31a800:
+            // UMAXV and UMINV with unsigned 8/16/32-bit elements.
+            case _ where op & 0xbf3efc00 == 0x2e30a800:
                 let width = 8 << (op >> 22 & 3), wide = op & 0x40000000 != 0
-                guard width < 32 || (width == 32 && wide) else { throw Stop("不正な UMINV 幅") }
-                let mask = (1 << width)-1
-                var minimum = mask
+                guard width < 32 || (width == 32 && wide) else { throw Stop("不正な UMINV/UMAXV 幅") }
+                let mask = (1 << width)-1, minimum = op & 0x10000 != 0
+                var value = minimum ? mask : 0
                 for shift in stride(from:0,to:64,by:width) {
-                    minimum = min(minimum,(fp[n] >> shift) & mask)
-                    if wide { minimum = min(minimum,(fpHigh[n] >> shift) & mask) }
+                    let low = (fp[n] >> shift) & mask
+                    value = minimum ? min(value,low) : max(value,low)
+                    if wide {
+                        let high = (fpHigh[n] >> shift) & mask
+                        value = minimum ? min(value,high) : max(value,high)
+                    }
                 }
-                fp[d] = minimum
+                fp[d] = value
                 fpHigh[d] = 0
-            case _ where op & 0xbfe0fc00 == 0x2e208c00:
-                func equalBytes(_ left:Int,_ right:Int) -> Int {
+            // CMEQ writes an all-ones mask for each equal integer lane.
+            case _ where op & 0xbf20fc00 == 0x2e208c00:
+                let width = 8 << (op >> 22 & 3), wide = op & 0x40000000 != 0
+                guard width < 64 || wide else { throw Stop("不正な CMEQ 幅") }
+                let mask = width == 64 ? -1 : (1 << width)-1
+                func equalLanes(_ left:Int,_ right:Int) -> Int {
                     let diff = left ^ right
                     var result = 0
-                    for shift in stride(from:0,to:64,by:8) where (diff >> shift) & 255 == 0 {
-                        result |= 255 << shift
+                    for shift in stride(from:0,to:64,by:width) where (diff >> shift) & mask == 0 {
+                        result |= mask << shift
                     }
                     return result
                 }
-                fp[d] = equalBytes(fp[n],fp[m])
-                fpHigh[d] = op & 0x40000000 != 0 ? equalBytes(fpHigh[n],fpHigh[m]) : 0
+                fp[d] = equalLanes(fp[n],fp[m])
+                fpHigh[d] = wide ? equalLanes(fpHigh[n],fpHigh[m]) : 0
             // LD1R: load exactly one element, then replicate its bits across the vector.
             case _ where op & 0xbffff000 == 0x0d40c000 || op & 0xbfe0f000 == 0x0dc0c000:
                 let size = 1 << ((op >> 10) & 3)

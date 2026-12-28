@@ -20,6 +20,37 @@ final class GuestAnyArrayTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testMapTableEnumeratesKeysInBatches() throws {
+        let g = try guest(), cpu = g.cpu
+        let table = try g.make("NSMapTable"), value = try g.make("NSNumber")
+        let first = try g.make("NSObject"), last = try g.make("NSObject")
+        for key in [last,first] {
+            cpu.x[0] = table
+            cpu.x[2] = value
+            cpu.x[3] = key
+            try g.dispatch("_objc_msgSend$setObject:forKey:")
+        }
+        let state = try cpu.reserve(64), buffer = try cpu.reserve(8)
+        try cpu.write(state,0,8)
+        func next() throws -> Int {
+            cpu.x[0] = table
+            cpu.x[2] = state
+            cpu.x[3] = buffer
+            cpu.x[4] = 1
+            try g.dispatch("_objc_msgSend$countByEnumeratingWithState:objects:count:")
+            return cpu.x[0]
+        }
+        for (index,key) in [first,last].sorted(by:{String($0) < String($1)}).enumerated() {
+            XCTAssertEqual(try next(),1)
+            XCTAssertEqual(try cpu.read(state,8),index+1)
+            XCTAssertEqual(try cpu.read(state+8,8),buffer)
+            XCTAssertEqual(try cpu.read(buffer,8),key)
+        }
+        XCTAssertEqual(try next(),0)
+        try cpu.write(state,3,8)
+        XCTAssertThrowsError(try next())
+    }
+
     func testAnyArrayKeepsEachDynamicTypeAndSnapshotsMutableInput() throws {
         let g = try guest(), cpu = g.cpu
         let number = try g.make("NSNumber"), object = try g.make("NSObject")

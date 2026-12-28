@@ -69,13 +69,19 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 
 NSArray と NSMutableArray から Swift の [Any] やクラス参照の配列への変換は、対応するオブジェクトを最大4,096件まで、変換時の順序と型で保存します。NSString の characterAtIndex: は UTF-16 単位で読み取ります。
 
-アプリ独自の window と view の取得処理を優先し、クラス名が Controller で終わらない派生クラスでも親クラスをたどって loadView を呼び出します。 UIView の派生クラスで init を継承している場合は、対応する initWithFrame: にゼロのフレームを渡します。
+NSMapTable のキーを複数回に分けて列挙できます。Swift の Error は、対応する64ビット列挙型での送出、NSError への変換、元の型へのキャストを扱います。NSError のドメインには型名を、コードには格納されている整数値を使います。独自のエラードメインと追加情報の生成には未対応です。
+
+アプリ独自の window と view の取得処理を優先し、クラス名が Controller で終わらない派生クラスでも親クラスをたどって loadView を呼び出します。UIView の派生クラスで init を継承している場合は、対応する initWithFrame: にゼロのフレームを渡します。
+
+UIButton の sizeToFit はゲストの sizeThatFits: があれば、その処理を呼び出して元の座標に新しい寸法を適用します。標準ボタンではタイトル・画像・余白から寸法を概算します。ボタンの横方向の文字寄せは左から右への配置を想定し、縦方向の指定は値の保存のみです。UILargeContentViewerInteraction はビューへの登録と付け替えを扱います。拡大表示は行いません。
 
 UILabel の文字サイズと行数から intrinsicContentSize と sizeThatFits: を概算し、sizeToFit と中心位置の変更をビューに反映します。フォント固有の字幅や単語単位の改行は再現しません。ジェスチャー認識オブジェクトの登録と付け替えを管理しますが、実際の指の動きによるパン認識には未対応です。
 
 ビューの親子判定と座標変換は、回転・拡大縮小・スクロールを含まない階層が対象です。CALayer の bounds、position、anchorPoint と frame を相互に反映し、UIButton の選択状態に応じて画像を切り替えます。画像のテンプレート着色は未対応です。
 
 クラス参照を要素とする Swift Set の初期確保とコピー、拡張に対応します。ContiguousArray のうちオブジェクト参照の配列を対象に、容量確保、追加、NSArray への変換に対応しました。弱参照構造体の配列は、対応する型情報がある場合にコピー・移動・破棄を行えます。malloc_size はゲストで確保した領域の先頭アドレスに対して、その領域のサイズを返します。
+
+ARM64 のベクトル比較 CMEQ は8・16・32・64ビット、符号なし最大値の集約 UMAXV は8・16・32ビットの要素を扱います。UIView と UIViewController の派生クラスで独自の比較処理が無い場合、NSObject の isEqual: は同じゲストオブジェクトへの参照かを判定します。
 
 MPRemoteCommandCenter の再生・スキップなどの操作とコールバックはゲスト内で管理します。グループセッションは利用できない状態として GroupStateObserver を初期化します。端末への登録やヘッドセットからの操作、SharePlay、オンライン再生は行いません。
 

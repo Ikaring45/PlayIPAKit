@@ -18,6 +18,17 @@ final class MachImage {
     var relocated = [Int: Int]()
     var base = 0, start = 0
     private var frameworkText = [Range<Int>]()
+    struct SectionKey:Hashable {
+        let segment:String, name:String
+    }
+    private var mappedSections = [Int:[SectionKey:(address:Int,size:Int)]]()
+
+    func mappedSection(header:Int,segment:String,name:String) -> (address:Int,size:Int)? {
+        guard header == base || modules[header] != nil else { return nil }
+        let slide = header == base ? 0 : header
+        guard let match = mappedSections[slide]?[SectionKey(segment:segment,name:name)] else { return nil }
+        return (match.address+slide,match.size)
+    }
 
     func containsInstruction(_ address:Int) -> Bool {
         guard address >= 0, address & 3 == 0 else { return false }
@@ -100,7 +111,8 @@ final class MachImage {
                 guard vm >= 0, vm < 1<<46, file >= 0, size >= 0, size <= data.count,
                       file <= data.count-size, 72+80*count <= length, segments.count < 128
                 else { throw Stop("セグメント不正") }
-                if try string(p+8,limit:16) == "__TEXT" { base = vm }
+                let segment = try string(p+8,limit:16)
+                if segment == "__TEXT" { base = vm }
                 segments.append((vm,file,size))
                 for j in 0..<count {
                     let q = p + 72 + j*80
@@ -113,6 +125,13 @@ final class MachImage {
                         guard try string(p+8,limit:16) == "__DATA", try read(p+60) & 2 != 0,
                               span > 0, span <= 4096, address >= vm, address-vm <= size-span,
                               try read(q+48) == file + (address-vm) else { continue }
+                    }
+                    // Index only bytes actually mapped from this Mach-O.
+                    // Sections in separate segments can have identical names.
+                    if address >= vm, address-vm <= size-span, try read(q+48) == file+(address-vm),
+                       try string(q+16,limit:16) == segment {
+                        guard (mappedSections[0]?.count ?? 0) < 16384 else { throw Stop("セクションの数が上限を超えました") }
+                        mappedSections[0,default:[:]][SectionKey(segment:segment,name:name)] = (address,span)
                     }
                     sections[name] = (address,span)
                     let kind = try read(q+64) & 255
@@ -211,6 +230,7 @@ final class MachImage {
             let slide = 0x200000000 + modules.count * 0x10000000
             let file = total
             modules[slide] = relative
+            mappedSections[slide] = lib.mappedSections[0]
             frameworkText.append((slide+text.address)..<(slide+text.address+text.size))
             libraries.append((file,lib.bytes))
             total += lib.bytes.count

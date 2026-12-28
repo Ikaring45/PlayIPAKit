@@ -1160,6 +1160,37 @@ final class UIKitGuest {
         throw Stop("未対応のオブジェクトコピー " + name)
     }
 
+    // Match bytes, including invalid UTF-8. Prefix fallback keeps repeated
+    // matches linear, and never reads beyond the terminator of either input.
+    private func guestSubstring(_ base:Int,_ needle:Int) throws -> Int {
+        func byte(_ address:Int) throws -> UInt8 {
+            guard cpu.remainingTransfer > 0 else { throw Stop("部分文字列の検索上限") }
+            cpu.remainingTransfer -= 1
+            return UInt8(try cpu.read(address,1))
+        }
+        var pattern = [UInt8](), prefix = [Int]()
+        while true {
+            let next = try byte(needle &+ pattern.count)
+            if next == 0 { break }
+            guard pattern.count < 1<<20 else { throw Stop("部分文字列の長さ上限") }
+            var n = prefix.last ?? 0
+            while n > 0 && pattern[n] != next { n = prefix[n-1] }
+            if !pattern.isEmpty && pattern[n] == next { n += 1 }
+            pattern.append(next)
+            prefix.append(n)
+        }
+        if pattern.isEmpty { return base }
+        var n = 0, index = 0
+        while true {
+            let next = try byte(base &+ index)
+            if next == 0 { return 0 }
+            while n > 0 && pattern[n] != next { n = prefix[n-1] }
+            if pattern[n] == next { n += 1 }
+            index += 1
+            if n == pattern.count { return base &+ (index-n) }
+        }
+    }
+
     static let swiftQueueAsync = "_$sSo17OS_dispatch_queueC8DispatchE5async5group3qos5flags7executeySo0a1_b1_F0CSg_AC0D3QoSVAC0D13WorkItemFlagsVyyXBtF"
 
     func dispatch(_ symbol: String) throws {
@@ -2346,6 +2377,8 @@ final class UIKitGuest {
                 cursor &+= 1
             }
             throw Stop("文字列の分割上限")
+        case "_strstr":
+            cpu.x[0] = try guestSubstring(id,cpu.x[1])
         case "_memchr","_strchr","_strrchr":
             let bound = symbol == "_memchr" ? arg : Int.max
             guard bound >= 0 else { throw Stop("文字列範囲不正") }
@@ -2580,6 +2613,25 @@ final class UIKitGuest {
                 for (i,b) in buffer.enumerated() { try cpu.write(id &+ i,Int(b),1) }
             }
         case "_getpid": cpu.x[0] = 1 // One process within this guest.
+        case "_getsectiondata":
+            func sectionName(_ pointer:Int) throws -> String? {
+                guard pointer != 0 else { return nil }
+                var bytes = [UInt8]()
+                for i in 0..<16 {
+                    let b = try cpu.read(pointer &+ i,1)
+                    if b == 0 { return String(bytes:bytes,encoding:.utf8) }
+                    bytes.append(UInt8(b))
+                }
+                return String(bytes:bytes,encoding:.utf8)
+            }
+            let sizeOut = cpu.x[3]
+            guard let segment = try sectionName(cpu.x[1]), let name = try sectionName(arg),
+                  let section = image.mappedSection(header:id,segment:segment,name:name) else {
+                cpu.x[0] = 0
+                return
+            }
+            if sizeOut != 0 { try cpu.write(sizeOut,section.size,8) }
+            cpu.x[0] = section.address
         case "__dyld_image_count":
             cpu.x[0] = 1 + image.modules.count
         case "__dyld_get_image_name","__dyld_get_image_header","__dyld_get_image_vmaddr_slide":

@@ -3,6 +3,74 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestStringBytesTests: XCTestCase {
+    func testSectionLookupUsesMatchingHeaderSegmentAndFileBackedRange() throws {
+        var data = Data(count:208)
+        func put(_ offset:Int,_ value:Int) {
+            for i in 0..<4 { data[offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        func name(_ offset:Int,_ string:String) {
+            for (i,b) in string.utf8.enumerated() { data[offset+i] = b }
+        }
+        put(16,1)
+        put(32,0x19)
+        put(36,152)
+        name(40,"__TEXT")
+        put(56,4096)
+        put(64,208)
+        put(80,208)
+        put(96,1)
+        name(104,"__example")
+        name(120,"__TEXT")
+        put(136,4096+192)
+        put(144,4)
+        put(152,192)
+        put(192,0x11223344)
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        let size = try cpu.reserve(8)
+        func lookup(_ header:Int,_ segment:Int) throws -> Int {
+            cpu.x[0] = header
+            cpu.x[1] = segment
+            cpu.x[2] = 4096+104
+            cpu.x[3] = size
+            try g.dispatch("_getsectiondata")
+            return cpu.x[0]
+        }
+        XCTAssertEqual(try lookup(4096,4096+40),4096+192)
+        XCTAssertEqual(try cpu.read(size,8),4)
+        XCTAssertEqual(try cpu.read(cpu.x[0],4),0x11223344)
+        try cpu.write(size,99,8)
+        XCTAssertEqual(try lookup(4097,4096+40),0)
+        XCTAssertEqual(try lookup(4096,4096+104),0)
+        XCTAssertEqual(try cpu.read(size,8),99)
+        put(144,32)
+        let bad = try MachImage(data)
+        XCTAssertNil(bad.mappedSection(header:4096,segment:"__TEXT",name:"__example"))
+    }
+
+    func testStrstrUsesFirstByteMatchAndHonorsNULAndTransferBudget() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        func bytes(_ value:[UInt8]) throws -> Int {
+            let p = try cpu.reserve(value.count+1)
+            for (i,b) in value.enumerated() { try cpu.write(p+i,Int(b),1) }
+            try cpu.write(p+value.count,0,1)
+            return p
+        }
+        let p = try bytes([0xff,65,65,65,66,0xff,65,65,66,0,67])
+        func find(_ value:[UInt8]) throws -> Int {
+            cpu.x[0] = p
+            cpu.x[1] = try bytes(value)
+            try g.dispatch("_strstr")
+            return cpu.x[0]
+        }
+        XCTAssertEqual(try find([]),p)
+        XCTAssertEqual(try find([65,65,66]),p+2)
+        XCTAssertEqual(try find([66,0xff,65]),p+4)
+        XCTAssertEqual(try find([0xff,65,0,66]),p)
+        XCTAssertEqual(try find([67]),0)
+        cpu.remainingTransfer = 3
+        XCTAssertThrowsError(try find([66]))
+    }
+
     func testCharacterAtIndexUsesUTF16AndBounds() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let string = try g.make("NSString")

@@ -37,6 +37,24 @@ final class GuestQueuePredicateTests:XCTestCase {
         XCTAssertThrowsError(try g.dispatchPredicateResult(predicate))
     }
 
+    func testQueueAssertionsValidateCurrentAndTargetQueues() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let main = try g.swiftMainQueue(), q = try g.make("OS_dispatch_queue")
+        g.queues[q] = "worker"
+        g.cpu.x[0] = main
+        try g.dispatch("_dispatch_assert_queue$V2")
+        XCTAssertThrowsError(try g.dispatch("_dispatch_assert_queue_not"))
+        g.currentQueue = q
+        try g.dispatch("_dispatch_assert_queue_not$V2")
+        XCTAssertThrowsError(try g.dispatch("_dispatch_assert_queue$V2"))
+        g.attributes[q] = ["target":main]
+        try g.dispatch("_dispatch_assert_queue")
+        g.cpu.x[0] = q
+        try g.dispatch("_dispatch_assert_queue$V2")
+        g.cpu.x[0] = 0
+        XCTAssertThrowsError(try g.dispatch("_dispatch_assert_queue_not$V2"))
+    }
+
     func testQueueMembershipRespectsTargetsAndBackgroundWork() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         g.image.imports[4096] = "__dispatch_main_q"

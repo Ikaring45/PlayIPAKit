@@ -2061,6 +2061,10 @@ final class UIKitGuest {
             if symbol == "_dispatch_group_notify", groups[id] != 0 {
                 notifications[id,default:[]].append(item)
             } else { pendingBlocks.append(item) }
+        case "_dispatch_assert_queue","_dispatch_assert_queue$V2",
+             "_dispatch_assert_queue_not","_dispatch_assert_queue_not$V2":
+            let expected = !symbol.contains("_not")
+            guard try matchesQueue(id) == expected else { throw Stop("Dispatch キューの実行条件が一致しません") }
         case "_dispatch_sync","_dispatch_barrier_sync":
             guard queues[id] != nil else { throw Stop("未対応の同期キュー") }
             let block = cpu.x[1]

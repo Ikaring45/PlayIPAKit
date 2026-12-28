@@ -20,6 +20,57 @@ final class GuestAnyArrayTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testGuestSortSelectorUsesReceiverAndArgumentAndPreservesEqualOrder() throws {
+        let base = 4096
+        var data = Data(count:32+256)
+        func put(_ offset:Int,_ value:Int,_ size:Int = 8) {
+            for i in 0..<size { data[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        put(8,8192)
+        put(32,base+64)
+        put(64+8,24,4)
+        put(64+32,base+128)
+        put(128,24,4)
+        put(132,1,4)
+        put(136,base+168)
+        put(152,base+192)
+        for (i,byte) in "orderByRank:".utf8.enumerated() { put(168+i,Int(byte),1) }
+        put(192,0xf9400808,4) // ldr x8, [x0,#16]
+        put(196,0xf9400849,4) // ldr x9, [x2,#16]
+        put(200,0xcb090100,4) // sub x0, x8, x9
+        put(204,0xd65f03c0,4)
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((base,32,256))
+        g.image.imports[8192] = "_OBJC_CLASS_$_NSObject"
+        g.classes[base] = "Rank"
+        g.classIDs["Rank"] = base
+        g.initializedClasses.insert(base)
+        let a = try g.make("Rank"), b = try g.make("Rank"), c = try g.make("Rank")
+        try g.cpu.write(a+16,1,8)
+        try g.cpu.write(b+16,0,8)
+        try g.cpu.write(c+16,1,8)
+        let array = try g.make("NSMutableArray")
+        func sort(_ selector:String,_ name:String) throws -> [Int] {
+            g.cpu.x[0] = array
+            g.cpu.x[2] = try g.registerSelector(name)
+            try g.dispatch("_objc_msgSend$"+selector)
+            return g.collection.arrays[g.cpu.x[0]] ?? []
+        }
+        g.collection.arrays[array] = []
+        XCTAssertEqual(try sort("sortedArrayUsingSelector:","unknown:"),[])
+        g.collection.arrays[array] = [a,c,b]
+        XCTAssertEqual(try sort("sortedArrayUsingSelector:","orderByRank:"),[b,a,c])
+        XCTAssertEqual(g.collection.arrays[array],[a,c,b])
+        XCTAssertThrowsError(try sort("sortUsingSelector:","unknown:"))
+        XCTAssertEqual(try sort("sortUsingSelector:","orderByRank:"),[b,a,c])
+        XCTAssertEqual(g.collection.arrays[array],[b,a,c])
+        let x = try g.make("NSString"), y = try g.make("NSString")
+        g.stringValues[x] = "Z"
+        g.stringValues[y] = "a"
+        g.collection.arrays[array] = [x,y]
+        XCTAssertEqual(try sort("sortedArrayUsingSelector:","caseInsensitiveCompare:"),[y,x])
+    }
+
     func testMapTableEnumeratesKeysInBatches() throws {
         let g = try guest(), cpu = g.cpu
         let table = try g.make("NSMapTable"), value = try g.make("NSNumber")

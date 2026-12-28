@@ -121,6 +121,8 @@ extension UIKitGuest {
         }
         if kind.hasPrefix("UI"), kind.hasSuffix("GestureRecognizer"),
            try gestureMessage(selector,object,arg) { return true }
+        if kind == "UICollectionView", try collectionViewMessage(selector,object,arg) { return true }
+        if kind == "UICollectionViewFlowLayout", try flowLayoutMessage(selector,object,arg) { return true }
         if kind == "UIView", try viewAnimation(selector,arg) { return true }
         if kind == "UIImage" || kind == "UIImageView" {
             if try pictureCall(selector,object,kind,arg) { return true }
@@ -2463,14 +2465,20 @@ extension UIKitGuest {
         case ("NSArray","sortedArrayUsingComparator:"), ("NSMutableArray","sortedArrayUsingComparator:"),
              ("NSMutableArray","sortUsingComparator:"),
              ("NSArray","sortedArrayWithOptions:usingComparator:"), ("NSMutableArray","sortedArrayWithOptions:usingComparator:"),
-             ("NSMutableArray","sortWithOptions:usingComparator:"):
+             ("NSMutableArray","sortWithOptions:usingComparator:"),
+             ("NSArray","sortedArrayUsingSelector:"), ("NSMutableArray","sortedArrayUsingSelector:"),
+             ("NSMutableArray","sortUsingSelector:"):
+            let comparison = try selector.hasSuffix("Selector:") ? selectorName(arg) : nil
+            if let comparison, ["compare:","caseInsensitiveCompare:","localizedCompare:","localizedCaseInsensitiveCompare:"].contains(comparison) {
+                fallthrough
+            }
             let withOptions = selector.contains("WithOptions:")
             let block = withOptions ? second : arg
             let source = try elements(object)
             guard source.count <= 4096, block != 0, !withOptions || arg & ~17 == 0 else {
                 throw Stop("ソート件数の上限または未対応の比較オプション")
             }
-            let entry = try cpu.read(block &+ 16,8)
+            let entry = try comparison == nil ? cpu.read(block &+ 16,8) : 0
             // Merge by index with a bounded number of comparisons even when
             // the guest comparator is inconsistent or sees equal elements.
             var sorted = source, width = 1
@@ -2481,7 +2489,16 @@ extension UIKitGuest {
                     let middle = min(start+width,sorted.count), end = min(start+2*width,sorted.count)
                     var i = start, j = middle
                     while i < middle && j < end {
-                        let result = try runBlockHelper(entry,block,sorted[i],sorted[j])
+                        let result:Int
+                        if let comparison {
+                            let left = sorted[i]
+                            guard comparison.hasSuffix(":"), !comparison.dropLast().contains(":"),
+                                  let cls = classIDs[type(left)],
+                                  let method = try inheritedMethod(cls,comparison,isClass:false) else {
+                                throw Stop("未対応の比較メソッド " + comparison)
+                            }
+                            result = try runBlockHelper(method,left,arg,sorted[j])
+                        } else { result = try runBlockHelper(entry,block,sorted[i],sorted[j]) }
                         if result <= 0 { merged.append(sorted[i]); i += 1 }
                         else { merged.append(sorted[j]); j += 1 }
                     }
@@ -2497,13 +2514,8 @@ extension UIKitGuest {
             collection.arrays[target] = sorted
             cpu.x[0] = target
         case ("NSArray","sortedArrayUsingDescriptors:"), ("NSMutableArray","sortedArrayUsingDescriptors:"),
-             ("NSMutableArray","sortUsingDescriptors:"),
-             ("NSArray","sortedArrayUsingSelector:"), ("NSMutableArray","sortedArrayUsingSelector:"),
-             ("NSMutableArray","sortUsingSelector:"):
+             ("NSMutableArray","sortUsingDescriptors:"):
             let comparison = try selector.hasSuffix("Selector:") ? selectorName(arg) : nil
-            if let comparison, !["compare:","caseInsensitiveCompare:","localizedCompare:","localizedCaseInsensitiveCompare:"].contains(comparison) {
-                throw Stop("未対応の比較メソッド " + comparison)
-            }
             let source = try elements(object), descriptors = try comparison == nil ? elements(arg) : [0]
             guard source.count <= 4096, descriptors.count <= 16 else { throw Stop("ソート件数の上限") }
             var order = Array(source.indices)

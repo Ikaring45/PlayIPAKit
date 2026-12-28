@@ -69,7 +69,9 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 
 NSArray と NSMutableArray から Swift の [Any] やクラス参照の配列への変換は、対応するオブジェクトを最大4,096件まで、変換時の順序と型で保存します。NSString の characterAtIndex: は UTF-16 単位で読み取ります。
 
-NSMapTable のキーを複数回に分けて列挙できます。Swift の Error は、対応する64ビット列挙型での送出、NSError への変換、元の型へのキャストを扱います。NSError のドメインには型名を、コードには格納されている整数値を使います。独自のエラードメインと追加情報の生成には未対応です。
+NSArray の sortedArrayUsingSelector: と NSMutableArray の sortUsingSelector: は、対応する比較メソッドをゲストから呼び出して最大4,096件を安定ソートします。NSMapTable のキーを複数回に分けて列挙できます。
+
+Swift の Error は、対応する64ビット列挙型での送出、NSError への変換、元の型へのキャストを扱います。NSError のドメインには型名を、コードには格納されている整数値を使います。独自のエラードメインと追加情報の生成には未対応です。
 
 アプリ独自の window と view の取得処理を優先し、クラス名が Controller で終わらない派生クラスでも親クラスをたどって loadView を呼び出します。UIView の派生クラスで init を継承している場合は、対応する initWithFrame: にゼロのフレームを渡します。
 
@@ -80,6 +82,8 @@ UILabel の文字サイズと行数から intrinsicContentSize と sizeThatFits:
 ビューの親子判定と座標変換は、回転・拡大縮小・スクロールを含まない階層が対象です。CALayer の bounds、position、anchorPoint と frame を相互に反映し、UIButton の選択状態に応じて画像を切り替えます。画像のテンプレート着色は未対応です。
 
 クラス参照を要素とする Swift Set の初期確保とコピー、拡張に対応します。ContiguousArray のうちオブジェクト参照の配列を対象に、容量確保、追加、NSArray への変換に対応しました。弱参照構造体の配列は、対応する型情報がある場合にコピー・移動・破棄を行えます。malloc_size はゲストで確保した領域の先頭アドレスに対して、その領域のサイズを返します。
+
+UICollectionViewFlowLayout のセクション余白、セル・ヘッダー・フッターの寸法、行間、スクロール方向、装飾ビューのクラス登録をレイアウトごとに保持します。UICollectionView にレイアウトを設定し、寸法変更時に再配置が必要な状態として記録します。セルの自動生成、再利用、実際の配置やスクロールには未対応です。
 
 ARM64 のベクトル比較 CMEQ は8・16・32・64ビット、符号なし最大値の集約 UMAXV は8・16・32ビットの要素を扱います。UIView と UIViewController の派生クラスで独自の比較処理が無い場合、NSObject の isEqual: は同じゲストオブジェクトへの参照かを判定します。
 

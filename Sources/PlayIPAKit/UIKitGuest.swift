@@ -62,6 +62,7 @@ final class UIKitGuest {
     var layingOut = Set<Int>()
     let sql = GuestSQLite()
     var guestTask = GuestTask()
+    var runtimeClassNames = [String:Int]()
     var classicLocaleStorage = 0, classicCharFacet = 0
     struct Observer {
         let activities:Int, repeats:Bool, order:Int, callback:Int, context:Int
@@ -1247,6 +1248,17 @@ final class UIKitGuest {
             if classes[id] != nil || metaOwners[id] != nil { cpu.x[0] = try image.load(id+8) }
             else if id == 0 || kind == "NSObject" { cpu.x[0] = 0 }
             else { throw Stop("未対応の親クラス " + kind) }
+        case "_object_getClassName":
+            let name = id == 0 ? "nil" : (metaOwners[id].flatMap { classes[$0] } ?? kind)
+            guard name != "?" else { throw Stop("不明なゲストオブジェクトのクラス名") }
+            if let known = runtimeClassNames[name] { cpu.x[0] = known; return }
+            guard runtimeClassNames.count < 4096, name.utf8.count <= 4096 else {
+                throw Stop("ゲストクラス名の上限")
+            }
+            let address = try cpu.reserve(name.utf8.count+1)
+            for (i,b) in name.utf8.enumerated() { try cpu.write(address+i,Int(b),1) }
+            runtimeClassNames[name] = address
+            cpu.x[0] = address
         case "_object_getClass":
             if id == 0 { return }
             if classes[id] != nil || metaOwners[id] != nil { cpu.x[0] = try image.load(id) }

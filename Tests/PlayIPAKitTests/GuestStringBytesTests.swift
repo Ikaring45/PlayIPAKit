@@ -56,6 +56,45 @@ final class GuestStringBytesTests: XCTestCase {
         XCTAssertEqual(try compare(long,long+[1]),-1)
     }
 
+    func testFormatGuestErrorWithoutSerializingOtherUserInfo() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let domain = try g.make("NSString"), reason = try g.make("NSString")
+        let error = try g.make("NSError"), info = try g.make("NSDictionary")
+        let output = try g.make("NSString"), pattern = try g.make("NSString")
+        g.stringValues[domain] = "Sample"
+        g.stringValues[reason] = "Unavailable"
+        g.stringValues[pattern] = "[%@]"
+        g.attributes[error] = ["domain":domain,"code":-12,"userInfo":info]
+        g.collection.dictionaries[info] = ["NSLocalizedDescription":reason,"cycle":error]
+        let arguments = try cpu.reserve(8)
+        try cpu.write(arguments,error,8)
+        cpu.x[3] = arguments
+        XCTAssertTrue(try g.foundation("initWithFormat:arguments:",output,"NSString",pattern))
+        XCTAssertEqual(try g.text(output),"[Error Domain=Sample Code=-12 \"Unavailable\"]")
+        XCTAssertTrue(try g.foundation("localizedDescription",error,"NSError",0))
+        XCTAssertEqual(try g.text(cpu.x[0]),"Unavailable")
+        g.collection.dictionaries[info] = [:]
+        XCTAssertTrue(try g.foundation("description",error,"NSError",0))
+        XCTAssertEqual(try g.text(cpu.x[0]),"Error Domain=Sample Code=-12")
+    }
+
+    func testGuestClassNameCStringHasStableGuestStorage() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let first = try g.make("NSError"), second = try g.make("NSError")
+        cpu.x[0] = first
+        try g.dispatch("_object_getClassName")
+        let name = cpu.x[0]
+        XCTAssertEqual(try g.runtimeName(name),"NSError")
+        cpu.x[0] = second
+        try g.dispatch("_object_getClassName")
+        XCTAssertEqual(cpu.x[0],name)
+        cpu.x[0] = 0
+        try g.dispatch("_object_getClassName")
+        XCTAssertEqual(try g.runtimeName(cpu.x[0]),"nil")
+        cpu.x[0] = 1
+        XCTAssertThrowsError(try g.dispatch("_object_getClassName"))
+    }
+
     func testGuestLoggerRetainAndRelease() throws {
         let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
         cpu.x[0] = try g.registerSelector("guest")

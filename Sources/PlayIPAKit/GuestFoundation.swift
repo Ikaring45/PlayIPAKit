@@ -79,6 +79,22 @@ extension UIKitGuest {
         default: return nil
         }
     }
+    // Keep diagnostic text inside the guest. Do not recursively dump userInfo.
+    private func guestErrorDescription(_ error:Int,localized:Bool = false) throws -> String {
+        let fields = attributes[error] ?? [:]
+        let code = fields["code"] ?? 0
+        let domain = try fields["domain"].map { try text($0) } ?? "NSError"
+        var summary = "Error Domain=" + domain + " Code=" + String(code)
+        if let info = fields["userInfo"], let values = collection.dictionaries[info],
+           let item = values["NSLocalizedDescription"] ?? values["NSLocalizedDescriptionKey"],
+           type(item) == "NSString" || type(item) == "NSMutableString" {
+            let reason = try text(item)
+            if localized { return reason }
+            summary += " \"" + reason + "\""
+        }
+        return summary
+    }
+
     private func reportFileSystemError(_ destination:Int,code:Int) throws {
         if destination != 0 {
             let error = try make("NSError"), domain = try make("NSString")
@@ -448,6 +464,8 @@ extension UIKitGuest {
             guard !expired else { throw Stop("正規表現の時間上限") }
             cpu.x[0] = onlyFirst ? first.location : count
             if onlyFirst { cpu.x[1] = first.length }
+        case ("NSError","description"), ("NSError","localizedDescription"):
+            cpu.x[0] = try property(guestErrorDescription(object,localized:selector == "localizedDescription"))
         case ("NSError","code"):
             guard let code = attributes[object]?["code"] else { return false }
             cpu.x[0] = code
@@ -1052,6 +1070,7 @@ extension UIKitGuest {
                     if raw == 0 { value += "(null)" }
                     else if type(raw) == "NSString" || type(raw) == "NSMutableString" { value += try text(raw) }
                     else if let number = collection.numbers[raw] { value += String(number) }
+                    else if type(raw) == "NSError" { value += try guestErrorDescription(raw) }
                     else { throw Stop("未対応の書式オブジェクト") }
                 default: throw Stop("未対応の NSString 書式")
                 }

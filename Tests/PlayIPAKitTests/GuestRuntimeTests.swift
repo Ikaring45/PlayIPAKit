@@ -637,6 +637,30 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try send("addIndexesInRange:",Int.max-1,3))
     }
 
+    func testModfWritesIntegralPartAndReturnsSignedFraction() throws {
+        let g = try guest(), out = try g.cpu.reserve(16)
+        for (value,whole,fraction) in [(123.75,123.0,0.75),(-3.25,-3.0,-0.25),(-4.0,-4.0,-0.0),
+                                      (-0.0,-0.0,-0.0),(-Double.infinity,-Double.infinity,-0.0)] {
+            g.cpu.x[0] = out
+            g.cpu.fp[0] = Int(truncatingIfNeeded:value.bitPattern)
+            try g.dispatch("_modf")
+            XCTAssertEqual(try g.cpu.read(out,8),Int(truncatingIfNeeded:whole.bitPattern))
+            XCTAssertEqual(g.cpu.fp[0],Int(truncatingIfNeeded:fraction.bitPattern))
+        }
+        try g.cpu.write(out+4,77,4)
+        g.cpu.x[0] = out
+        g.cpu.fp[0] = Int(Float(-7.5).bitPattern)
+        try g.dispatch("_modff")
+        XCTAssertEqual(try g.cpu.read(out,4),Int(Float(-7).bitPattern))
+        XCTAssertEqual(try g.cpu.read(out+4,4),77)
+        XCTAssertEqual(g.cpu.fp[0],Int(Float(-0.5).bitPattern))
+        g.cpu.x[0] = out
+        g.cpu.fp[0] = Int(truncatingIfNeeded:Double.nan.bitPattern)
+        try g.dispatch("_modf")
+        XCTAssertTrue(Double(bitPattern:UInt64(truncatingIfNeeded:g.cpu.fp[0])).isNaN)
+        XCTAssertTrue(Double(bitPattern:UInt64(truncatingIfNeeded:try g.cpu.read(out,8))).isNaN)
+    }
+
     func testAdvSIMDScalarFCVTZ() throws {
         var data = Data(count:32)
         for var word:UInt32 in [0x5ee1b920,0x7ee1b921,0x5ea1b942,0x7ea1b943,0xd65f03c0] {

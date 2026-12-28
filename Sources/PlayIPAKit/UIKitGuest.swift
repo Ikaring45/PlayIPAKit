@@ -358,9 +358,35 @@ final class UIKitGuest {
         let (entry,copy) = try copyGuestBlock(handler)
         pendingBlocks.append(.init(entry,copy,false,"guest.callback",nil,argument,0))
     }
+    // Waiters belong to the current round. Re-entering the same group after
+    // it reaches zero must not put already released waiters back to sleep.
+    private final class GroupRound { var completedAt:Int? }
+    private var groupRounds = [Int:GroupRound]()
+    private func waitForGroup(_ id:Int,deadline:Int) throws {
+        if groups[id] == 0 { cpu.x[0] = 0; return }
+        guard deadline >= -1 else { throw Stop("未対応のグループ待機時刻") }
+        if deadline != -1 && deadline <= scheduler.now { cpu.x[0] = 1; return }
+        let round = groupRounds[id] ?? GroupRound()
+        groupRounds[id] = round
+        func result(_ guest:UIKitGuest) -> Int? {
+            if let end = round.completedAt { return deadline == -1 || end < deadline ? 0 : 1 }
+            return deadline != -1 && guest.scheduler.now >= deadline ? 1 : nil
+        }
+        if scheduler.active != nil {
+            try parkWorker(deadline:deadline,result)
+            return
+        }
+        try waitOnMain(deadline:deadline) { result(self) != nil }
+        guard let status = result(self) else { throw Stop("グループ待機を解除できません") }
+        cpu.x[0] = status
+    }
     private func leaveGroup(_ id:Int) throws {
         guard let count = groups[id], count > 0 else { throw Stop("不正なグループ退出") }
         groups[id] = count-1
+        if count == 1, let round = groupRounds.removeValue(forKey:id) {
+            round.completedAt = scheduler.now
+            scheduler.needsPoll = true
+        }
         if count == 1, let waiting = notifications.removeValue(forKey:id) {
             guard pendingBlocks.count + waiting.count <= 256 else { throw Stop("キュー上限") }
             pendingBlocks.append(contentsOf:waiting)
@@ -2135,8 +2161,7 @@ final class UIKitGuest {
         case "_dispatch_group_enter","_dispatch_group_leave","_dispatch_group_wait":
             guard let count = groups[id] else { throw Stop("不明なグループ") }
             if symbol == "_dispatch_group_wait" {
-                guard count == 0 || cpu.x[1] == 0 else { throw Stop("非同期グループの待機は未対応です") }
-                cpu.x[0] = count == 0 ? 0 : 1
+                try waitForGroup(id,deadline:cpu.x[1])
             } else {
                 if symbol.hasSuffix("enter") { groups[id] = count+1 }
                 else { try leaveGroup(id) }
@@ -2489,6 +2514,16 @@ final class UIKitGuest {
                 fp = next
             }
             cpu.x[0] = count
+        case "_modf", "_modff":
+            // Darwin arm64 passes the value in d0/s0 and the output pointer in x0.
+            let single = symbol == "_modff"
+            let value = single ? Double(Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0])))
+                : Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            let whole = value.rounded(.towardZero)
+            let fraction = whole == value ? (value.sign == .minus ? -0.0 : 0.0) : value - whole
+            try cpu.write(id,single ? Int(Float(whole).bitPattern) : Int(truncatingIfNeeded:whole.bitPattern),single ? 4 : 8)
+            cpu.fp[0] = single ? Int(Float(fraction).bitPattern) : Int(truncatingIfNeeded:fraction.bitPattern)
+            cpu.fpHigh[0] = 0
         case "___sincos_stret", "_sin", "_cos":
             let angle = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
             cpu.fp[0] = Int(truncatingIfNeeded:(symbol == "_cos" ? cos(angle) : sin(angle)).bitPattern)

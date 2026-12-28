@@ -220,6 +220,48 @@ final class GuestThreadTests: XCTestCase {
         XCTAssertEqual(try g.cpu.read(a+8,8),0)
     }
 
+    func testDispatchGroupWaitRunsChildAndHandlesDeadlines() throws {
+        let g = try guest([0x14000001],imports:["_dispatch_group_leave"])
+        try g.dispatch("_dispatch_group_create")
+        let group = g.cpu.x[0]
+        func wait(_ deadline:Int) throws -> Int {
+            g.cpu.x[0] = group
+            g.cpu.x[1] = deadline
+            try g.dispatch("_dispatch_group_wait")
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try wait(0),0)
+        g.cpu.x[0] = group
+        try g.dispatch("_dispatch_group_enter")
+        XCTAssertEqual(try wait(0),1)
+        let deadline = g.scheduler.now + 30_000_000_000
+        XCTAssertEqual(try wait(deadline),1)
+        XCTAssertGreaterThanOrEqual(g.scheduler.now,deadline)
+        XCTAssertThrowsError(try wait(-1))
+        let child = try create(g,group)
+        XCTAssertEqual(try wait(-1),0)
+        _ = try join(g,child)
+        XCTAssertEqual(g.groups[group],0)
+    }
+
+    func testDispatchGroupReuseDoesNotRecaptureReleasedWorker() throws {
+        let g = try guest([0xf9400401,0xf9400000,0x14000001],imports:["_dispatch_group_wait"])
+        try g.dispatch("_dispatch_group_create")
+        let group = g.cpu.x[0], arg = try g.cpu.reserve(16)
+        try g.cpu.write(arg,group,8)
+        try g.cpu.write(arg+8,-1,8)
+        try g.dispatch("_dispatch_group_enter")
+        let child = try create(g,arg)
+        XCTAssertTrue(try g.runWorker())
+        XCTAssertNotNil(g.scheduler.workers[child]?.wait)
+        g.cpu.x[0] = group
+        try g.dispatch("_dispatch_group_leave")
+        g.cpu.x[0] = group
+        try g.dispatch("_dispatch_group_enter")
+        XCTAssertEqual(try join(g,child),0)
+        XCTAssertEqual(g.groups[group],1)
+    }
+
     func testJoinAdvancesIdleGuestToChildSemaphoreTimeout() throws {
         // child reads the semaphore and absolute timeout, tail-calls wait.
         let g = try guest([0xf9400401,0xf9400000,0x14000001],imports:["_dispatch_semaphore_wait"])

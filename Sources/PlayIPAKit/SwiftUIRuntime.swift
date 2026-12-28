@@ -40,6 +40,7 @@ final class SwiftUIRuntime {
     var conformance: Int?
     var objectArrayCapacity = [Int:Int]()
     var arrayMetadata = 0, anyArrayMetadata = 0
+    var priorityType = 0
     var stringArrayType = 0, stringArrayStorage = 0
     var objectArrayTypes = Set<Int>()
     var guestObjectArrays = [Int:(metadata:Int,limit:Int)]()
@@ -616,6 +617,37 @@ extension UIKitGuest {
                 metadata = try cpu.read(x[0] &+ 24,8)
             }
             cpu.x[0] = try objectiveCValue(at:x[0],metadata:metadata)
+        // TaskPriority is a one-byte struct with no spare values.
+        // Optional<TaskPriority> stores a separate tag in the next byte.
+        case "_$sScPMa":
+            if ui.priorityType == 0 {
+                let record = try make("Swift.TaskPriority.Type")
+                let table = record+128
+                try cpu.write(record,table,8)
+                try cpu.write(record+8,0x200,8)
+                for (i,op) in ["Copy","Destroy","Copy","Copy","Copy","Copy","GetTag","SetTag"].enumerated() {
+                    let slot = record+256+i*8
+                    image.imports[slot] = "PlayIPA.priority" + op
+                    try cpu.write(table+i*8,slot,8)
+                }
+                try cpu.write(table+64,1,8)
+                try cpu.write(table+72,1,8)
+                ui.priorityType = record+8
+            }
+            cpu.x[0] = ui.priorityType
+            cpu.x[1] = 0
+        case "PlayIPA.priorityCopy":
+            try cpu.write(x[0],cpu.read(x[1],1),1)
+        case "PlayIPA.priorityDestroy": break
+        case "PlayIPA.priorityGetTag":
+            guard x[1] == 1 else { throw Stop("未対応の優先度タグ") }
+            let tag = try cpu.read(x[0] &+ 1,1)
+            guard tag <= 1 else { throw Stop("優先度タグが不正です") }
+            cpu.x[0] = tag
+        case "PlayIPA.prioritySetTag":
+            guard x[2] == 1, x[1] == 0 || x[1] == 1 else { throw Stop("未対応の優先度タグ") }
+            if x[1] == 1 { try cpu.write(x[0],0,1) }
+            try cpu.write(x[0] &+ 1,x[1],1)
         case "PlayIPA.objectCopy":
             try cpu.write(x[0],cpu.read(x[1],8),8)
         case "PlayIPA.storeReferenceTag":

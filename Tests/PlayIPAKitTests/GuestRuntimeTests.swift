@@ -2,6 +2,41 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestRuntimeTests: XCTestCase {
+    func testPriorityOptionalUsesSeparateTagAndSingleByteWitnesses() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        try g.dispatch("_$sScPMa")
+        let metadata = g.cpu.x[0], table = try g.cpu.read(metadata-8,8)
+        XCTAssertEqual(g.cpu.x[1],0)
+        try g.dispatch("_$sScPMa")
+        XCTAssertEqual(g.cpu.x[0],metadata)
+        XCTAssertEqual(try g.cpu.read(table+64,8),1)
+        XCTAssertEqual(try g.cpu.read(table+72,8),1)
+        let area = try g.cpu.reserve(8)
+        func witness(_ slot:Int,_ a:Int,_ b:Int,_ c:Int) throws -> Int {
+            g.cpu.x[0] = a
+            g.cpu.x[1] = b
+            g.cpu.x[2] = c
+            g.cpu.x[3] = metadata
+            let symbol = try XCTUnwrap(g.image.imports[g.cpu.read(table+8*slot,8)])
+            try g.dispatch(symbol)
+            return g.cpu.x[0]
+        }
+        for raw in [0,9,17,21,25,255] {
+            try g.cpu.write(area,0x12340100 | raw,4)
+            _ = try witness(7,area,0,1)
+            XCTAssertEqual(try witness(6,area,1,metadata),0)
+            XCTAssertEqual(try g.cpu.read(area,4),0x12340000 | raw)
+            try g.cpu.write(area+4,-1,4)
+            _ = try witness(2,area+4,area,metadata)
+            XCTAssertEqual(try g.cpu.read(area+4,4),0xffffff00 | raw)
+            _ = try witness(7,area,1,1)
+            XCTAssertEqual(try witness(6,area,1,metadata),1)
+            XCTAssertEqual(try g.cpu.read(area,4),0x12340100)
+        }
+        XCTAssertThrowsError(try witness(7,area,2,1))
+        XCTAssertThrowsError(try witness(6,area,2,metadata))
+    }
+
     func testPropertyHelpersUseReceiverAllocationForLargeInstances() throws {
         let base = 4096
         var data = Data(count:32+256)

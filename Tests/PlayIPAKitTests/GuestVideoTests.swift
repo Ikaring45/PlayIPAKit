@@ -3,6 +3,16 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestVideoTests: XCTestCase {
+    func testGuestSDRSurface() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        g.image.imports[8192] = "_OBJC_CLASS_$_AVPlayer"
+        for selector in ["eligibleForHDRPlayback","isEligibleForHDRPlayback","availableHDRModes"] {
+            g.cpu.x[0] = 8192
+            try g.dispatch("_objc_msgSend$"+selector)
+            XCTAssertEqual(g.cpu.x[0],0)
+        }
+    }
+
     // These tests exercise guest state and byte selection without a media decoder.
     func testGuestPlayerLayerPlacement() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)),info:["CFBundleExecutable":"Sample"])

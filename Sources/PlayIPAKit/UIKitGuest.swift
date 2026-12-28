@@ -50,6 +50,7 @@ final class UIKitGuest {
     var stringValues = [Int:String]()
     var processInfo = 0, notificationCenter = 0, application = 0
     var collection = Collections()
+    var network = GuestHTTPAccess(allowedHosts:[])
     var pictures = [Int:GuestPicture]()
     var pictureLayouts = [Int:PictureLayout]()
     var namedImages = [String:Int]()
@@ -321,7 +322,7 @@ final class UIKitGuest {
               let queue = state["reachQueue"] ?? state["reachLoop"] else { return }
         guard pendingBlocks.count < 256 else { throw Stop("通信状態通知の上限") }
         let main = image.imports[queue] == "__dispatch_main_q" || queue == loops[1]
-        pendingBlocks.append(.init(entry,id,main,queues[queue] ?? "guest.reachability",nil,0,queue))
+        pendingBlocks.append(.init(entry,id,main,queues[queue] ?? "guest.reachability",nil,state["routeFlags"] ?? 0,queue))
     }
     private var pathUpdates = [Int:Int]()
     func enqueuePathUpdate(_ block:Int,path:Int,queue:Int,monitor:Int) throws {
@@ -800,7 +801,7 @@ final class UIKitGuest {
     }
 
     private static let foundationParents = [
-        "NSURLSessionDataTask":"NSURLSessionTask",
+        "NSURLSessionDataTask":"NSURLSessionTask","NSHTTPURLResponse":"NSURLResponse",
         "NSMutableOrderedSet":"NSOrderedSet","NSCountedSet":"NSMutableSet",
         "NSMutableDictionary":"NSDictionary","NSMutableArray":"NSArray","NSMutableData":"NSData",
         "NSMutableString":"NSString","NSMutableSet":"NSSet","NSMutableURLRequest":"NSURLRequest"
@@ -2613,6 +2614,8 @@ final class UIKitGuest {
                 for (i,b) in buffer.enumerated() { try cpu.write(id &+ i,Int(b),1) }
             }
         case "_getpid": cpu.x[0] = 1 // One process within this guest.
+        case "_AudioFormatGetPropertyInfo": try guestAudioFormat(infoOnly:true)
+        case "_AudioFormatGetProperty": try guestAudioFormat(infoOnly:false)
         case "_VTIsHardwareDecodeSupported":
             cpu.x[0] = Self.hardwareDecodeAvailable(UInt32(truncatingIfNeeded:id)) ? 1 : 0
         case "_getsectiondata":

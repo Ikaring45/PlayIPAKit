@@ -49,12 +49,13 @@ extension UIKitGuest {
 }
 
 extension UIKitGuest {
-    // The interpreter has no network transport. Deliver its initial unsatisfied
-    // path on the requested guest queue without inspecting host interfaces.
+    // Report the virtual route granted at launch, never host interface data.
+    // A usable route does not guarantee a particular request will succeed.
     func pathCall(_ symbol:String,_ id:Int,_ arg:Int) throws {
         switch symbol {
         case "_SCNetworkReachabilityCreateWithAddress", "_SCNetworkReachabilityCreateWithName":
             guard arg != 0 else { cpu.x[0] = 0; return }
+            var allowed = false
             if symbol.hasSuffix("Address") {
                 let length = try cpu.read(arg,1), family = try cpu.read(arg &+ 1,1)
                 guard (family == 2 && length == 16) || (family == 30 && length == 28) else {
@@ -62,12 +63,19 @@ extension UIKitGuest {
                     return
                 }
                 _ = try cpu.read(arg &+ (length-1),1)
+                // Only the unspecified address asks about the default route.
+                let offsets = family == 2 ? 4..<8 : 8..<24
+                allowed = network.enabled
+                for i in offsets where try cpu.read(arg &+ i,1) != 0 { allowed = false }
             } else {
                 var n = 0
                 while n < 256, try cpu.read(arg &+ n,1) != 0 { n += 1 }
                 guard (1...255).contains(n) else { cpu.x[0] = 0; return }
+                let bytes = try (0..<n).map { UInt8(try cpu.read(arg &+ $0,1)) }
+                if let name = String(bytes:bytes,encoding:.ascii) { allowed = network.hosts.contains(name.lowercased()) }
             }
             cpu.x[0] = try make("SCNetworkReachability")
+            attributes[cpu.x[0],default:[:]]["routeFlags"] = allowed ? 2 : 0
         case "_SCNetworkReachabilitySetCallback":
             guard type(id) == "SCNetworkReachability" else { cpu.x[0] = 0; return }
             let context = cpu.x[2]
@@ -118,8 +126,7 @@ extension UIKitGuest {
             cpu.x[0] = 1
         case "_SCNetworkReachabilityGetFlags":
             guard type(id) == "SCNetworkReachability", arg != 0 else { cpu.x[0] = 0; return }
-            // A successful query of the guest's offline state. No DNS or host network access.
-            try cpu.write(arg,0,4)
+            try cpu.write(arg,attributes[id]?["routeFlags"] ?? 0,4)
             cpu.x[0] = 1
         case "_nw_path_monitor_create", "_nw_path_monitor_create_with_type":
             cpu.x[0] = try make("OS_nw_path_monitor")
@@ -140,9 +147,10 @@ extension UIKitGuest {
         case "_nw_path_monitor_cancel":
             guard type(id) == "OS_nw_path_monitor" else { throw Stop("不正な監視対象") }
             attributes[id,default:[:]]["cancelled"] = 1
-        case "_nw_path_get_status": cpu.x[0] = type(id) == "OS_nw_path" ? 2 : 0
+        case "_nw_path_get_status": cpu.x[0] = type(id) == "OS_nw_path" ? (network.enabled ? 1 : 2) : 0
+        case "_nw_path_has_dns": cpu.x[0] = type(id) == "OS_nw_path" && network.enabled ? 1 : 0
         case "_nw_path_is_expensive", "_nw_path_is_constrained", "_nw_path_has_ipv4",
-             "_nw_path_has_ipv6", "_nw_path_has_dns", "_nw_path_uses_interface_type",
+             "_nw_path_has_ipv6", "_nw_path_uses_interface_type",
              "_nw_path_get_unsatisfied_reason", "_nw_path_copy_effective_local_endpoint",
              "_nw_path_copy_effective_remote_endpoint": cpu.x[0] = 0
         default: throw Stop("未対応の外部関数 " + symbol)

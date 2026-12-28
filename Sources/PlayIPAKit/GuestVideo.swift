@@ -145,6 +145,8 @@ extension UIKitGuest {
         case "AVPlayer":
             let item = attributes[object]?["currentItem"] ?? 0
             switch selector {
+            // The virtual display currently exposes only an SDR surface.
+            case "eligibleForHDRPlayback","isEligibleForHDRPlayback","availableHDRModes": cpu.x[0] = 0
             case "init": cpu.x[0] = object
             case "playerWithURL:", "initWithURL:", "playerWithPlayerItem:", "initWithPlayerItem:":
                 let player = try selector.hasPrefix("init") ? object : make("AVPlayer")

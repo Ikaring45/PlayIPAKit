@@ -79,8 +79,8 @@ extension UIKitGuest {
         return true
     }
 
-    // File URLs can read only the guest's in-memory files. Network URLs never
-    // become host requests and cannot produce synthetic successful responses.
+    // Files never leave the guest store. Only a launch with explicit host
+    // permissions may forward a network request when its queued task runs.
     private func readTaskData(_ request:GuestRequest) throws -> (data:Int,response:Int,code:Int) {
         let ref = request.url
         let url = collection.urls[ref]
@@ -89,7 +89,9 @@ extension UIKitGuest {
         else if let url, url.isFileURL, url.host?.isEmpty != false { path = url.path }
         else {
             switch url?.scheme?.lowercased() {
-            case "http", "https": return (0,0,-1009)
+            case "http", "https":
+                guard let url else { return (0,0,-1000) }
+                return try readHTTP(request,url:url)
             case nil: return (0,0,-1000)
             default: return (0,0,-1002)
             }
@@ -123,7 +125,8 @@ extension UIKitGuest {
             if response != 0 {
                 let count = collection.data[data]?.count ?? 0
                 attributes[task]?["response"] = response
-                attributes[task]?["countOfBytesExpectedToReceive"] = count
+                let expected = attributes[response]?["expectedContentLength"] ?? count
+                attributes[task]?["countOfBytesExpectedToReceive"] = expected
                 attributes[task]?["countOfBytesReceived"] = count
                 if block == 0, count > 0 {
                     try notify("URLSession:dataTask:didReceiveData:",data)

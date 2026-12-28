@@ -277,7 +277,7 @@ extension UIKitGuest {
         if kind == "NSURLSessionDataTask" || kind == "NSURLSessionTask" || (kind == "NSURLSession" && selector.hasPrefix("dataTask")) {
             if try dataTaskCall(selector,object,kind,arg) { return true }
         }
-        if kind == "NSURLSession" || kind == "NSURLResponse" {
+        if kind == "NSURLSession" || kind == "NSURLResponse" || kind == "NSHTTPURLResponse" {
             if try urlSessionCall(selector,object,kind,arg) { return true }
         }
         if kind == "NSURLSessionConfiguration" { return try configurationCall(selector,object,arg) }

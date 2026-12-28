@@ -4,7 +4,22 @@ extension UIKitGuest {
     // The configuration is captured when the session is created. Its getter
     // also returns a copy, so later edits do not change in-flight requests.
     func urlSessionCall(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
-        if kind == "NSURLResponse" {
+        if kind == "NSHTTPURLResponse" {
+            switch selector {
+            case "statusCode","allHeaderFields":
+                cpu.x[0] = attributes[id]?[selector] ?? 0
+                return true
+            case "valueForHTTPHeaderField:":
+                let key = "s" + (try text(arg)).lowercased()
+                let fields = attributes[id]?["allHeaderFields"] ?? 0
+                cpu.x[0] = collection.dictionaries[fields]?.first {
+                    $0.key.first == "s" && $0.key.lowercased() == key
+                }?.value ?? 0
+                return true
+            default: break
+            }
+        }
+        if kind == "NSURLResponse" || kind == "NSHTTPURLResponse" {
             switch selector {
             case "URL","expectedContentLength","textEncodingName","MIMEType","suggestedFilename":
                 cpu.x[0] = attributes[id]?[selector] ?? (selector == "expectedContentLength" ? -1 : 0)

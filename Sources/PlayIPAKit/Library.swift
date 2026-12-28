@@ -81,10 +81,10 @@ struct Library: Sendable {
             return try output.get()
         }
     }
-    func run(_ item: Item, input: UInt32) throws -> Frame {
-        try Launch().run { try self.start(item,input:input) }
+    func run(_ item: Item, input: UInt32, allowedHosts:Set<String> = []) throws -> Frame {
+        try Launch().run { try self.start(item,input:input,allowedHosts:allowedHosts) }
     }
-    private func start(_ item: Item, input: UInt32) throws -> Frame {
+    private func start(_ item: Item, input: UInt32, allowedHosts:Set<String>) throws -> Frame {
         let archive = try Archive(url: folder(item.id).appendingPathComponent("app.ipa"), accessMode: .read)
         guard let slash = item.executable.lastIndex(of:"/") else { throw Stop("実行ファイル名が不正です") }
         let folder = String(item.executable[...slash])
@@ -121,7 +121,7 @@ struct Library: Sendable {
             }
         }
         let bundles = try Self.resources(archive,folder:folder,languages:languages)
-        return try Interpreter.run(read(archive,item.executable,limit:256<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate,info:info ?? [:],bundles:bundles,localized:localized) { relative in
+        return try Interpreter.run(read(archive,item.executable,limit:256<<20),input:input,storyboard:storyboard,sceneDelegate:sceneDelegate,info:info ?? [:],bundles:bundles,localized:localized,allowedHosts:allowedHosts) { relative in
             let path = folder+"Frameworks/"+relative
             guard archive[path] != nil else { return nil }
             return try read(archive,path,limit:64<<20)

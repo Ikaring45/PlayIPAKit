@@ -10,6 +10,8 @@ public struct PlayIPAView: View {
     @State private var message: String?
     @State private var output: Output?
     @State private var input = 0
+    @State private var networkItem:Item?
+    @State private var approvedLaunch:(Item,Set<String>)?
 
     public init() {}
     private var library: Library {
@@ -24,7 +26,7 @@ public struct PlayIPAView: View {
                 } footer: {
                     Text("ARM64 実験版 • SwiftUI、UIKit、Storyboard の一部に対応。未対応の命令や API で停止します。")
                 }
-                Section("ライブラリ  \(items.count)") {
+                Section {
                     if items.isEmpty { Text("「ファイル」から .ipa を選んでください").foregroundStyle(.secondary) }
                     ForEach(items) { item in
                         HStack(spacing: 14) {
@@ -34,15 +36,12 @@ public struct PlayIPAView: View {
                                 Text(item.bundle + " · " + item.version).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button {
-                                let store = library, seed = UInt32(input)
-                                perform {
-                                    let frame = try await Task.detached(priority: .userInitiated) {
-                                        try store.run(item, input: seed)
-                                    }.value
-                                    output = Output(id:UUID(),name: item.name, frame: frame)
-                                }
-                            } label: { Label("実行", systemImage: "play.fill") }
+                            Button { networkItem = item } label: {
+                                Image(systemName:"network").frame(minWidth:32,minHeight:44)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("通信先を指定して実行")
+                            Button { launch(item,hosts:[]) } label: { Label("実行", systemImage: "play.fill") }
                             .buttonStyle(.borderedProminent)
                         }
                         .swipeActions {
@@ -51,6 +50,10 @@ public struct PlayIPAView: View {
                             }
                         }
                     }
+                } header: {
+                    Text("ライブラリ  \(items.count)")
+                } footer: {
+                    Text("通常はオフラインです。地球儀ボタンで、今回の実行だけ通信先を許可できます。")
                 }
             }
             .navigationTitle("PlayIPA")
@@ -68,6 +71,17 @@ public struct PlayIPAView: View {
                     _ = try store.add(url)
                     return try store.list()
                 }.value
+            }
+        }
+        .sheet(item:$networkItem,onDismiss:{
+            if let (item,hosts) = approvedLaunch {
+                approvedLaunch = nil
+                launch(item,hosts:hosts)
+            }
+        }) { item in
+            NetworkGrant(item:item) { hosts in
+                approvedLaunch = (item,hosts)
+                networkItem = nil
             }
         }
         .sheet(item: $output) { initial in
@@ -131,12 +145,65 @@ public struct PlayIPAView: View {
         } message: { Text(message ?? "") }
     }
 
+    @MainActor private func launch(_ item:Item,hosts:Set<String>) {
+        let store = library, seed = UInt32(input)
+        perform {
+            let frame = try await Task.detached(priority:.userInitiated) {
+                try store.run(item,input:seed,allowedHosts:hosts)
+            }.value
+            output = Output(id:UUID(),name:item.name,frame:frame)
+        }
+    }
+
     @MainActor private func perform(_ action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true
         Task {
             defer { busy = false }
             do { try await action() } catch { message = error.localizedDescription }
+        }
+    }
+}
+
+private struct NetworkGrant: View {
+    let item:Item
+    let approve:(Set<String>) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var input = ""
+    private var names:Set<String> {
+        Set(input.split { $0.isWhitespace || $0 == "," || $0 == "、" }.map { $0.lowercased() })
+    }
+    private var valid:Bool {
+        (1...12).contains(names.count) && names.allSatisfy(GuestHTTPTransport.validHost)
+    }
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section("今回だけ通信を許可") {
+                    Text(item.name).font(.headline)
+                    Text(item.bundle).foregroundStyle(.secondary)
+                }
+                Section {
+                    TextField("example.com",text:$input,axis:.vertical)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .keyboardType(.URL).lineLimit(2...6)
+                    if !input.isEmpty && !valid {
+                        Text("ホスト名を確認してください。URL、IPアドレス、ポート、ワイルドカードは使えません。")
+                            .foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("許可するホスト名")
+                } footer: {
+                    Text("信頼する公開サイトのホスト名をカンマ区切りで最大12件入力してください。サブドメインは個別に指定します。")
+                }
+                Section {
+                    Text("このIPAは許可した宛先へURLやヘッダーを送信できます。GETとHEADだけを許可します。HTTPは暗号化されず、iOSで拒否される場合があります。")
+                    Button("許可して実行") { approve(names) }.disabled(!valid)
+                }
+            }
+            .navigationTitle("外部通信")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("キャンセル") { dismiss() } } }
         }
     }
 }

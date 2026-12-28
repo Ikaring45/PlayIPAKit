@@ -73,6 +73,22 @@ extension UIKitGuest {
         return OperatingSystemVersion(majorVersion:16,minorVersion:0,patchVersion:0)
         #endif
     }
+    // Guest-only symbolic constants. Security framework imports are never
+    // resolved to host objects or forwarded to the platform keychain.
+    static func keychainConstant(_ symbol:String) -> String? {
+        switch symbol {
+        case "_kSecClass","_kSecClassGenericPassword","_kSecClassInternetPassword",
+             "_kSecAttrService","_kSecAttrAccount","_kSecAttrAccessGroup","_kSecAttrGeneric",
+             "_kSecAttrAccessible","_kSecAttrSynchronizable","_kSecAttrSynchronizableAny",
+             "_kSecAttrLabel","_kSecAttrDescription","_kSecAttrServer",
+             "_kSecReturnAttributes","_kSecReturnData","_kSecReturnRef","_kSecReturnPersistentRef",
+             "_kSecMatchLimit","_kSecMatchLimitOne","_kSecMatchLimitAll",
+             "_kSecValueData","_kSecValueRef","_kSecUseDataProtectionKeychain":
+            return String(symbol.dropFirst())
+        default: return nil
+        }
+    }
+
     static func fileSystemConstant(_ symbol:String) -> String? {
         switch symbol {
         case "_NSFileSystemSize", "_NSFileSystemFreeSize", "_NSFileSystemNodes",

@@ -3137,6 +3137,24 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try runtime.dispatch("_mmap"))
     }
 
+    func testGuestKeychainIsUnavailableAndClearsOnlyResultSlots() throws {
+        let g = try guest()
+        g.image.imports[4096] = "_kSecAttrService"
+        XCTAssertEqual(g.type(4096),"NSString")
+        XCTAssertEqual(try g.text(4096),"kSecAttrService")
+        let out = try g.cpu.reserve(16)
+        try g.cpu.write(out+8,170,8)
+        for op in ["_SecItemCopyMatching","_SecItemAdd","_SecItemUpdate","_SecItemDelete"] {
+            try g.cpu.write(out,99,8)
+            g.cpu.x[0] = 1
+            g.cpu.x[1] = out
+            try g.dispatch(op)
+            XCTAssertEqual(Int32(truncatingIfNeeded:g.cpu.x[0]),-25291)
+            XCTAssertEqual(try g.cpu.read(out,8),op == "_SecItemCopyMatching" || op == "_SecItemAdd" ? 0 : 99)
+            XCTAssertEqual(try g.cpu.read(out+8,8),170)
+        }
+    }
+
     func testGuestLogsReadTheCorrectArgumentsAndDiscardTheMessage() throws {
         let g = try guest()
         let format = try g.make("NSString")

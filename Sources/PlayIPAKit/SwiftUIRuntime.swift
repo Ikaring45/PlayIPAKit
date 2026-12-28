@@ -27,6 +27,7 @@ final class SwiftUIRuntime {
     var constrainedTypes = [Int:(superclass:Int,proto:Int)]()
     var swiftProtocols = [Int:(descriptor:Int,classOnly:Bool)]()
     var protocolTypes = [Int:Int]()
+    var objcExistentials = [Int:Int]()
     var anyMetadata = [String:Int]()
     var optionalObject = 0, nullObject = 0
     var emptySet = 0
@@ -354,7 +355,11 @@ extension UIKitGuest {
                 let body = raw.dropFirst(2).dropLast(2)
                 let digits = body.prefix(while:{ $0.isNumber })
                 let name = String(body.dropFirst(digits.count))
-                if Int(digits) == name.utf8.count { objects[storage+8] = name }
+                if !name.isEmpty, Int(digits) == name.utf8.count {
+                    objects[storage+8] = name
+                    try indexGuestProtocols()
+                    if let proto = protocolIDs[name] { ui.objcExistentials[storage+8] = proto }
+                }
             }
             if x[1] == 10, (try? image.load(x[0],1)) == 2,
                (try? image.string(image.offset(x[0] &+ 5),limit:5)) == "yyXlG" {
@@ -994,7 +999,10 @@ extension UIKitGuest {
     func importAnyArray(_ source:Int,elementType:Int) throws -> Int {
         let any = image.imports[elementType] == "_$sypN"
         let objectsOnly = image.imports[elementType] == "_$syXlN"
-        guard any || objectsOnly || classes[elementType] != nil ||
+        // A single Objective-C protocol uses one reference per element.
+        // Native Swift protocol existentials also carry witness tables.
+        let objcProtocol = ui.objcExistentials[elementType]
+        guard any || objectsOnly || objcProtocol != nil || classes[elementType] != nil ||
               image.imports[elementType]?.hasPrefix("_OBJC_CLASS_$_") == true ||
               ui.bridgedClasses.values.contains(elementType) else { throw Stop("未対応の Swift 配列要素型") }
         let kind = type(source)
@@ -1011,7 +1019,10 @@ extension UIKitGuest {
         })?.key { return empty }
         if !any {
             for object in elements {
-                guard type(object) != "?", try objectsOnly || matches(object,elementType) else {
+                let valid:Bool
+                if let objcProtocol { valid = try conforms(object,to:objcProtocol) }
+                else { valid = try objectsOnly || matches(object,elementType) }
+                guard type(object) != "?", valid else {
                     throw Stop("Swift 配列の要素型が一致しません")
                 }
             }

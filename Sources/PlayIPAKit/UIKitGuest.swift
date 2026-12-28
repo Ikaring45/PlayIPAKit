@@ -537,7 +537,7 @@ final class UIKitGuest {
         if let name = objects[id] ?? classes[id] { return name }
         if let symbol = image.imports[id] {
             switch symbol {
-            case let value where audioConstant(value) != nil || Self.typographyConstant(value) != nil || Self.fileSystemConstant(value) != nil: return "NSString"
+            case let value where audioConstant(value) != nil || Self.typographyConstant(value) != nil || Self.fileSystemConstant(value) != nil || Self.keychainConstant(value) != nil: return "NSString"
             case "___kCFBooleanTrue","___kCFBooleanFalse": return "NSNumber"
             case "___NSArray0__struct","___NSArray0__": return "NSArray"
             case "___NSDictionary0__struct","___NSDictionary0__": return "NSDictionary"
@@ -636,7 +636,7 @@ final class UIKitGuest {
     func text(_ id: Int) throws -> String {
         if id == 0 { return "" }
         if let s = stringValues[id] { return s }
-        if let symbol = image.imports[id], let value = audioConstant(symbol) ?? Self.typographyConstant(symbol) ?? Self.fileSystemConstant(symbol) { return value }
+        if let symbol = image.imports[id], let value = audioConstant(symbol) ?? Self.typographyConstant(symbol) ?? Self.fileSystemConstant(symbol) ?? Self.keychainConstant(symbol) { return value }
         if let s = objects[id] { return s }
         let chars = try image.load(id &+ 16), length = try image.load(id &+ 24)
         guard (0...8192).contains(length) else { throw Stop("NSString サイズ超過") }
@@ -679,7 +679,7 @@ final class UIKitGuest {
         return try image.string(image.offset(address),limit:length)
     }
 
-    private func conforms(_ id:Int, to target:Int) throws -> Bool {
+    func conforms(_ id:Int, to target:Int) throws -> Bool {
         guard id != 0, target != 0 else { return false }
         // Different compilations may emit distinct copies of the same
         // Objective-C protocol. Canonicalize by its runtime name.
@@ -2354,6 +2354,13 @@ final class UIKitGuest {
                 cpu.fp[1] = Int(truncatingIfNeeded:cos(angle).bitPattern)
                 cpu.fpHigh[1] = 0
             }
+        case "_SecItemCopyMatching","_SecItemAdd","_SecItemUpdate","_SecItemDelete":
+            // No keychain is available in this guest. Never inspect the
+            // contents of the query, retain a value or contact the host.
+            if symbol == "_SecItemCopyMatching" || symbol == "_SecItemAdd", cpu.x[1] != 0 {
+                try cpu.write(cpu.x[1],0,8)
+            }
+            cpu.x[0] = Int(UInt32(bitPattern:-25291)) // errSecNotAvailable
         case "_NSLog","_NSLogv":
             // Resolve guest varargs, but never forward private strings to
             // the host console or interpret the format as a host va_list.

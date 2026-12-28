@@ -15,6 +15,24 @@ final class GuestSQLiteTests: XCTestCase {
         return address
     }
 
+    func testNullDiagnosticsAfterFailedOpenRejectOtherInvalidHandles() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let slot = try g.cpu.reserve(8)
+        try g.cpu.write(slot,-1,8)
+        XCTAssertEqual(try call(g,"open",string(g,"/outside.db"),slot),14)
+        XCTAssertEqual(try g.cpu.read(slot,8),0)
+        XCTAssertEqual(try call(g,"errcode",0),7)
+        XCTAssertEqual(try call(g,"extended_errcode",0),7)
+        let message = try call(g,"errmsg",0), expected = try call(g,"errstr",7)
+        XCTAssertNotEqual(message,0)
+        for i in 0..<128 {
+            let b = try g.cpu.read(expected+i,1)
+            XCTAssertEqual(try g.cpu.read(message+i,1),b)
+            if b == 0 { break }
+        }
+        XCTAssertThrowsError(try call(g,"errcode",slot))
+    }
+
     private func open(_ g:UIKitGuest,_ path:String = ":memory:") throws -> Int {
         let slot = try g.cpu.reserve(8)
         XCTAssertEqual(try call(g,"open",string(g,path),slot),0)
@@ -69,6 +87,37 @@ final class GuestSQLiteTests: XCTestCase {
         XCTAssertEqual(try call(g,"step",stmt),101)
         XCTAssertEqual(try call(g,"finalize",stmt),0)
         XCTAssertEqual(try call(g,"close",db),0)
+    }
+
+    func testNamedMemoryKeepsSeparateHandlesTransactionsAndSessionBoundaries() throws {
+        let first = try UIKitGuest(MachImage(Data(count:32)))
+        let other = try UIKitGuest(MachImage(Data(count:32)))
+        let path = "/App/Library/queue.sqlite"
+        let a = try open(first,path)
+        XCTAssertEqual(try call(first,"exec",a,string(first,"CREATE TABLE items (id INTEGER)")),0)
+        let isolated = try open(other,path)
+        XCTAssertEqual(try call(other,"exec",isolated,string(other,"SELECT * FROM items")),1)
+        if !GuestSQLite.sharesNamedMemory {
+            let slot = try first.cpu.reserve(8)
+            XCTAssertEqual(try call(first,"open",string(first,path),slot),5)
+            XCTAssertEqual(try first.cpu.read(slot,8),0)
+            return
+        }
+        let b = try open(first,path)
+        XCTAssertNotEqual(a,b)
+        XCTAssertEqual(try call(first,"exec",b,string(first,"INSERT INTO items VALUES (42)")),0)
+        let query = try prepare(first,a,"SELECT id FROM items")
+        XCTAssertEqual(try call(first,"step",query),100)
+        XCTAssertEqual(try call(first,"column_int",query,0),42)
+        XCTAssertEqual(try call(first,"finalize",query),0)
+        XCTAssertEqual(try call(first,"exec",b,string(first,"BEGIN")),0)
+        XCTAssertEqual(try call(first,"get_autocommit",a),1)
+        XCTAssertEqual(try call(first,"get_autocommit",b),0)
+        XCTAssertEqual(try call(first,"close",a),0)
+        XCTAssertEqual(try call(first,"get_autocommit",b),0)
+        XCTAssertEqual(try call(first,"close",b),0)
+        let c = try open(first,path)
+        XCTAssertEqual(try call(first,"exec",c,string(first,"SELECT * FROM items")),0)
     }
 
     func testSQLiteRollbackAndReopen() throws {

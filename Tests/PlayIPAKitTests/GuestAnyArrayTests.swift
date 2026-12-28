@@ -90,6 +90,40 @@ final class GuestAnyArrayTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testObjectiveCProtocolArrayUsesOneWordAndChecksConformance() throws {
+        let base = 4096
+        var data = Data(count:32+352)
+        func put(_ offset:Int,_ word:Int) {
+            for i in 0..<8 { data[32+offset+i] = UInt8(truncatingIfNeeded:word >> (i*8)) }
+        }
+        let mangled = "So5Probe_p"
+        for (i,b) in mangled.utf8.enumerated() { data[32+i] = b }
+        put(32,base+64)
+        put(64+8,base+112)
+        for (i,b) in "Probe".utf8.enumerated() { data[32+112+i] = b }
+        put(128+32,base+192)
+        put(192+40,base+256)
+        put(256,1)
+        put(264,base+64)
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((base,32,352))
+        g.image.sections["__objc_protolist"] = (base+32,8)
+        g.cpu.x[0] = base
+        g.cpu.x[1] = mangled.utf8.count
+        try g.dispatch("_swift_getTypeByMangledNameInContext2")
+        let metadata = g.cpu.x[0], array = try g.make("NSArray")
+        let a = try g.make("Observer"), b = try g.make("Observer")
+        g.classes[base+128] = "Observer"
+        g.classIDs["Observer"] = base+128
+        g.collection.arrays[array] = [a,b]
+        let storage = try convert(g,array,metadata:metadata)
+        XCTAssertEqual(try g.cpu.read(storage+16,8),2)
+        XCTAssertEqual(try g.cpu.read(storage+32,8),a)
+        XCTAssertEqual(try g.cpu.read(storage+40,8),b)
+        g.collection.arrays[array] = [a,try g.make("NSNull")]
+        XCTAssertThrowsError(try convert(g,array,metadata:metadata))
+    }
+
     func testGuestSortSelectorUsesReceiverAndArgumentAndPreservesEqualOrder() throws {
         let base = 4096
         var data = Data(count:32+256)

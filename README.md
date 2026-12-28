@@ -70,6 +70,9 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - 同時に動かせる子は32本、回収前を含めた子の管理数は128本までです。子のスタックは1本8 MiB、合計48 MiBまでです。全スレッドがセッションの命令数とヒープの上限を共有します。実時間の優先度制御、ネストしたゲスト呼び出し内での子の待機、任意の同期 API には未対応です。
 - UIKit 画像コンテキストの座標変換行列の取得、UICollectionView の[先読み設定](https://developer.apple.com/documentation/uikit/uicollectionview/isprefetchingenabled)と再利用クラスの登録、スクロール用ジェスチャーの取得、配列と辞書の copyItems 指定、辞書の列挙に対応しました。セルの自動生成やスクロール表示は未対応です。
 - UICollectionViewLayout のカテゴリを派生クラスから呼び出せます。NSDate の now、直接のクラスを調べる isMemberOfClass:、重複の回数を保持する [NSCountedSet](https://developer.apple.com/documentation/foundation/nscountedset) の基本操作にも対応しました。NSLog と NSLogv はゲスト内で書式を処理し、ログ本文を破棄します。
+- NSArray を単一の Objective-C プロトコル型の Swift 配列に変換する際に、ゲストのプロトコル表と各要素の準拠を確認します。Swift 固有のプロトコルや複数プロトコルの合成は対象外です。
+- SQLite の[名前付きメモリデータベース](https://www.sqlite.org/inmemorydb.html)の共有を起動後の初回の重複接続時にテストします。共有できる環境では、同じ名前のデータを複数の接続から操作できます。接続の合計上限は16です。ゲストが指定したパスはセッション内の検索に使い、SQLite に渡す識別子はコンテナー内で生成します。共有できない環境では重複した接続に SQLITE_BUSY を返します。接続を開けなかった後の、NULL に対する [sqlite3_errcode とエラー文の取得](https://github.com/sqlite/sqlite/blob/master/src/main.c) にも対応しました。
+- ゲストには Keychain を提供しません。照会や更新は [errSecNotAvailable](https://github.com/apple-oss-distributions/Security/blob/main/base/SecBase.h) を返し、端末の保存データにアクセスしません。
 
 ## 0.19 の Swift 辞書とビューの読み込み
 
@@ -200,7 +203,7 @@ MPRemoteCommandCenter の再生・スキップなどの操作とコールバッ�
 ## 0.11 の SQLite と起動処理
 
 - sqlite3_open でゲスト専用の [メモリ上の SQLite](https://sqlite.org/inmemorydb.html) を開きます。/App/ 以下のパスはセッション内の識別子です。閉じて同じ名前で開くとデータを引き継ぎます。実行画面を閉じると消去します。:memory: には毎回別のデータベースを割り当てます。
-- SQL の準備、パラメーターのバインド、行と列の取得、トランザクション、リセットと終了処理に対応します。名前付きは12個まで、同じ名前の同時接続は1個までです。ATTACH、拡張の読み込み、ファイル出力、一部の PRAGMA は制限します。既存の DB ファイルの取り込み、永続化、読み取り専用接続、ビジー時のゲストコールバック、sqlite3_exec の行コールバックには対応していません。
+- SQL の準備、パラメーターのバインド、行と列の取得、トランザクション、リセットと終了処理に対応します。名前付きは12個まで、0.11 時点では同じ名前の同時接続は1個までです。ATTACH、拡張の読み込み、ファイル出力、一部の PRAGMA は制限します。既存の DB ファイルの取り込み、永続化、読み取り専用接続、ビジー時のゲストコールバック、sqlite3_exec の行コールバックには対応していません。
 - テーブルの移行に使う辞書と配列の比較、整数キーの並べ替え、文字列結合、NSNumber の型取得に対応しました。ブロックのコピー、共有変数、条件による配列や集合の絞り込み、言語と時間帯の取得も一部扱います。オブジェクトの解放時期は実機と異なります。
 - HTTP 通信や動画の取得・再生は未対応です。SQLite が使えることだけではアプリの起動やホーム画面の表示は保証できません。
 

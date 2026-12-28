@@ -11,9 +11,16 @@ final class GuestSQLite {
         let db:OpaquePointer
         let policy:UnsafeMutableRawPointer
         var busyBlock = 0
-        init?() {
+        let name:String?
+        init?(_ name:String? = nil) {
+            self.name = name
             var handle:OpaquePointer?
-            let rc = sqlite3_open(":memory:",&handle)
+            // Only host-generated identifiers reach SQLite. The MEMORY flag
+            // keeps the database in memory even when URI handling is disabled.
+            let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_MEMORY
+            let path = name.map { "file:" + $0 + "?mode=memory&cache=shared" } ?? ":memory:"
+            let rc = sqlite3_open_v2(path,&handle,
+                                     flags | (name == nil ? SQLITE_OPEN_PRIVATECACHE : SQLITE_OPEN_SHAREDCACHE | SQLITE_OPEN_URI),nil)
             guard rc == SQLITE_OK, let handle, let policy = pg_guard_create(handle) else {
                 sqlite3_close(handle)
                 return nil
@@ -31,6 +38,14 @@ final class GuestSQLite {
         let pointer:OpaquePointer
         var row = false
     }
+    // Some system SQLite builds omit shared-cache support. Probe real
+    // visibility before allowing independent handles for one logical name.
+    static let sharesNamedMemory:Bool = {
+        let name = "playipa-" + UUID().uuidString
+        guard let first = Database(name), let second = Database(name) else { return false }
+        guard sqlite3_exec(first.db,"CREATE TABLE probe(n INTEGER)",nil,nil,nil) == SQLITE_OK else { return false }
+        return sqlite3_exec(second.db,"SELECT n FROM probe",nil,nil,nil) == SQLITE_OK
+    }()
     private var databases = [Int:Database]()
     private var named = [String:Database]()
     private var statements = [Int:Statement]()
@@ -85,12 +100,16 @@ final class GuestSQLite {
         guard flags & SQLITE_OPEN_READWRITE != 0 else { return SQLITE_CANTOPEN }
         let db:Database
         if !memory, let saved = named[path] {
-            guard !databases.values.contains(where:{ $0 === saved }) else { return SQLITE_BUSY }
-            db = saved
+            if databases.values.contains(where:{ $0 === saved }) {
+                guard Self.sharesNamedMemory, let name = saved.name else { return SQLITE_BUSY }
+                guard let connection = Database(name) else { return SQLITE_CANTOPEN }
+                db = connection
+            } else { db = saved }
         } else {
             guard memory || flags & SQLITE_OPEN_CREATE != 0 else { return SQLITE_CANTOPEN }
             guard memory || named.count < 12 else { return SQLITE_FULL }
-            guard let fresh = Database() else { return SQLITE_CANTOPEN }
+            let name = memory ? nil : "playipa-" + UUID().uuidString
+            guard let fresh = Database(name) else { return SQLITE_CANTOPEN }
             db = fresh
             if !memory { named[path] = fresh }
         }
@@ -161,6 +180,12 @@ final class GuestSQLite {
             }
             let flags = op == "open" ? SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE : Int32(truncatingIfNeeded:x[2])
             result(try open(cpu,path,slot:x[1],flags:flags))
+        case "errcode" where id == 0, "extended_errcode" where id == 0:
+            // SQLite defines diagnostics for a null connection after an
+            // unsuccessful open. Keep rejecting unknown non-zero handles.
+            result(SQLITE_NOMEM)
+        case "errmsg" where id == 0:
+            cpu.x[0] = try cString(cpu,sqlite3_errstr(SQLITE_NOMEM))
         case "libversion_number": result(sqlite3_libversion_number())
         case "libversion":
             if version == 0 { version = try cString(cpu,sqlite3_libversion()) }
@@ -223,7 +248,7 @@ final class GuestSQLite {
                     db.busyBlock = 0
                     result(sqlite3_busy_timeout(db.db,min(100,max(0,Int32(truncatingIfNeeded:x[1])))))
                 case "busy_handler":
-                    // A single connection per name. Do not install guest addresses in host SQLite.
+                    // Do not install guest addresses in host SQLite.
                     db.busyBlock = x[1]
                     result(sqlite3_busy_handler(db.db,nil,nil))
                 default: throw Stop("未対応の SQLite 関数 _sqlite3_" + op)

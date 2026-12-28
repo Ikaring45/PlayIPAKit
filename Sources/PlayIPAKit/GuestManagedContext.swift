@@ -81,12 +81,12 @@ extension UIKitGuest {
             catch { try modelFailure(arg,134030) }
         case "executeFetchRequest:error:","countForFetchRequest:error:":
             let count = selector == "countForFetchRequest:error:"
-            let error = cpu.x[3]
-            guard let request = managed.requests[arg] else { try modelFailure(error,134060,returning:count ? Int.max : 0); return true }
+            let errorSlot = cpu.x[3]
+            guard let request = managed.requests[arg] else { try modelFailure(errorSlot,134060,returning:count ? Int.max : 0); return true }
             do {
                 let result = try fetchManaged(id,state,request)
                 cpu.x[0] = try count ? result.count : modelList(result)
-            } catch { try modelFailure(error,134060,returning:count ? Int.max : 0) }
+            } catch { try modelFailure(errorSlot,134060,returning:count ? Int.max : 0) }
         default: return false
         }
         return true

@@ -93,6 +93,7 @@ final class UIKitGuest {
     var exceptionMessages = [Int:String]()
     var initializing = Set<Int>()
     var exitHandlers = [(Int,Int)]()
+    private var logBuffer:Int?
     var monitors = [Int:Int]()
     var locks = Set<Int>()
     var dispatchMetadata = [String:Int]()
@@ -517,7 +518,8 @@ final class UIKitGuest {
     }
 
     func make(_ type: String) throws -> Int {
-        guard objects.count < cpu.objectLimit, cpu.heap.count <= cpu.heapLimit-512 else { throw Stop("オブジェクト数超過") }
+        guard objects.count < cpu.objectLimit else { throw Stop("オブジェクト数超過") }
+        guard cpu.heap.count <= cpu.heapLimit-512 else { throw Stop("オブジェクト用のヒープ上限") }
         let size = try classIDs[type].map { try instanceSize($0) } ?? 0
         let next = try size > 512 ? cpu.reserve(size) : cpu.allocate()
         objects[next] = type
@@ -744,12 +746,12 @@ final class UIKitGuest {
                 return true
             }
         }
-        return ["init","class","description","isKindOfClass:","respondsToSelector:","conformsToProtocol:"].contains(selector)
+        return ["init","class","description","isKindOfClass:","isMemberOfClass:","respondsToSelector:","conformsToProtocol:"].contains(selector)
     }
 
     private static let foundationParents = [
         "NSURLSessionDataTask":"NSURLSessionTask",
-        "NSMutableOrderedSet":"NSOrderedSet",
+        "NSMutableOrderedSet":"NSOrderedSet","NSCountedSet":"NSMutableSet",
         "NSMutableDictionary":"NSDictionary","NSMutableArray":"NSArray","NSMutableData":"NSData",
         "NSMutableString":"NSString","NSMutableSet":"NSSet","NSMutableURLRequest":"NSURLRequest"
     ]
@@ -1461,7 +1463,7 @@ final class UIKitGuest {
                 }
                 cpu.x[0] = object
                 if ["initWithFrame:","setFrame:"].contains(selector), ["UIView","UIWindow","UILabel","UIButton","UIControl",
-                        "UIImageView","UIScrollView","UICollectionViewCell"].contains(type(parent)) {
+                        "UIImageView","UIScrollView","UICollectionReusableView","UICollectionViewCell"].contains(type(parent)) {
                     try storeViewFrame(object,kind:type(parent))
                     return
                 }
@@ -2352,6 +2354,16 @@ final class UIKitGuest {
                 cpu.fp[1] = Int(truncatingIfNeeded:cos(angle).bitPattern)
                 cpu.fpHigh[1] = 0
             }
+        case "_NSLog","_NSLogv":
+            // Resolve guest varargs, but never forward private strings to
+            // the host console or interpret the format as a host va_list.
+            if logBuffer == nil { logBuffer = try make("NSString") }
+            guard let buffer = logBuffer else { throw Stop("ログ用メモリがありません") }
+            let saved = cpu.x[3]
+            defer { stringValues[buffer] = nil; cpu.x[3] = saved; cpu.x[0] = 0 }
+            cpu.x[3] = symbol == "_NSLogv" ? cpu.x[1] : cpu.x[31]
+            _ = try foundation("initWithFormat:arguments:",buffer,"NSString",id)
+            cpu.frameworkCalls[symbol,default:0] += 1
         case "_os_log_create":
             let logger = try make("OS_os_log")
             attributes[logger] = ["subsystem":id,"category":cpu.x[1],"references":1]
@@ -2773,6 +2785,14 @@ final class UIKitGuest {
             case "conformsToProtocol:": cpu.x[0] = try conforms(id,to:arg) ? 1 : 0
             case "instancesRespondToSelector:": cpu.x[0] = try responds(id,arg,instance:true) ? 1 : 0
             case "respondsToSelector:": cpu.x[0] = try responds(id,arg) ? 1 : 0
+            case "isMemberOfClass:":
+                // Test the immediate class (the metaclass for a class object).
+                // Imported class references may use separate relocation slots.
+                if arg == 0 || id == 0 { cpu.x[0] = 0 }
+                else if classes[id] != nil || metaOwners[id] != nil { cpu.x[0] = try image.load(id) == arg ? 1 : 0 }
+                else if image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") == true { cpu.x[0] = 0 }
+                else if let cls = classIDs[kind] { cpu.x[0] = cls == arg ? 1 : 0 }
+                else { cpu.x[0] = image.imports[arg] == "_OBJC_CLASS_$_"+kind ? 1 : 0 }
             case "isKindOfClass:", "isSubclassOfClass:": cpu.x[0] = try matches(id,arg) ? 1 : 0
             case "performSelector:", "performSelector:withObject:", "performSelector:withObject:withObject:":
                 let target = try selectorName(arg)

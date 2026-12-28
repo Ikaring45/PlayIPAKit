@@ -3,6 +3,37 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestAnyArrayTests: XCTestCase {
+    func testCountedSetEnumeratesDistinctObjectsAndTracksRepeatedAdds() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let array = try g.make("NSArray")
+        let a = try g.make("NSString"), same = try g.make("NSString"), b = try g.make("NSString")
+        g.stringValues[a] = "same"
+        g.stringValues[same] = "same"
+        g.stringValues[b] = "other"
+        g.collection.arrays[array] = [a,b,same]
+        XCTAssertTrue(try g.foundation("setWithArray:",0,"NSCountedSet",array))
+        let set = g.cpu.x[0]
+        func call(_ name:String,_ arg:Int = 0) throws -> Int {
+            g.cpu.x[0] = set
+            g.cpu.x[2] = arg
+            try g.dispatch("_objc_msgSend$"+name)
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try call("count"),2)
+        XCTAssertEqual(try call("countForObject:",same),2)
+        let copy = try call("copy")
+        _ = try call("removeObject:",same)
+        XCTAssertEqual(try call("countForObject:",a),1)
+        _ = try call("removeObject:",a)
+        XCTAssertEqual(try call("count"),1)
+        let all = try call("allObjects")
+        XCTAssertEqual(g.collection.arrays[all] ?? [],[b])
+        _ = try call("addObject:",a)
+        XCTAssertEqual(try call("count"),2)
+        XCTAssertTrue(try g.foundation("countForObject:",copy,"NSCountedSet",a))
+        XCTAssertEqual(g.cpu.x[0],2)
+    }
+
     func testDictionaryKeyAndObjectEnumeratorsHaveSeparateCursors() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let map = try g.make("NSMutableDictionary")

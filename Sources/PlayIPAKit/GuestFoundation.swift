@@ -15,6 +15,7 @@ extension UIKitGuest {
         var floating = [Int:Double]()
         var numbers = [Int:Int]()
         var arrays = [Int:[Int]]()
+        var multiplicity = [Int:[String:Int]]()
         var arrayMessageEntry = 0
         var weakPointerArrays = [Int:[Int]]()
         var dictionaries = [Int:[String:Int]]()
@@ -1744,6 +1745,53 @@ extension UIKitGuest {
                 try charge(added.count)
                 collection.arrays[object] = lhs + added
             }
+        case ("NSCountedSet","setWithArray:"), ("NSCountedSet","initWithArray:"),
+             ("NSCountedSet","setWithSet:"), ("NSCountedSet","initWithSet:"),
+             ("NSCountedSet","initWithCapacity:"), ("NSCountedSet","setWithCapacity:"), ("NSCountedSet","set"):
+            let dest = try selector.hasPrefix("init") ? object : make(kind)
+            let values = try selector.hasSuffix("Array:") || selector.hasSuffix("Set:") ? elements(arg) : []
+            try charge(values.count)
+            var counts = [String:Int](), unique = [Int]()
+            for value in values {
+                let key = try setKey(value)
+                if counts[key] == nil { unique.append(value) }
+                counts[key,default:0] += 1
+            }
+            collection.multiplicity[dest] = counts
+            collection.arrays[dest] = unique
+            cpu.x[0] = dest
+        case ("NSCountedSet","countForObject:"), ("NSCountedSet","addObject:"),
+             ("NSCountedSet","removeObject:"), ("NSCountedSet","containsObject:"):
+            let key = try setKey(arg)
+            let count = collection.multiplicity[object]?[key] ?? 0
+            switch selector {
+            case "countForObject:": cpu.x[0] = count
+            case "containsObject:": cpu.x[0] = count == 0 ? 0 : 1
+            case "addObject:":
+                guard arg != 0, count < Int.max else { throw Stop("集合の値が不正です") }
+                if count == 0 {
+                    try charge(1)
+                    collection.arrays[object,default:[]].append(arg)
+                }
+                collection.multiplicity[object,default:[:]][key] = count+1
+            default:
+                if count == 1 {
+                    let values = collection.arrays[object] ?? []
+                    collection.arrays[object] = try values.filter { try setKey($0) != key }
+                    collection.multiplicity[object]?[key] = nil
+                } else if count > 1 { collection.multiplicity[object]?[key] = count-1 }
+            }
+        case ("NSCountedSet","removeAllObjects"):
+            collection.multiplicity[object] = [:]
+            collection.arrays[object] = []
+        case ("NSCountedSet","copy"), ("NSCountedSet","copyWithZone:"), ("NSCountedSet","mutableCopy"):
+            let dest = try make(kind)
+            collection.multiplicity[dest] = collection.multiplicity[object]
+            collection.arrays[dest] = collection.arrays[object]
+            cpu.x[0] = dest
+        case ("NSCountedSet","count"), ("NSCountedSet","allObjects"), ("NSCountedSet","objectEnumerator"),
+             ("NSCountedSet","anyObject"), ("NSCountedSet","countByEnumeratingWithState:objects:count:"):
+            return try foundation(selector,object,"NSSet",arg)
         case ("NSSet","setWithSet:"), ("NSMutableSet","setWithSet:"),
              ("NSSet","initWithSet:"), ("NSMutableSet","initWithSet:"),
              ("NSSet","setWithArray:"), ("NSMutableSet","setWithArray:"),

@@ -97,7 +97,7 @@ final class GuestCPU {
         self.image = image
         let large = image.bytes.count >= 32<<20
         executionLimit = large ? 16_000_000 : 500_000
-        objectLimit = large ? 32768 : 8192
+        objectLimit = large ? 49152 : 8192
         heapLimit = large ? 32<<20 : 16<<20
         x[31] = low + stack.count - 256
     }

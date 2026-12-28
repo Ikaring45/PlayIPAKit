@@ -7,6 +7,32 @@ final class GuestRuntimeTests: XCTestCase {
         try UIKitGuest(MachImage(Data(count:32)))
     }
 
+    func testImageSizeSelectsBoundedSharedGuestStorage() throws {
+        let small = try guest().cpu
+        XCTAssertEqual(small.heapLimit,16<<20)
+        XCTAssertEqual(small.objectLimit,8192)
+        let large = try GuestCPU(MachImage(Data(count:32<<20)))
+        XCTAssertEqual(large.heapLimit,32<<20)
+        XCTAssertEqual(large.objectLimit,49152)
+        XCTAssertThrowsError(try large.reserve(large.heapLimit+1))
+    }
+
+    func testMemberOfClassDoesNotAcceptTheSuperclassOrAnotherInstance() throws {
+        let g = try guest(), view = try g.make("UILabel"), other = try g.make("UILabel")
+        g.image.imports[4096] = "_OBJC_CLASS_$_UILabel"
+        g.image.imports[4104] = "_OBJC_CLASS_$_UIView"
+        for target in [0,4096,4104,other] {
+            g.cpu.x[0] = view
+            g.cpu.x[2] = target
+            try g.dispatch("_objc_msgSend$isMemberOfClass:")
+            XCTAssertEqual(g.cpu.x[0],target == 4096 ? 1 : 0)
+        }
+        g.cpu.x[0] = view
+        g.cpu.x[2] = 4104
+        try g.dispatch("_objc_msgSend$isKindOfClass:")
+        XCTAssertEqual(g.cpu.x[0],1)
+    }
+
     func testImportedClassUsesSwiftReferenceWitnessesInsteadOfAdjacentImport() throws {
         let g = try guest(), slot = 4104
         g.image.imports[slot-8] = "_OBJC_CLASS_$_UIAction"
@@ -3109,6 +3135,29 @@ final class GuestRuntimeTests: XCTestCase {
         cpu.x[0] = 0
         cpu.x[2] = 7
         XCTAssertThrowsError(try runtime.dispatch("_mmap"))
+    }
+
+    func testGuestLogsReadTheCorrectArgumentsAndDiscardTheMessage() throws {
+        let g = try guest()
+        let format = try g.make("NSString")
+        g.stringValues[format] = "%d"
+        let arg = try g.cpu.reserve(8)
+        try g.cpu.write(arg,42,8)
+        let sp = g.cpu.x[31]
+        try g.cpu.write(sp,17,8)
+        g.cpu.x[0] = format
+        g.cpu.x[1] = 0
+        g.cpu.x[3] = 9000
+        try g.dispatch("_NSLog")
+        XCTAssertEqual(g.cpu.x[3],9000)
+        g.cpu.x[0] = format
+        g.cpu.x[1] = arg
+        g.cpu.x[31] = 0
+        try g.dispatch("_NSLogv")
+        g.cpu.x[31] = sp
+        XCTAssertEqual(g.cpu.frameworkCalls["_NSLog"],1)
+        XCTAssertEqual(g.cpu.frameworkCalls["_NSLogv"],1)
+        XCTAssertTrue(!g.stringValues.values.contains("42") && !g.stringValues.values.contains("17"))
     }
 
     func testGuestCFStringFormatArguments() throws {

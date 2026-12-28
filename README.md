@@ -49,7 +49,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 ## 互換範囲
 
 - 取り込んだ IPA はアプリの Application Support に保存します。IPA を外部に送信する機能はありません。信頼できる自作アプリなどで試してください。
-- ARM64 の単一 Mach-O と一部の FAT 形式を読み、LC_MAIN の前にメインイメージの Objective-C の +load、__init_offsets、__mod_init_func を順に解釈します。初期化中に未対応の処理がある場合は、0.6 で到達した箇所より前に止まることがあります。実行ファイルの上限は 256 MiB、メインの仮想スタックは 512 KiB、初期化は3,200万ステップ、以降は1セッション累計50万ステップが上限です。32 MiB 以上のメインイメージは初期化後の上限が1,600万ステップ、ヒープが32 MiB、オブジェクト数が32,768です。
+- ARM64 の単一 Mach-O と一部の FAT 形式を読み、LC_MAIN の前にメインイメージの Objective-C の +load、__init_offsets、__mod_init_func を順に解釈します。初期化中に未対応の処理がある場合は、0.6 で到達した箇所より前に止まることがあります。実行ファイルの上限は 256 MiB、メインの仮想スタックは 512 KiB、初期化は3,200万ステップ、以降は1セッション累計50万ステップが上限です。32 MiB 以上のメインイメージは初期化後の上限が1,600万ステップ、ヒープが32 MiB、オブジェクト数が49,152です。
 - SwiftUI は App の初期化と body、単一の WindowGroup、直接の Text、Bool の State、Text をラベルにした Button、中央揃えの Text と Button を持つVStack とその先頭に入れ子になった VStack に限定した実験実装です。ラベルの文字列は IPA 内の実行結果から取得します。文字列キーは元のリテラルを使います。Swift の型情報とメモリ管理を簡略化しており、コンパイラや最適化設定で互換性が変わります。
 - Text の .font(.title) と .foregroundColor(.orange / .green) を見出しで扱います。NavigationStack では1画面1リンクを扱います。Text または対応する独自 View に遷移し、独自 View の場合は遷移時にゲストの body を実行します。戻ると直前の画面を復元します。深さの上限は32で、サンプルでは3階層を検証しています。任意の View 階層や NavigationPath には未対応です。
 - UIKit は push / pop と present / dismiss による前面コントローラーの切り替えと viewDidLoad、表示・非表示通知の一部に対応します。標準ナビゲーションバー、完了ブロック、シートの形状は再現しません。
@@ -69,6 +69,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - 子スレッドがセマフォで待機した場合は状態を保存し、通知を受け取ってから呼び出しの続きに戻ります。pthread の mutex は所有者を追跡し、cond_wait は待機中に mutex を解放し、通知後に再取得します。実行できる処理がなくなると、待機中の仮想時刻を次の期限に進める場合があります。
 - 同時に動かせる子は32本、回収前を含めた子の管理数は128本までです。子のスタックは1本8 MiB、合計48 MiBまでです。全スレッドがセッションの命令数とヒープの上限を共有します。実時間の優先度制御、ネストしたゲスト呼び出し内での子の待機、任意の同期 API には未対応です。
 - UIKit 画像コンテキストの座標変換行列の取得、UICollectionView の[先読み設定](https://developer.apple.com/documentation/uikit/uicollectionview/isprefetchingenabled)と再利用クラスの登録、スクロール用ジェスチャーの取得、配列と辞書の copyItems 指定、辞書の列挙に対応しました。セルの自動生成やスクロール表示は未対応です。
+- UICollectionViewLayout のカテゴリを派生クラスから呼び出せます。NSDate の now、直接のクラスを調べる isMemberOfClass:、重複の回数を保持する [NSCountedSet](https://developer.apple.com/documentation/foundation/nscountedset) の基本操作にも対応しました。NSLog と NSLogv はゲスト内で書式を処理し、ログ本文を破棄します。
 
 ## 0.19 の Swift 辞書とビューの読み込み
 

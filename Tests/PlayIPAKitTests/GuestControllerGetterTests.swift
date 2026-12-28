@@ -116,6 +116,23 @@ final class GuestControllerGetterTests: XCTestCase {
         }
     }
 
+    func testReusableViewSuperInitializerStoresFrameAndReturnsReceiver() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        g.classes[4096] = "CustomHeader"
+        g.image.relocated[4104] = 8192
+        g.image.imports[8192] = "_OBJC_CLASS_$_UICollectionReusableView"
+        let header = try g.make("CustomHeader")
+        let receiver = try g.cpu.reserve(16)
+        try g.cpu.write(receiver,header,8)
+        try g.cpu.write(receiver+8,4096,8)
+        g.cpu.x[0] = receiver
+        g.cpu.x[1] = try g.registerSelector("initWithFrame:")
+        for (i,value) in [5.0,10,300,48].enumerated() { g.cpu.fp[i] = Int(value.bitPattern) }
+        try g.dispatch("_objc_msgSendSuper2")
+        XCTAssertEqual(g.cpu.x[0],header)
+        XCTAssertEqual(g.viewFrames[header],[5,10,300,48])
+    }
+
     func testLabelSuperCallsKeepRenderedColorAndPropertiesInSync() throws {
         let base = 4096
         var bytes = Data(count:32+48)

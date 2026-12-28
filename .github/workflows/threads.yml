@@ -40,8 +40,12 @@ jobs:
           path: Threads.ipa
           if-no-files-found: error
       - name: Check both child results and the guest label
-        run: THREADS_IPA="$PWD/Threads.ipa" THREADS_SCREEN="$PWD/Threads.png" swift test --filter GuestThreadsSampleTests
+        run: THREADS_IPA="$PWD/Threads.ipa" swift test --filter GuestThreadsSampleTests
+      - name: Render the result on Apple silicon
+        if: runner.arch == 'ARM64'
+        run: THREADS_IPA="$PWD/Threads.ipa" THREADS_SCREEN="$PWD/Threads.png" swift test --skip-build --filter GuestThreadsSampleTests
       - uses: actions/upload-artifact@v4
+        if: runner.arch == 'ARM64'
         with:
           name: ThreadsScreen
           path: Threads.png

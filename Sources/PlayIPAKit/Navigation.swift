@@ -64,6 +64,16 @@ struct GuestNavigation {
 extension UIKitGuest {
     // A controller's first view access may occur before it is in a window.
     // Preserve the active guest stack while running the overridden methods.
+    func inheritsSuffix(_ kind:String,_ suffix:String) throws -> Bool {
+        var name = kind
+        for _ in 0..<64 {
+            if name.hasSuffix(suffix) { return true }
+            guard let cls = classIDs[name], classes[cls] != nil else { return false }
+            name = type(try image.load(cls &+ 8))
+        }
+        throw Stop("クラス継承の上限")
+    }
+
     func loadControllerView(_ id:Int) throws -> Int {
         if navigation.loaded.contains(id), let view = attributes[id]?["view"] { return view }
         if navigation.loading.contains(id) {

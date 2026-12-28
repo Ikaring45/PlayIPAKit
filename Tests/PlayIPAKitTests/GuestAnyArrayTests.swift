@@ -1,0 +1,145 @@
+import Foundation
+import XCTest
+@testable import PlayIPAKit
+
+final class GuestAnyArrayTests: XCTestCase {
+    private func guest() throws -> UIKitGuest {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        g.image.imports[4096] = "_$sypN"
+        g.image.imports[4104] = "_OBJC_CLASS_$_NSObject"
+        g.image.imports[4112] = "__swiftEmptyArrayStorage"
+        g.image.relocated[4112] = 4112
+        try g.installEmptyCollections()
+        return g
+    }
+
+    private func convert(_ g:UIKitGuest,_ array:Int,metadata:Int = 4096) throws -> Int {
+        g.cpu.x[0] = array
+        g.cpu.x[1] = metadata
+        try g.dispatch("_$sSa10FoundationE36_unconditionallyBridgeFromObjectiveCySayxGSo7NSArrayCSgFZ")
+        return g.cpu.x[0]
+    }
+
+    func testAnyArrayKeepsEachDynamicTypeAndSnapshotsMutableInput() throws {
+        let g = try guest(), cpu = g.cpu
+        let number = try g.make("NSNumber"), object = try g.make("NSObject")
+        let items = [number,object,number]
+        for kind in ["NSArray","NSMutableArray"] {
+            let source = try g.make(kind)
+            g.collection.arrays[source] = items
+            let storage = try convert(g,source)
+            if kind == "NSMutableArray" { g.collection.arrays[source] = [object] }
+            XCTAssertEqual(try cpu.read(storage+16,8),items.count)
+            for (i,item) in items.enumerated() {
+                let slot = storage+32+i*32
+                let metadata = try cpu.read(slot+24,8)
+                XCTAssertEqual(try cpu.read(slot,8),item)
+                XCTAssertEqual(try g.guestObjectType(item),metadata)
+                XCTAssertEqual(try g.objectiveCValue(at:slot,metadata:metadata),item)
+            }
+        }
+    }
+
+    func testContiguousObjectArrayCapacityGrowthAndSnapshot() throws {
+        let g = try guest(), cpu = g.cpu
+        let variable = try cpu.reserve(8)
+        try cpu.write(variable,cpu.read(4112,8),8)
+        cpu.x[20] = variable
+        cpu.x[0] = 2
+        try g.dispatch("_$ss15ContiguousArrayV15reserveCapacityyySiFyXl_Ts5")
+        let initial = try cpu.read(variable,8)
+        let values = [try g.make("NSObject"),try g.make("NSNumber"),try g.make("NSObject")]
+        for (i,value) in values.enumerated() {
+            cpu.x[0] = i
+            try g.dispatch("_$ss15ContiguousArrayV36_reserveCapacityAssumingUniqueBuffer8oldCountySi_tFyXl_Ts5")
+            cpu.x[0] = i
+            cpu.x[1] = value
+            try g.dispatch("_$ss15ContiguousArrayV37_appendElementAssumeUniqueAndCapacity_03newD0ySi_xntFyXl_Ts5")
+        }
+        try g.dispatch("_$ss15ContiguousArrayV12_endMutationyyFyXl_Ts5")
+        let grown = try cpu.read(variable,8)
+        XCTAssertNotEqual(grown,initial)
+        XCTAssertEqual(try cpu.read(initial+16,8),2)
+        let result = try g.bridgeObjectArray(grown)
+        XCTAssertEqual(g.collection.arrays[result],values)
+        try g.dispatch("_$ss15ContiguousArrayV034_makeUniqueAndReserveCapacityIfNotD0yyFyXl_Ts5")
+        XCTAssertNotEqual(try cpu.read(variable,8),grown)
+        cpu.x[0] = 8
+        XCTAssertThrowsError(try g.dispatch("_$ss15ContiguousArrayV36_reserveCapacityAssumingUniqueBuffer8oldCountySi_tFyXl_Ts5"))
+        cpu.x[0] = 4097
+        XCTAssertThrowsError(try g.dispatch("_$ss15ContiguousArrayV15reserveCapacityyySiFyXl_Ts5"))
+    }
+
+    func testAllocatedContiguousObjectArrayChecksSizeAndMetadataBeforeBridging() throws {
+        let base = 4096
+        var bytes = Data(count:32+64)
+        bytes[32] = 2
+        bytes[33] = 31 // Indirect symbolic reference from offset 1 to offset 32.
+        for (i,byte) in "yyXlG".utf8.enumerated() { bytes[32+5+i] = byte }
+        let g = try UIKitGuest(MachImage(bytes)), cpu = g.cpu
+        g.image.segments.append((base,32,64))
+        g.image.imports[base+32] = "_$ss23_ContiguousArrayStorageCMn"
+        cpu.x[0] = base
+        cpu.x[1] = 10
+        try g.dispatch("_swift_getTypeByMangledNameInContext2")
+        let metadata = cpu.x[0]
+        cpu.x[1] = 40
+        cpu.x[2] = 7
+        try g.dispatch("_swift_allocObject")
+        let storage = cpu.x[0], object = try g.make("NSObject")
+        XCTAssertEqual(try cpu.read(storage,8),metadata)
+        try cpu.write(storage+16,1,8)
+        try cpu.write(storage+24,3,8)
+        try cpu.write(storage+32,object,8)
+        let result = try g.bridgeObjectArray(storage)
+        XCTAssertEqual(g.type(result),"NSArray")
+        XCTAssertEqual(g.collection.arrays[result],[object])
+        try cpu.write(storage+24,(100 << 1) | 1,8)
+        XCTAssertThrowsError(try g.bridgeObjectArray(storage))
+        try cpu.write(storage+24,3,8)
+        try cpu.write(storage,g.make("Swift.Other.Type"),8)
+        XCTAssertThrowsError(try g.bridgeObjectArray(storage))
+    }
+
+    func testTypedReferenceArrayChecksEveryObjectAndUsesWordStride() throws {
+        let g = try guest(), cpu = g.cpu
+        g.image.imports[4120] = "_OBJC_CLASS_$_UIView"
+        let cls = try g.importedClassMetadata(4120)
+        let source = try g.make("NSArray"), view = try g.make("UIView"), label = try g.make("UILabel")
+        g.collection.arrays[source] = [view,label]
+        let p = try convert(g,source,metadata:cls)
+        XCTAssertEqual(try cpu.read(p+32,8),view)
+        XCTAssertEqual(try cpu.read(p+40,8),label)
+        XCTAssertEqual(try g.objectArrayLimit(p),2)
+        let result = try g.bridgeObjectArray(p)
+        XCTAssertEqual(g.collection.arrays[result],[view,label])
+        g.collection.arrays[source] = [view,try g.make("NSString")]
+        XCTAssertThrowsError(try convert(g,source,metadata:cls))
+    }
+
+    func testAnyArrayConvertsNilAndEmptySources() throws {
+        let g = try guest()
+        let empty = try g.make("NSArray")
+        g.collection.arrays[empty] = []
+        for source in [0,empty] {
+            let storage = try convert(g,source)
+            XCTAssertNotEqual(storage,0)
+            XCTAssertEqual(try g.cpu.read(storage+16,8),0)
+        }
+    }
+
+    func testAnyArrayRejectsInvalidSourceTypeMetadataElementsAndCount() throws {
+        let g = try guest(), number = try g.make("NSNumber")
+        let array = try g.make("NSArray"), set = try g.make("NSSet")
+        g.collection.arrays[set] = [number]
+        g.collection.arrays[array] = [number]
+        XCTAssertThrowsError(try convert(g,set))
+        XCTAssertThrowsError(try convert(g,array,metadata:0x6000))
+        for bad in [0,0x7000] {
+            g.collection.arrays[array] = [number,bad]
+            XCTAssertThrowsError(try convert(g,array))
+        }
+        g.collection.arrays[array] = Array(repeating:number,count:4097)
+        XCTAssertThrowsError(try convert(g,array))
+    }
+}

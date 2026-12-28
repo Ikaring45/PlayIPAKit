@@ -39,7 +39,7 @@ extension UIKitGuest {
         var uuids = [Int:UUID]()
         var adManager = 0, zeroAdID = 0
         var device = 0
-        var screen = 0
+        var screen = 0, defaultTint = 0
         var traits = 0
         var brightness = 0.5
         var manager = 0
@@ -119,6 +119,8 @@ extension UIKitGuest {
         if kind == "UNUserNotificationCenter" || kind == "UNNotificationSettings" {
             if try notificationSettingsCall(selector,object,kind,arg) { return true }
         }
+        if kind.hasPrefix("UI"), kind.hasSuffix("GestureRecognizer"),
+           try gestureMessage(selector,object,arg) { return true }
         if kind == "UIView", try viewAnimation(selector,arg) { return true }
         if kind == "UIImage" || kind == "UIImageView" {
             if try pictureCall(selector,object,kind,arg) { return true }
@@ -130,6 +132,7 @@ extension UIKitGuest {
         if kind == "NSKeyedArchiver" || kind == "NSKeyedUnarchiver" {
             return try archiveCall(selector,object,kind,arg)
         }
+        if kind.hasPrefix("MP"), try remoteCommand(selector,object,kind,arg) { return true }
         if kind == "AVRouteDetector" || kind.hasPrefix("AVAudioSession"), try audioCall(selector,object,kind,arg) { return true }
         if kind == "AVPlayer" || kind == "AVPlayerItem" || kind == "AVAsset" || kind == "AVURLAsset" || kind == "AVPlayerLayer" {
             if try videoCall(selector,object,kind,arg) { return true }
@@ -1135,6 +1138,7 @@ extension UIKitGuest {
             let result = try make("NSString")
             stringValues[result] = value
             cpu.x[0] = result
+        case ("NSString","characterAtIndex:"): cpu.x[0] = try guestCharacter(object,at:arg)
         case ("NSString","length"): cpu.x[0] = try text(object).utf16.count
         case ("NSString","isEqualToString:"), ("NSString","isEqual:"):
             cpu.x[0] = try arg != 0 && text(object) == text(arg) ? 1 : 0
@@ -1425,6 +1429,30 @@ extension UIKitGuest {
             cpu.fp[0] = attributes[object]?["size"] ?? Int(17.0.bitPattern)
             cpu.fpHigh[0] = 0
         case ("UIFont","copy"), ("UIFont","copyWithZone:"): cpu.x[0] = object
+        case ("UIButton","imageView"):
+            cpu.x[0] = try buttonImageView(object)
+        case ("UIButton","setImage:forState:"):
+            let state = cpu.x[3]
+            guard state & ~0xf == 0, arg == 0 || pictures[arg] != nil else { throw Stop("不正なボタン画像") }
+            attributes[object,default:[:]]["buttonImage"+String(state)] = arg == 0 ? nil : arg
+            try refreshButtonImage(object)
+        case ("UIButton","imageForState:"), ("UIButton","currentImage"):
+            let state = selector == "currentImage" ? (attributes[object]?["controlState"] ?? 0) : arg
+            cpu.x[0] = attributes[object]?["buttonImage"+String(state)] ?? attributes[object]?["buttonImage0"] ?? 0
+        case ("UIView","setTintColor:"):
+            attributes[object,default:[:]]["tintColor"] = arg == 0 ? nil : arg
+        case ("UIView","tintColor"):
+            var current = object
+            for _ in 0..<128 {
+                if let tint = attributes[current]?["tintColor"] { cpu.x[0] = tint; return true }
+                guard let next = attributes[current]?["superview"] ?? attributes[current]?["buttonOwner"] else { break }
+                current = next
+            }
+            if collection.defaultTint == 0 {
+                collection.defaultTint = try make("systemBlueColor")
+                namedColors.insert(collection.defaultTint)
+            }
+            cpu.x[0] = collection.defaultTint
         case ("UIButton","titleLabel"):
             if attributes[object]?["titleLabel"] == nil {
                 let label = try make("UILabel")
@@ -1456,6 +1484,40 @@ extension UIKitGuest {
             default: cpu.fp[0] = Int(label.minimumScale.bitPattern); cpu.fpHigh[0] = 0
             }
             if selector.hasPrefix("set") { labels[view] = label }
+        case ("UIView","setBounds:"):
+            try layerGeometry(selector,attributes[object]?["layer"] ?? object)
+        case ("UIView","isDescendantOfView:"):
+            cpu.x[0] = try isDescendant(object,of:arg) ? 1 : 0
+        case ("UIView","convertPoint:toView:"), ("UIView","convertPoint:fromView:"),
+             ("UIView","convertRect:toView:"), ("UIView","convertRect:fromView:"):
+            try convertViewCoordinates(selector,object,arg)
+        case ("UILabel","intrinsicContentSize"), ("UIImageView","intrinsicContentSize"),
+             ("UIView","intrinsicContentSize"), ("UILabel","sizeThatFits:"),
+             ("UIImageView","sizeThatFits:"), ("UILabel","sizeToFit"), ("UIImageView","sizeToFit"):
+            let limit = selector == "sizeThatFits:" ? Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0])) : nil
+            let value = try guestIntrinsicSize(object,kind:kind,limit:limit)
+            if selector == "sizeToFit" {
+                readViewFrame(object,bounds:false)
+                cpu.fp[2] = Int(max(0,value.width).bitPattern)
+                cpu.fp[3] = Int(max(0,value.height).bitPattern)
+                try storeViewFrame(object,kind:kind)
+                return true
+            }
+            cpu.fp[0] = Int(bitPattern:UInt(value.width.bitPattern))
+            cpu.fp[1] = Int(bitPattern:UInt(value.height.bitPattern))
+            cpu.fpHigh[0] = 0
+            cpu.fpHigh[1] = 0
+        case ("UILabel","setTextColor:"):
+            attributes[object,default:[:]]["textColor"] = arg
+            let view = attributes[object]?["buttonOwner"] ?? object
+            labels[view,default:GuestLabel()].color = try arg == 0 ? GuestLabel().color : displayColor(arg)
+        case ("UILabel","textColor"): cpu.x[0] = attributes[object]?["textColor"] ?? 0
+        case ("UILabel","setText:"):
+            labels[object,default:GuestLabel()].text = try arg == 0 ? "" : text(arg)
+            attributes[object,default:[:]]["text"] = arg
+        case ("UILabel","text"): cpu.x[0] = attributes[object]?["text"] ?? 0
+        case ("UILabel","setTextAlignment:"): labels[object,default:GuestLabel()].alignment = arg
+        case ("UILabel","textAlignment"): cpu.x[0] = labels[object]?.alignment ?? 0
         case ("UILabel","setFont:"):
             guard arg == 0 || type(arg) == "UIFont" else { throw Stop("未対応のフォント") }
             attributes[object,default:[:]]["font"] = arg
@@ -1501,6 +1563,7 @@ extension UIKitGuest {
             if selector.hasPrefix("set") {
                 let active = (arg & 255 != 0) != (bit == 2)
                 attributes[object,default:[:]]["controlState"] = active ? state | bit : state & ~bit
+                if attributes[object]?["imageView"] != nil { try refreshButtonImage(object) }
             } else { cpu.x[0] = (state & bit != 0) != (bit == 2) ? 1 : 0 }
         case ("UIView","setAutoresizingMask:"), ("UIButton","setAutoresizingMask:"),
              ("UILabel","setAutoresizingMask:"), ("UIControl","setAutoresizingMask:"),

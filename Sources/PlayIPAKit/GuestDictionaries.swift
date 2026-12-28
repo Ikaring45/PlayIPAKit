@@ -2,8 +2,16 @@ import Foundation
 
 enum GuestDictionaryLayout: Equatable {
     case stringArray, stringAny, nsStringKeyAny, hashableBlock
-    var keyStride:Int { self == .hashableBlock ? 40 : (self == .nsStringKeyAny ? 8 : 16) }
-    var valueStride:Int { self == .stringArray || self == .hashableBlock ? 8 : 32 }
+    case wordEnumWeak(key:Int,wrapper:Int,protocolName:String)
+    case classProtocolArray(key:Int,protocolName:String)
+    var hasWordPair:Bool {
+        switch self {
+        case .wordEnumWeak, .classProtocolArray: return true
+        default: return false
+        }
+    }
+    var keyStride:Int { self == .hashableBlock ? 40 : (hasWordPair || self == .nsStringKeyAny ? 8 : 16) }
+    var valueStride:Int { hasWordPair || self == .stringArray || self == .hashableBlock ? 8 : 32 }
 }
 
 struct GuestDictionaryStorage {
@@ -36,6 +44,24 @@ extension UIKitGuest {
         }
         guard try image.imports[relative(p &+ 1)] == "_$ss18_DictionaryStorageCMn",
               try image.load(p &+ 5,1) == 121 else { return nil }
+        if length >= 26, try image.load(p &+ length &- 1,1) == 71,
+           let value = try? weakShape(p &+ 11,length:length-12), !value.optional,
+           let key = try? localDescriptor(p &+ 6), (try? isWordEnum(key)) == true {
+            return .wordEnumWeak(key:key,wrapper:value.wrapper,protocolName:value.protocolName)
+        }
+        // A local class reference paired with Array<any ImportedProtocol>.
+        // Both the object key and the array's storage reference are one word.
+        if length >= 22, let key = try? localDescriptor(p &+ 6),
+           let flags = try? image.load(key,4), flags & 0x9f == 16,
+           let suffix = try? image.string(image.offset(p &+ 11),limit:length-11),
+           suffix.utf8.count == length-11, suffix.hasPrefix("SaySo"), suffix.hasSuffix("_pGG") {
+            let body = suffix.dropFirst(5).dropLast(4)
+            let digits = body.prefix { $0.isNumber }
+            let name = body.dropFirst(digits.count)
+            guard !name.isEmpty, Int(digits) == name.utf8.count,
+                  name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { return nil }
+            return .classProtocolArray(key:key,protocolName:String(name))
+        }
         // AnyHashable paired with a single Objective-C block reference:
         // @convention(block) (ImportedClass) -> Bool.
         if length >= 21, try image.load(p &+ 6,1) == 2,
@@ -155,7 +181,7 @@ extension UIKitGuest {
             guard try cpu.read(p &+ 16,8) == 0 else { throw Stop("空の Swift 辞書が不正です") }
         } else {
             let (info,count) = try checkedDictionary(p)
-            guard info.layout != .stringArray, count <= cpu.objectLimit*8-collection.entries else {
+            guard !info.layout.hasWordPair, info.layout != .stringArray, count <= cpu.objectLimit*8-collection.entries else {
                 throw Stop("NSDictionary に変換できない Swift 辞書です")
             }
             for i in 0..<info.buckets {

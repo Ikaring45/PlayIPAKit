@@ -472,6 +472,8 @@ final class UIKitGuest {
     var associations = [Int:[Int:Int]]()
     var attributes = [Int:[String:Int]]()
     var children = [Int:[Int]]()
+    var gestures = [Int:[Int]]()
+    var gestureTargets = [Int:[(target:Int,action:String)]]()
     var viewFrames = [Int:[Double]]()
     var labels = [Int:GuestLabel]()
     var delegate = 0, visible = 0, appMain = false
@@ -757,7 +759,7 @@ final class UIKitGuest {
         return nil
     }
 
-    private func matches(_ id:Int, _ target:Int) throws -> Bool {
+    func matches(_ id:Int, _ target:Int) throws -> Bool {
         guard id != 0, target != 0 else { return false }
         let expected = type(target)
         guard expected != "?" else { return false }
@@ -820,6 +822,19 @@ final class UIKitGuest {
             realizedSizes[item] = size
         }
         return (max(8,size)+7) & ~7
+    }
+
+    // Once guest implementations have been exhausted, continue lookup across
+    // the UIKit classes that are represented by imports rather than records.
+    func inheritedUIKit(_ selector:String,_ object:Int,_ start:String,_ arg:Int) throws -> Bool {
+        var kind = start
+        for _ in 0..<16 {
+            guard kind.hasPrefix("UI") else { return false }
+            if try foundation(selector,object,kind,arg) { return true }
+            guard let parent = Self.externalParents[kind] else { return false }
+            kind = parent
+        }
+        throw Stop("UIKit の継承上限")
     }
 
     func inheritedMethod(_ cls:Int,_ name:String,isClass:Bool) throws -> Int? {
@@ -960,6 +975,21 @@ final class UIKitGuest {
         return ref
     }
 
+    // UIView's convenience initializer dispatches to the subclass's
+    // designated frame initializer. CGRect.zero occupies d0 through d3.
+    func defaultInitializer(_ cls:Int) throws -> Int? {
+        if let entry = try inheritedMethod(cls,"init",isClass:false) { return entry }
+        var parent = cls
+        for _ in 0..<64 {
+            guard classes[parent] != nil else { break }
+            parent = try image.load(parent &+ 8)
+        }
+        guard type(parent) == "UIView",
+              let entry = try inheritedMethod(cls,"initWithFrame:",isClass:false) else { return nil }
+        for i in 0..<4 { cpu.fp[i] = 0; cpu.fpHigh[i] = 0 }
+        return entry
+    }
+
     private func allocateGuest(_ kind:String,initialize:Bool,zone:Int = 0) throws {
         guard let cls = classIDs[kind] else {
             cpu.x[0] = try make(kind)
@@ -983,7 +1013,7 @@ final class UIKitGuest {
             try constructFields(object,of:cls)
             cpu.x[0] = object
         }
-        if initialize && cpu.x[0] != 0 { cpu.continuation = try inheritedMethod(cls,"init",isClass:false) }
+        if initialize && cpu.x[0] != 0 { cpu.continuation = try defaultInitializer(cls) }
     }
 
     // Darwin LP64 NXArchInfo for the interpreter's generic ARM64 CPU.
@@ -1066,6 +1096,20 @@ final class UIKitGuest {
             if let cls = classIDs[kind] { try initializeClass(cls) }
         }
         switch symbol {
+        case "_CGRectGetMinX","_CGRectGetMinY","_CGRectGetMaxX","_CGRectGetMaxY",
+             "_CGRectGetMidX","_CGRectGetMidY","_CGRectGetWidth","_CGRectGetHeight":
+            let axis = symbol.hasSuffix("Y") || symbol == "_CGRectGetHeight" ? 1 : 0
+            let origin = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[axis]))
+            let extent = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[axis+2]))
+            let value:Double
+            switch symbol {
+            case "_CGRectGetMinX","_CGRectGetMinY": value = origin + min(0,extent)
+            case "_CGRectGetMaxX","_CGRectGetMaxY": value = origin + max(0,extent)
+            case "_CGRectGetMidX","_CGRectGetMidY": value = origin + extent/2
+            default: value = abs(extent)
+            }
+            cpu.fp[0] = Int(truncatingIfNeeded:value.bitPattern)
+            cpu.fpHigh[0] = 0
         case "_UIGraphicsBeginImageContextWithOptions", "_UIGraphicsBeginImageContext",
              "_CGContextSetShouldAntialias", "_CGContextSetAllowsAntialiasing",
              "_CGContextSetInterpolationQuality", "_CGContextGetInterpolationQuality",
@@ -1087,13 +1131,19 @@ final class UIKitGuest {
             cpu.fpHigh[0] = 0
         case "_CGColorRetain", "_CGColorRelease":
             guard id == 0 || type(id) == "CGColor" else { throw Stop("不明な CGColor") }
-        case "_objc_copyWeak","_objc_moveWeak","_swift_unknownObjectWeakCopyInit","_swift_unknownObjectWeakTakeInit":
+        case "_objc_copyWeak","_objc_moveWeak","_swift_unknownObjectWeakCopyInit","_swift_unknownObjectWeakTakeInit",
+             "_swift_unknownObjectWeakCopyAssign","_swift_unknownObjectWeakTakeAssign":
             try cpu.write(id,cpu.read(cpu.x[1],8),8)
-            if symbol == "_objc_moveWeak" || symbol.hasSuffix("TakeInit") { try cpu.write(cpu.x[1],0,8) }
+            if id != cpu.x[1], symbol == "_objc_moveWeak" || symbol.hasSuffix("TakeInit") || symbol.hasSuffix("TakeAssign") {
+                try cpu.write(cpu.x[1],0,8)
+            }
         case "_objc_destroyWeak","_swift_unknownObjectWeakDestroy": try cpu.write(id,0,8)
         case "_objc_storeStrong", "_swift_unknownObjectWeakAssign", "_swift_unknownObjectWeakInit", "_objc_storeWeak", "_objc_initWeak":
             try cpu.write(id,cpu.x[1],8)
             if symbol.hasPrefix("_objc_") && symbol != "_objc_storeStrong" { cpu.x[0] = cpu.x[1] }
+        case "_swift_unknownObjectWeakTakeStrong":
+            cpu.x[0] = try cpu.read(id,8)
+            try cpu.write(id,0,8)
         case "_swift_unknownObjectWeakLoadStrong", "_objc_loadWeakRetained", "_objc_loadWeak":
             cpu.x[0] = try cpu.read(id,8)
         case "_objc_setProperty_nonatomic_copy","_objc_setProperty_atomic_copy":
@@ -1377,6 +1427,10 @@ final class UIKitGuest {
                     try storeViewFrame(object,kind:type(parent))
                     return
                 }
+                if selector == "center" || selector == "setCenter:", Self.externalParents[type(parent)] == "UIView" || type(parent) == "UIView" {
+                    try viewCenter(object,kind:type(parent),setting:selector == "setCenter:")
+                    return
+                }
                 if selector == "loadView", type(parent).hasSuffix("Controller") {
                     attributes[object,default:[:]]["view"] = try make("UIView")
                     return
@@ -1386,6 +1440,7 @@ final class UIKitGuest {
                     return
                 }
                 if parent != 0, try foundation(selector,object,type(parent),arg) { return }
+                if let base = Self.externalParents[type(parent)], try inheritedUIKit(selector,object,base,arg) { return }
             }
             guard ["init","viewDidLoad","viewWillAppear:","viewDidAppear:","viewWillDisappear:","viewDidDisappear:"].contains(selector) else { throw Stop("未対応の super 呼び出し \(selector)") }
             cpu.x[0] = object
@@ -1393,6 +1448,8 @@ final class UIKitGuest {
             cpu.x[0] = try responds(id,cpu.x[1]) ? 1 : 0
         case "_objc_opt_isKindOfClass":
             cpu.x[0] = try matches(id,cpu.x[1]) ? 1 : 0
+        case "_$sSa10FoundationE36_unconditionallyBridgeFromObjectiveCySayxGSo7NSArrayCSgFZ":
+            cpu.x[0] = try importAnyArray(id,elementType:cpu.x[1])
         case "_$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF":
             cpu.x[0] = try bridgeObjectArray(id)
         case "_swift_getObjCClassMetadata": cpu.x[0] = try importedClassMetadata(id)
@@ -1554,9 +1611,7 @@ final class UIKitGuest {
             let matches = symbol == "_CFStringHasPrefix" ? source.hasPrefix(other) : source.hasSuffix(other)
             cpu.x[0] = matches ? 1 : 0
         case "_CFStringGetCharacterAtIndex":
-            let units = try text(id).utf16, index = cpu.x[1]
-            guard (0..<units.count).contains(index) else { throw Stop("文字の範囲外") }
-            cpu.x[0] = Int(units[units.index(units.startIndex,offsetBy:index)])
+            cpu.x[0] = try guestCharacter(id,at:cpu.x[1])
         case "_CFStringGetCharacters","_CFStringCreateWithSubstring":
             let substring = symbol == "_CFStringCreateWithSubstring"
             let source = try text(substring ? cpu.x[1] : id) as NSString
@@ -1662,6 +1717,7 @@ final class UIKitGuest {
         case "_CFRelease", "_CFRetain": break
         case _ where symbol.hasPrefix("__ZNSt3__119__shared_weak_count"):
             try sharedCountCall(symbol,id)
+        case "_malloc_size": cpu.x[0] = cpu.allocationSize(id)
         case "__Znwm","__Znam","_malloc": cpu.x[0] = try cpu.reserve(id)
         case "__ZnwmSt11align_val_t","__ZnamSt11align_val_t":
             cpu.x[0] = try cpu.reserve(id,alignment:cpu.x[1])
@@ -2618,6 +2674,14 @@ final class UIKitGuest {
                     return
                 }
             }
+            // An app delegate may create the window lazily. Give a custom
+            // getter or setter its normal dispatch before the UIKit fallback.
+            if selector == "window" || selector == "view" || selector == "setWindow:",
+               classes[id] == nil, let cls = classIDs[kind],
+               let entry = try inheritedMethod(cls,selector,isClass:false) {
+                cpu.continuation = entry
+                return
+            }
             if try foundation(selector,id,kind,arg) { return }
             if let owner = attributes[id]?["owner"], attributes[owner]?["layer"] == id,
                ["setHidden:","isHidden","frame","bounds","setFrame:"].contains(selector) {
@@ -2648,7 +2712,7 @@ final class UIKitGuest {
             case "retain", "release", "autorelease": break
             case "alloc","allocWithZone:","new": try allocateGuest(kind,initialize:selector == "new",zone:selector == "allocWithZone:" ? arg : 0)
             case "init":
-                if let cls = classIDs[kind] { cpu.continuation = try inheritedMethod(cls,"init",isClass:false) }
+                if let cls = classIDs[kind] { cpu.continuation = try defaultInitializer(cls) }
             case "initWithWindowScene:":
                 guard type(arg) == "UIWindowScene" else { throw Stop("UIWindowScene が必要です") }
                 attributes[id,default:[:]]["windowScene"] = arg
@@ -2663,6 +2727,10 @@ final class UIKitGuest {
             case "mainScreen":
                 if collection.screen == 0 { collection.screen = try make("UIScreen") }
                 cpu.x[0] = collection.screen
+            case "center","setCenter:":
+                if let cls = classIDs[kind], let entry = try inheritedMethod(cls,selector,isClass:false) {
+                    cpu.continuation = entry
+                } else { try viewCenter(id,kind:kind,setting:selector == "setCenter:") }
             case "bounds", "frame": readViewFrame(id,bounds:selector == "bounds")
             case "initWithFrame:", "setFrame:":
                 var base = kind
@@ -2680,7 +2748,8 @@ final class UIKitGuest {
                 }
                 try storeViewFrame(id,kind:base)
             case "view":
-                if kind.hasSuffix("Controller") { cpu.x[0] = try loadControllerView(id) }
+                if try inheritsSuffix(kind,"GestureRecognizer") { cpu.x[0] = attributes[id]?["gestureView"] ?? 0 }
+                else if try inheritsSuffix(kind,"Controller") { cpu.x[0] = try loadControllerView(id) }
                 else {
                     if attributes[id]?["view"] == nil { attributes[id,default:[:]]["view"] = try make("UIView") }
                     cpu.x[0] = attributes[id]?["view"] ?? 0
@@ -2715,6 +2784,16 @@ final class UIKitGuest {
             case "insertSubview:atIndex:","insertSubview:belowSubview:","insertSubview:aboveSubview:",
                  "bringSubviewToFront:","sendSubviewToBack:","exchangeSubviewAtIndex:withSubviewAtIndex:":
                 try reorderView(selector,parent:id,child:arg,relative:cpu.x[3])
+            case "addGestureRecognizer:", "removeGestureRecognizer:":
+                try setGesture(arg,on:id,adding:selector == "addGestureRecognizer:")
+            case "gestureRecognizers":
+                let items = gestures[id] ?? []
+                guard !items.isEmpty else { cpu.x[0] = 0; return }
+                guard collection.entries + items.count <= cpu.objectLimit*8 else { throw Stop("ジェスチャー一覧の上限") }
+                let array = try make("NSArray")
+                collection.arrays[array] = items
+                collection.entries += items.count
+                cpu.x[0] = array
             case "subviews":
                 let result = try make("NSArray")
                 collection.arrays[result] = children[id] ?? []
@@ -2751,7 +2830,8 @@ final class UIKitGuest {
                         parent = try image.load(parent+8)
                     }
                     if parent != 0, try foundation(selector,id,type(parent),arg) { return }
-                }
+                    if let base = Self.externalParents[type(parent)], try inheritedUIKit(selector,id,base,arg) { return }
+                } else if let base = Self.externalParents[kind], try inheritedUIKit(selector,id,base,arg) { return }
                 if !isClass, let cls = classIDs[kind], let imp = try resolveInstance(cls,selector) {
                     cpu.continuation = imp
                     return

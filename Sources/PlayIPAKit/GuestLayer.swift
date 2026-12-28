@@ -8,10 +8,49 @@ extension UIKitGuest {
         layerChildren[parent]?.removeAll(where:{ $0 == id })
     }
 
+    // Untransformed layers have a position in their parent's space and a
+    // local bounds origin. Changing the bounds size preserves the position.
+    func layerGeometry(_ selector:String,_ id:Int) throws {
+        let view = attributes[id]?["owner"] ?? id
+        var frame = viewFrames[view] ?? labels[view]?.rect ?? [0,0,0,0]
+        let anchor = (0..<2).map { i in
+            Double(bitPattern:UInt64(truncatingIfNeeded:attributes[id]?["anchor\(i)"] ?? Int(0.5.bitPattern)))
+        }
+        let position = (0..<2).map { frame[$0] + anchor[$0] * frame[$0+2] }
+        let input = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+        if selector == "position" || selector == "anchorPoint" {
+            let point = selector == "position" ? position : anchor
+            for i in 0..<2 {
+                cpu.fp[i] = Int(truncatingIfNeeded:point[i].bitPattern)
+                cpu.fpHigh[i] = 0
+            }
+            return
+        }
+        let bounds = selector == "setBounds:"
+        guard input.prefix(bounds ? 4 : 2).allSatisfy({ $0.isFinite && abs($0) < 100000 }),
+              !bounds || (input[2] >= 0 && input[3] >= 0) else { throw Stop("レイヤーの座標が不正です") }
+        for i in 0..<2 {
+            let next = selector == "setPosition:" ? input[i] : position[i]
+            let pivot = selector == "setAnchorPoint:" ? input[i] : anchor[i]
+            if bounds { frame[i+2] = input[i+2] }
+            frame[i] = next - pivot * frame[i+2]
+        }
+        for i in 0..<4 { cpu.fp[i] = Int(truncatingIfNeeded:frame[i].bitPattern) }
+        try storeViewFrame(view,kind:type(view))
+        if bounds || selector == "setAnchorPoint:" {
+            for i in 0..<2 {
+                let field = (bounds ? "bounds" : "anchor") + String(i)
+                attributes[bounds ? view : id,default:[:]][field] = Int(truncatingIfNeeded:input[i].bitPattern)
+            }
+        }
+    }
+
     func layerCall(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
         switch selector {
         case "layer":
             cpu.x[0] = try make(kind)
+        case "position", "setPosition:", "anchorPoint", "setAnchorPoint:", "setBounds:":
+            try layerGeometry(selector,id)
         case "addSublayer:":
             guard objects[arg] != nil, attributes[arg]?["owner"] == nil else { throw Stop("独立したレイヤーが必要です") }
             var current = id

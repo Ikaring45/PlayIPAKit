@@ -34,10 +34,15 @@ final class SwiftUIRuntime {
     var mainActorType = 0, mainActor = 0
     var conformance: Int?
     var objectArrayCapacity = [Int:Int]()
-    var arrayMetadata = 0
+    var arrayMetadata = 0, anyArrayMetadata = 0
+    var objectArrayTypes = Set<Int>()
+    var guestObjectArrays = [Int:(metadata:Int,limit:Int)]()
     var foreignTypes = [Int:Int]()
     var dictionarySources = [Int:Int]()
     var dictionaryLayouts = [Int:GuestDictionaryLayout]()
+    var weakTypes = [GuestWeakShape:Int]()
+    var groupObserverType = 0
+    var eligibilityPublishers = [Int:Int]()
     var dictionaries = [Int:GuestDictionaryStorage]()
     var hashValues = [Int:Hasher]()
     var staticConformances:[Int:[Int]]?
@@ -237,6 +242,28 @@ extension UIKitGuest {
             let encoded = try encodeString(label)
             cpu.x[0] = encoded.0
             cpu.x[1] = encoded.1
+        case "_$s15GroupActivities0A13StateObserverCMa":
+            if ui.groupObserverType == 0 { ui.groupObserverType = try make("GroupStateObserver.Type") }
+            cpu.x[0] = ui.groupObserverType
+            cpu.x[1] = 0
+        case "_$s15GroupActivities0A13StateObserverCACycfC":
+            guard ui.groupObserverType != 0, x[20] == ui.groupObserverType else {
+                throw Stop("グループ状態の監視型が不正です")
+            }
+            let observer = try make("GroupStateObserver")
+            try cpu.write(observer,ui.groupObserverType,8)
+            ui.nativeCounts[observer] = 1
+            cpu.x[0] = observer
+        case "_$s15GroupActivities0A13StateObserverC014$isEligibleForA7Session7Combine9PublishedV9PublisherVySb_Gvg":
+            let owner = x[20]
+            guard type(owner) == "GroupStateObserver" else { throw Stop("グループ状態の監視元が不正です") }
+            if ui.eligibilityPublishers[owner] == nil {
+                let ref = try make("Published<Bool>.Publisher")
+                // No host session exists in the guest. Eligibility starts false.
+                attributes[ref] = ["eligible":0]
+                ui.eligibilityPublishers[owner] = ref
+            }
+            try cpu.write(x[8],ui.eligibilityPublishers[owner] ?? 0,8)
         case "_$sScMMa":
             if ui.mainActorType == 0 { ui.mainActorType = try make("Swift.MainActor.Type") }
             cpu.x[0] = ui.mainActorType
@@ -276,6 +303,10 @@ extension UIKitGuest {
                 cpu.x[0] = cls
                 return true
             }
+            if let shape = try? weakShape(x[0],length:x[1]) {
+                cpu.x[0] = try weakMetadata(shape)
+                return true
+            }
             // Guest-only storage for opaque values during WindowGroup construction.
             let storage = try make("Swift.Type")
             try cpu.write(storage,storage+128,8)
@@ -295,8 +326,21 @@ extension UIKitGuest {
                 let name = String(body.dropFirst(digits.count))
                 if Int(digits) == name.utf8.count { objects[storage+8] = name }
             }
+            if x[1] == 10, (try? image.load(x[0],1)) == 2,
+               (try? image.string(image.offset(x[0] &+ 5),limit:5)) == "yyXlG" {
+                let site = x[0] &+ 1
+                let relative = Int(Int32(truncatingIfNeeded:try image.load(site,4)))
+                if relative != 0, image.imports[site &+ relative] == "_$ss23_ContiguousArrayStorageCMn" {
+                    ui.objectArrayTypes.insert(storage+8)
+                }
+            }
             ui.dictionaryLayouts[storage+8] = try dictionaryLayout(x[0],length:x[1])
             cpu.x[0] = storage+8
+        case "_swift_arrayInitWithCopy","_swift_arrayInitWithTakeNoAlias","_swift_arrayInitWithTakeFrontToBack",
+             "_swift_arrayInitWithTakeBackToFront","_swift_arrayDestroy":
+            try weakArrayOperation(symbol)
+        case let name where name.hasPrefix("PlayIPA.weak.") || name.hasPrefix("PlayIPA.weakOptional."):
+            try weakOperation(name)
         case "PlayIPA.destroy": break
         case "PlayIPA.protocolCopy", "PlayIPA.classProtocolCopy":
             let size = symbol == "PlayIPA.protocolCopy" ? 40 : 16
@@ -392,6 +436,10 @@ extension UIKitGuest {
             let obj = try make(classes[x[0]] ?? "Swift.Context")
             try cpu.write(obj,x[0],8)
             ui.nativeCounts[obj] = 1
+            if ui.objectArrayTypes.contains(x[0]) {
+                guard x[1] >= 32 else { throw Stop("Swift オブジェクト配列の領域が不足しています") }
+                ui.guestObjectArrays[obj] = (x[0],(x[1]-32)/8)
+            }
             if classes[x[0]] != nil { ui.classAllocations[obj] = (x[0],x[1],x[2]) }
             cpu.x[0] = obj
         case "_swift_deallocPartialClassInstance":
@@ -471,6 +519,31 @@ extension UIKitGuest {
         case "_$ss17_assertionFailure__4file4line5flagss5NeverOs12StaticStringV_SSAHSus6UInt32VtF":
             let message = (try? swiftString(x[3],x[4])) ?? "Swift assertion failure"
             throw Stop("アプリ側で停止: " + String(message.prefix(240)))
+        case "_$sSo8NSObjectC10ObjectiveCE2eeoiySbAB_ABtFZ":
+            let lhs = x[0], rhs = x[1], kind = type(lhs)
+            guard lhs != 0, rhs != 0, kind != "?", type(rhs) != "?" else {
+                throw Stop("Swift のオブジェクト比較対象が不正です")
+            }
+            if let cls = classIDs[kind], let imp = try inheritedMethod(cls,"isEqual:",isClass:false) {
+                cpu.x[0] = try runBlockHelper(imp,lhs,registerSelector("isEqual:"),rhs) & 1
+            } else if kind == "NSString", type(rhs) == kind {
+                cpu.x[0] = try text(lhs) == text(rhs) ? 1 : 0
+            } else if let number = collection.numbers[lhs] {
+                cpu.x[0] = collection.numbers[rhs] == number ? 1 : 0
+            } else { cpu.x[0] = lhs == rhs ? 1 : 0 }
+        case "_$sSo8NSObjectC10ObjectiveCE13_rawHashValue4seedS2i_tF":
+            let object = x[20], kind = type(object)
+            guard object != 0, kind != "?" else { throw Stop("ハッシュの対象が不明です") }
+            let value:Int
+            if let cls = classIDs[kind], let imp = try inheritedMethod(cls,"hash",isClass:false) {
+                value = try runBlockHelper(imp,object,registerSelector("hash"))
+            } else if kind == "NSString" { value = try text(object).hashValue }
+            else { value = collection.numbers[object]?.hashValue ?? object }
+            // Reuse the guest table's seed throughout this session.
+            var hasher = Hasher()
+            if x[0] != 0 { hasher.combine(x[0]) }
+            hasher.combine(value)
+            cpu.x[0] = hasher.finalize()
         case "_$ss6HasherV5_seedABSi_tcfC","_$ss6HasherVABycfC":
             var hasher = Hasher()
             // Guest-local table domain, never persisted across sessions.
@@ -502,16 +575,33 @@ extension UIKitGuest {
             try swiftString(x[1],x[2]).hash(into:&value)
             try storeHasher(value,at:x[0])
         case "_$ss6HasherV8finalizeSiyF", "_$ss6HasherV9_finalizeSiyF":
-            cpu.x[0] = try guestHasher(at:symbol.contains("_finalize") ? x[20] : x[0]).finalize()
+            // These instance methods use the Swift self register.
+            cpu.x[0] = try guestHasher(at:x[20]).finalize()
         case "_swift_isUniquelyReferenced_nonNull_native","_swift_isUniquelyReferenced_native":
             // The interpreter does not track ARC ownership. Let Swift copy
             // instead of granting an unverified exclusive in-place mutation.
             cpu.x[0] = 0
-        case "_$sSa034_makeUniqueAndReserveCapacityIfNotB0yyFyXl_Ts5":
+        case "_$ss15ContiguousArrayV15reserveCapacityyySiFyXl_Ts5":
+            try copyObjectArray(at:x[20],minimum:x[0])
+        case "_$ss15ContiguousArrayV36_reserveCapacityAssumingUniqueBuffer8oldCountySi_tFyXl_Ts5":
+            let storage = try cpu.read(x[20],8)
+            let capacity = try objectArrayLimit(storage)
+            guard (0...capacity).contains(x[0]), try cpu.read(storage+16,8) == x[0] else {
+                throw Stop("Swift 配列の要素数が不正です")
+            }
+            if x[0] == capacity { try copyObjectArray(at:x[20],minimum:x[0]+1) }
+        case "_$ss15ContiguousArrayV12_endMutationyyFyXl_Ts5":
+            // Eager copies mean there is no outstanding mutation lock.
+            let storage = try cpu.read(x[20],8)
+            let capacity = try objectArrayLimit(storage)
+            guard (0...capacity).contains(try cpu.read(storage+16,8)) else { throw Stop("Swift 配列の要素数が不正です") }
+        case "_$sSa034_makeUniqueAndReserveCapacityIfNotB0yyFyXl_Ts5",
+             "_$ss15ContiguousArrayV034_makeUniqueAndReserveCapacityIfNotD0yyFyXl_Ts5":
             try copyObjectArray(at:x[20],minimum:nil)
         case "_$sSa16_createNewBuffer14bufferIsUnique15minimumCapacity13growForAppendySb_SiSbtFyXl_Ts5":
             try copyObjectArray(at:x[20],minimum:x[1])
-        case "_$sSa37_appendElementAssumeUniqueAndCapacity_03newB0ySi_xntFyXl_Ts5":
+        case "_$sSa37_appendElementAssumeUniqueAndCapacity_03newB0ySi_xntFyXl_Ts5",
+             "_$ss15ContiguousArrayV37_appendElementAssumeUniqueAndCapacity_03newD0ySi_xntFyXl_Ts5":
             let storage = try cpu.read(x[20],8)
             guard let capacity = ui.objectArrayCapacity[storage], (0..<capacity).contains(x[0]),
                   try cpu.read(storage+16,8) == x[0], x[1] != 0 else { throw Stop("Swift 配列の追加位置が不正です") }
@@ -813,9 +903,57 @@ extension UIKitGuest {
 }
 
 extension UIKitGuest {
+    // Snapshot the Objective-C container. [Any] stores a three-word buffer
+    // and dynamic type for each element, unlike [AnyObject]'s single word.
+    func importAnyArray(_ source:Int,elementType:Int) throws -> Int {
+        let any = image.imports[elementType] == "_$sypN"
+        let objectsOnly = image.imports[elementType] == "_$syXlN"
+        guard any || objectsOnly || classes[elementType] != nil ||
+              image.imports[elementType]?.hasPrefix("_OBJC_CLASS_$_") == true ||
+              ui.bridgedClasses.values.contains(elementType) else { throw Stop("未対応の Swift 配列要素型") }
+        let kind = type(source)
+        guard source == 0 || ["NSArray","NSMutableArray","NSConstantArray"].contains(kind) else {
+            throw Stop("NSArray が必要です")
+        }
+        if kind == "NSConstantArray", collection.arrays[source] == nil {
+            _ = try foundation("count",source,kind,0)
+        }
+        let elements = source == 0 ? [] : collection.arrays[source] ?? []
+        guard elements.count <= 4096, !elements.contains(0) else { throw Stop("NSArray の要素が不正です") }
+        if elements.isEmpty, let empty = image.imports.first(where:{
+            $0.value == "__swiftEmptyArrayStorage" && $0.key >= cpu.heapBase
+        })?.key { return empty }
+        if !any {
+            for object in elements {
+                guard type(object) != "?", try objectsOnly || matches(object,elementType) else {
+                    throw Stop("Swift 配列の要素型が一致しません")
+                }
+            }
+            let p = try newObjectArray(capacity:elements.count,count:elements.count)
+            for (i,object) in elements.enumerated() { try cpu.write(p+32+i*8,object,8) }
+            return p
+        }
+        if ui.anyArrayMetadata == 0 { ui.anyArrayMetadata = try make("Swift.AnyArray.Type") }
+        let p = try cpu.reserve(32 + elements.count*32)
+        try cpu.write(p,ui.anyArrayMetadata,8)
+        try cpu.write(p+8,3,8)
+        try cpu.write(p+16,elements.count,8)
+        try cpu.write(p+24,elements.count << 1,8)
+        for (i,object) in elements.enumerated() { try bridgeObject(object,into:p+32+i*32) }
+        return p
+    }
+
     // Only the canonical empty storage and object arrays allocated by this
     // interpreter have a known element stride. Keep a snapshot for NSArray.
-    func bridgeObjectArray(_ storage:Int) throws -> Int {
+    func objectArrayLimit(_ storage:Int) throws -> Int {
+        if let record = ui.guestObjectArrays[storage] {
+            let flags = try cpu.read(storage+24,8), capacity = flags >> 1
+            guard try cpu.read(storage,8) == record.metadata,
+                  flags & 1 == 1, (0...record.limit).contains(capacity) else {
+                throw Stop("Swift オブジェクト配列のヘッダが不正です")
+            }
+            return capacity
+        }
         let empty = image.imports[storage] == "__swiftEmptyArrayStorage"
         guard let capacity = empty ? 0 : ui.objectArrayCapacity[storage],
               (0...4096).contains(capacity),
@@ -827,6 +965,11 @@ extension UIKitGuest {
                 throw Stop("Swift 配列の要素型が不明です")
             }
         }
+        return capacity
+    }
+
+    func bridgeObjectArray(_ storage:Int) throws -> Int {
+        let capacity = try objectArrayLimit(storage)
         let count = try cpu.read(storage &+ 16,8)
         guard (0...capacity).contains(count), collection.entries + count <= cpu.objectLimit*8 else {
             throw Stop("Swift 配列の容量上限")
@@ -847,24 +990,29 @@ extension UIKitGuest {
     // copy on every mutation to preserve other owners' array values.
     func copyObjectArray(at address:Int,minimum:Int?) throws {
         let source = try cpu.read(address,8)
-        guard let limit = ui.objectArrayCapacity[source] ??
-                (image.imports[source] == "__swiftEmptyArrayStorage" ? 0 : nil) else {
-            throw Stop("未対応の Swift 配列ストレージ")
-        }
+        let limit = try objectArrayLimit(source)
         let count = try cpu.read(source+16,8)
         guard (0...limit).contains(count), (0...4096).contains(minimum ?? (count+1)) else {
             throw Stop("Swift 配列の容量上限")
         }
         let capacity = max(count,minimum ?? (count+1))
+        let dest = try newObjectArray(capacity:capacity,count:count)
+        for i in 0..<count { try cpu.write(dest+32+i*8,cpu.read(source+32+i*8,8),8) }
+        try cpu.write(address,dest,8)
+    }
+
+    private func newObjectArray(capacity:Int,count:Int) throws -> Int {
+        guard (0...4096).contains(capacity), (0...capacity).contains(count) else {
+            throw Stop("Swift 配列の容量上限")
+        }
         let dest = try cpu.reserve(32+capacity*8)
         if ui.arrayMetadata == 0 { ui.arrayMetadata = try make("Swift.AnyObjectArray.Type") }
         try cpu.write(dest,ui.arrayMetadata,8)
         try cpu.write(dest+8,3,8)
         try cpu.write(dest+16,count,8)
         try cpu.write(dest+24,(capacity<<1)|1,8)
-        for i in 0..<count { try cpu.write(dest+32+i*8,cpu.read(source+32+i*8,8),8) }
         ui.objectArrayCapacity[dest] = capacity
-        try cpu.write(address,dest,8)
+        return dest
     }
 }
 

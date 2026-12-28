@@ -9,6 +9,9 @@ struct GuestAudio {
     var mode = "AVAudioSessionModeDefault"
     var options = 0
     var active = false
+    var commandCenter = 0
+    var commands = [String:Int]()
+    var commandTargets = [Int:[(target:Int,action:String,block:Int)]]()
 }
 
 extension UIKitGuest {
@@ -41,6 +44,77 @@ extension UIKitGuest {
             return String(symbol.dropFirst())
         }
         return stringValues[ref]
+    }
+
+    // Remote commands model registration only. Guest callbacks are never
+    // registered with the device's media controls or invoked by host events.
+    func remoteCommand(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
+        if kind == "MPRemoteCommandCenter", selector == "sharedCommandCenter" {
+            if audio.commandCenter == 0 { audio.commandCenter = try make(kind) }
+            cpu.x[0] = audio.commandCenter
+            return true
+        }
+        if id == audio.commandCenter && id != 0 {
+            let name:String
+            switch selector {
+            case "playCommand","pauseCommand","stopCommand","togglePlayPauseCommand",
+                 "nextTrackCommand","previousTrackCommand": name = "MPRemoteCommand"
+            case "skipForwardCommand","skipBackwardCommand": name = "MPSkipIntervalCommand"
+            case "seekForwardCommand","seekBackwardCommand": name = "MPSeekCommand"
+            case "changePlaybackPositionCommand": name = "MPChangePlaybackPositionCommand"
+            case "changePlaybackRateCommand": name = "MPChangePlaybackRateCommand"
+            case "likeCommand","dislikeCommand","bookmarkCommand": name = "MPFeedbackCommand"
+            case "changeRepeatModeCommand": name = "MPChangeRepeatModeCommand"
+            case "changeShuffleModeCommand": name = "MPChangeShuffleModeCommand"
+            case "ratingCommand": name = "MPRatingCommand"
+            default: return false
+            }
+            if audio.commands[selector] == nil { audio.commands[selector] = try make(name) }
+            cpu.x[0] = audio.commands[selector] ?? 0
+            return true
+        }
+        guard audio.commands.values.contains(id) else { return false }
+        switch selector {
+        case "setEnabled:": attributes[id,default:[:]]["enabled"] = arg & 1
+        case "isEnabled": cpu.x[0] = attributes[id]?["enabled"] ?? 1
+        case "addTarget:action:","addTargetWithHandler:":
+            guard arg != 0, (audio.commandTargets[id]?.count ?? 0) < 128 else { throw Stop("再生操作の登録上限") }
+            if selector == "addTargetWithHandler:" {
+                let token = try make("MPRemoteCommandTarget")
+                let (_,block) = try copyGuestBlock(arg)
+                audio.commandTargets[id,default:[]].append((token,"",block))
+                cpu.x[0] = token
+            } else {
+                let action = try selectorName(cpu.x[3])
+                audio.commandTargets[id,default:[]].append((arg,action,0))
+            }
+        case "removeTarget:","removeTarget:action:":
+            let action = try selector == "removeTarget:" || cpu.x[3] == 0 ? nil : selectorName(cpu.x[3])
+            let removed = (audio.commandTargets[id] ?? []).filter {
+                (arg == 0 || $0.target == arg) && (action == nil || $0.action == action)
+            }
+            audio.commandTargets[id]?.removeAll {
+                (arg == 0 || $0.target == arg) && (action == nil || $0.action == action)
+            }
+            for item in removed where item.block != 0 { try releaseCopiedBlock(item.block) }
+        case "setPreferredIntervals:" where kind == "MPSkipIntervalCommand":
+            if type(arg) == "NSConstantArray" { _ = try foundation("count",arg,"NSConstantArray",0) }
+            guard ["NSArray","NSMutableArray","NSConstantArray"].contains(type(arg)),
+                  let values = collection.arrays[arg], values.count <= 128,
+                  collection.entries + values.count <= cpu.objectLimit*8 else { throw Stop("スキップ間隔の配列が不正です") }
+            for number in values {
+                let value = try collection.floating[number] ?? Double(numberValue(number) ?? 0)
+                guard value.isFinite && value > 0 else { throw Stop("スキップ間隔が不正です") }
+            }
+            let list = try make("NSArray")
+            collection.arrays[list] = values
+            collection.entries += values.count
+            attributes[id,default:[:]]["preferredIntervals"] = list
+        case "preferredIntervals" where kind == "MPSkipIntervalCommand":
+            cpu.x[0] = attributes[id]?["preferredIntervals"] ?? 0
+        default: return false
+        }
+        return true
     }
 
     func audioCall(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {

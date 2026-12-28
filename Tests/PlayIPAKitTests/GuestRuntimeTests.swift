@@ -2433,7 +2433,8 @@ final class GuestRuntimeTests: XCTestCase {
         g.cpu.x[1] = pair.0
         g.cpu.x[2] = pair.1
         try g.dispatch("_$sSS4hash4intoys6HasherVz_tF")
-        g.cpu.x[0] = slot
+        g.cpu.x[20] = slot
+        g.cpu.x[0] = 0
         try g.dispatch("_$ss6HasherV8finalizeSiyF")
         var native = Hasher()
         "index".hash(into:&native)

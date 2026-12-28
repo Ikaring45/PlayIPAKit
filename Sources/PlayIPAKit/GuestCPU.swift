@@ -13,13 +13,20 @@ final class GuestCPU {
     func allocate() -> Int {
         let address = heapBase + heap.count
         heap.append(Data(count: 512))
+        objectSlots.insert(address)
         return address
     }
     private var allocations = [Int:Int]()
+    private var objectSlots = Set<Int>()
+    func allocationSize(_ address:Int) -> Int {
+        if objectSlots.contains(address) { return 512 }
+        guard let size = allocations[address] else { return 0 }
+        return max(16,(size+15) & ~15)
+    }
     func reserve(_ size:Int,alignment:Int = 16) throws -> Int {
         guard alignment > 0, alignment <= 65536, alignment.nonzeroBitCount == 1 else { throw Stop("不正なアラインメント") }
         let padding = (-heap.count) & (alignment-1)
-        guard size >= 0, size <= 4<<20, heap.count + padding + max(16,size) <= heapLimit,
+        guard size >= 0, size <= 4<<20, heap.count + padding + max(16,(size+15) & ~15) <= heapLimit,
               allocations.count < 65536 else { throw Stop("ゲストヒープ上限") }
         heap.append(Data(count:padding))
         let address = heapBase + heap.count

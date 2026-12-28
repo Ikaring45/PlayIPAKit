@@ -1,6 +1,12 @@
 import Foundation
 
 extension UIKitGuest {
+    func guestCharacter(_ object:Int,at index:Int) throws -> Int {
+        let units = try text(object).utf16
+        guard (0..<units.count).contains(index) else { throw Stop("文字の範囲外") }
+        return Int(units[units.index(units.startIndex,offsetBy:index)])
+    }
+
     // CFRange and the result are in UTF-16 code units. The ninth Darwin ARM64
     // argument is a pointer to a byte count on the caller's argument stack.
     func guestStringBytes() throws {

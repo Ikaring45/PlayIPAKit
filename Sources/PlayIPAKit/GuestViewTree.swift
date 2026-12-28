@@ -85,12 +85,180 @@ extension UIKitGuest {
         }
     }
 
+    func isDescendant(_ object:Int,of ancestor:Int) throws -> Bool {
+        var current = object
+        for _ in 0..<128 {
+            if current == 0 { return false }
+            if current == ancestor { return true }
+            current = attributes[current]?["superview"] ?? 0
+        }
+        throw Stop("ビュー階層の上限")
+    }
+
+    // Only untransformed guest frames have a common coordinate space.
+    // nil denotes that space's origin. A subview's frame is in its parent.
+    func convertViewCoordinates(_ selector:String,_ view:Int,_ other:Int) throws {
+        func origin(_ object:Int) throws -> (Double,Double) {
+            var current = object, x = 0.0, y = 0.0
+            for _ in 0..<128 {
+                if current == 0 { return (x,y) }
+                let frame = viewFrames[current] ?? labels[current]?.rect
+                if let frame { x += frame[0]; y += frame[1] }
+                current = attributes[current]?["superview"] ?? 0
+            }
+            throw Stop("座標変換の階層上限")
+        }
+        let a = try origin(view), b = try origin(other)
+        let sign = selector.hasSuffix("toView:") ? 1.0 : -1.0
+        for (i,d) in [a.0-b.0,a.1-b.1].enumerated() {
+            let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[i])) + sign*d
+            cpu.fp[i] = Int(truncatingIfNeeded:value.bitPattern)
+            cpu.fpHigh[i] = 0
+        }
+    }
+
+    func viewCenter(_ id:Int,kind:String,setting:Bool) throws {
+        var rect = viewFrames[id] ?? labels[id]?.rect ?? [0,0,390,844]
+        for axis in 0..<2 {
+            let offset = rect[axis+2]/2
+            if setting {
+                rect[axis] = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[axis]))-offset
+            } else {
+                cpu.fp[axis] = Int(truncatingIfNeeded:(rect[axis]+offset).bitPattern)
+                cpu.fpHigh[axis] = 0
+            }
+        }
+        if setting {
+            var remaining = 4096
+            try applyFrame(id,kind,rect,0,&remaining)
+        }
+    }
+
     func readViewFrame(_ id:Int,bounds:Bool) {
         let rect = viewFrames[id] ?? labels[id]?.rect ?? [0,0,390,844]
         for i in 0..<4 {
-            cpu.fp[i] = bounds && i < 2 ? 0 : Int(truncatingIfNeeded:rect[i].bitPattern)
+            cpu.fp[i] = bounds && i < 2 ? (attributes[id]?["bounds\(i)"] ?? 0) : Int(truncatingIfNeeded:rect[i].bitPattern)
             cpu.fpHigh[i] = 0
         }
+    }
+
+    // The guest has a family and size approximation, not a native UIFont.
+    // Match the line height used for SwiftUI labels and keep measurements
+    // independent of the current frame. No automatic wrapping without a width.
+    func guestIntrinsicSize(_ id:Int,kind:String,limit:Double? = nil) throws -> (width:Double,height:Double) {
+        if kind == "UIImageView", let p = pictures[attributes[id]?["image"] ?? 0] ?? labels[id]?.picture {
+            return (Double(p.width)/p.scale,Double(p.height)/p.scale)
+        }
+        guard kind == "UILabel" else { return (-1,-1) }
+        let label = labels[attributes[id]?["buttonOwner"] ?? id] ?? GuestLabel()
+        guard !label.text.isEmpty else { return (0,0) }
+        guard label.text.utf8.count <= 65536, label.fontSize.isFinite,
+              (1...160).contains(label.fontSize) else { throw Stop("ラベルの計測上限") }
+        if let limit, limit.isNaN { throw Stop("ラベルの幅が不正です") }
+        let available = max(0,limit ?? .infinity) / label.fontSize
+        var width = 0.0, line = 0.0, rows = 1
+        for c in label.text {
+            if c.isNewline {
+                if label.lines > 0 && rows >= label.lines { break }
+                rows += 1
+                width = max(width,line)
+                line = 0
+            } else {
+                let advance = c.isWhitespace ? 0.33 : (c.isASCII ? (label.bold ? 0.6 : 0.55) : 1.0)
+                if line > 0 && line + advance > available {
+                    if label.lines > 0 && rows >= label.lines { line = available; break }
+                    rows += 1
+                    width = max(width,line)
+                    line = 0
+                }
+                line += advance
+            }
+        }
+        return (ceil(min(available,max(width,line))*label.fontSize),Double(rows)*ceil(label.fontSize*1.28))
+    }
+
+    func buttonImageView(_ object:Int) throws -> Int {
+        if let existing = attributes[object]?["imageView"] { return existing }
+        let view = try make("UIImageView")
+        attributes[view,default:[:]]["buttonOwner"] = object
+        attributes[object,default:[:]]["imageView"] = view
+        return view
+    }
+
+    func refreshButtonImage(_ object:Int) throws {
+        let state = attributes[object]?["controlState"] ?? 0
+        let image = attributes[object]?["buttonImage"+String(state)] ?? attributes[object]?["buttonImage0"] ?? 0
+        let view = try buttonImageView(object)
+        _ = try pictureCall("setImage:",view,"UIImageView",image)
+    }
+
+    func gestureMessage(_ selector:String,_ id:Int,_ arg:Int) throws -> Bool {
+        switch selector {
+        case "initWithTarget:action:","addTarget:action:":
+            let initial = selector == "initWithTarget:action:"
+            if initial { gestureTargets[id] = []; cpu.x[0] = id }
+            // The initializer can leave target registration for addTarget:action:.
+            if cpu.x[3] == 0 && initial { return true }
+            guard cpu.x[3] != 0 else { throw Stop("ジェスチャーのアクションがありません") }
+            let action = try selectorName(cpu.x[3])
+            if gestureTargets[id]?.contains(where:{ $0.target == arg && $0.action == action }) != true {
+                guard (gestureTargets[id]?.count ?? 0) < 256 else { throw Stop("ジェスチャーの登録上限") }
+                gestureTargets[id,default:[]].append((arg,action))
+            }
+        case "removeTarget:action:":
+            let action = try cpu.x[3] == 0 ? nil : selectorName(cpu.x[3])
+            gestureTargets[id]?.removeAll { (arg == 0 || $0.target == arg) && (action == nil || $0.action == action) }
+        case "setDelegate:": attributes[id,default:[:]]["delegate"] = arg
+        case "delegate": cpu.x[0] = attributes[id]?["delegate"] ?? 0
+        case "setEnabled:","setCancelsTouchesInView:","setDelaysTouchesBegan:","setDelaysTouchesEnded:":
+            attributes[id,default:[:]][selector] = arg & 1
+        case "isEnabled": cpu.x[0] = attributes[id]?["setEnabled:"] ?? 1
+        case "cancelsTouchesInView": cpu.x[0] = attributes[id]?["setCancelsTouchesInView:"] ?? 1
+        case "delaysTouchesBegan": cpu.x[0] = attributes[id]?["setDelaysTouchesBegan:"] ?? 0
+        case "delaysTouchesEnded": cpu.x[0] = attributes[id]?["setDelaysTouchesEnded:"] ?? 1
+        case "setEdges:":
+            guard arg & ~15 == 0 else { throw Stop("画面の端の指定が不正です") }
+            attributes[id,default:[:]]["edges"] = arg
+        case "edges": cpu.x[0] = attributes[id]?["edges"] ?? 0
+        case "minimumPressDuration","allowableMovement":
+            let initial:Double = selector == "minimumPressDuration" ? 0.5 : 10
+            cpu.fp[0] = attributes[id]?[selector] ?? Int(initial.bitPattern)
+            cpu.fpHigh[0] = 0
+        case "setMinimumPressDuration:","setAllowableMovement:":
+            let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            guard value.isFinite && value >= 0 else { throw Stop("長押しの設定値が不正です") }
+            let key = selector == "setMinimumPressDuration:" ? "minimumPressDuration" : "allowableMovement"
+            attributes[id,default:[:]][key] = cpu.fp[0]
+        case "setNumberOfTouchesRequired:","setNumberOfTapsRequired:":
+            guard arg >= 0 else { throw Stop("タッチ数の範囲外") }
+            attributes[id,default:[:]][selector] = arg
+        case "numberOfTouchesRequired": cpu.x[0] = attributes[id]?["setNumberOfTouchesRequired:"] ?? 1
+        case "numberOfTapsRequired":
+            cpu.x[0] = attributes[id]?["setNumberOfTapsRequired:"] ?? (type(id) == "UILongPressGestureRecognizer" ? 0 : 1)
+        case "setMinimumNumberOfTouches:","setMaximumNumberOfTouches:":
+            guard arg > 0 else { throw Stop("タッチ数の範囲外") }
+            attributes[id,default:[:]][selector] = arg
+        case "minimumNumberOfTouches": cpu.x[0] = attributes[id]?["setMinimumNumberOfTouches:"] ?? 1
+        case "maximumNumberOfTouches": cpu.x[0] = attributes[id]?["setMaximumNumberOfTouches:"] ?? Int.max
+        case "state": cpu.x[0] = 0 // No touch sequence has begun.
+        default: return false
+        }
+        return true
+    }
+
+    // A recognizer can belong to only one view. It is not a subview.
+    func setGesture(_ gesture:Int,on view:Int,adding:Bool) throws {
+        guard gesture != 0, gesture != view, try inheritsSuffix(type(gesture),"GestureRecognizer") else {
+            throw Stop("不明なジェスチャー認識オブジェクト " + type(gesture))
+        }
+        let previous = attributes[gesture]?["gestureView"]
+        if adding {
+            guard previous != view else { return }
+            guard (gestures[view]?.count ?? 0) < 256 else { throw Stop("ジェスチャー数の上限") }
+        } else if previous != view { return }
+        if let previous { gestures[previous]?.removeAll { $0 == gesture } }
+        attributes[gesture,default:[:]]["gestureView"] = adding ? view : nil
+        if adding { gestures[view,default:[]].append(gesture) }
     }
 
     func detachView(_ child:Int) {

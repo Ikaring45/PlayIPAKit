@@ -3,6 +3,23 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestStringBytesTests: XCTestCase {
+    func testCharacterAtIndexUsesUTF16AndBounds() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let string = try g.make("NSString")
+        g.stringValues[string] = "日😀a"
+        func character(_ index:Int) throws -> Int {
+            _ = try g.foundation("characterAtIndex:",string,"NSString",index)
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try character(0),0x65e5)
+        XCTAssertEqual(try character(1),0xd83d)
+        XCTAssertEqual(try character(2),0xde00)
+        XCTAssertEqual(try character(3),97)
+        XCTAssertThrowsError(try character(-1))
+        XCTAssertThrowsError(try character(4))
+        XCTAssertThrowsError(try character(Int.max))
+    }
+
     func testUTF8RangeByteAndUnitCountsAndNoTrailingNull() throws {
         let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
         let string = try g.make("NSString"), buffer = try cpu.reserve(16), used = try cpu.reserve(8)

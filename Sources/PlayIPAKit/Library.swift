@@ -8,6 +8,30 @@ struct Item: Identifiable, Codable, Sendable {
     let date: Date
 }
 
+// Guest callbacks can reenter the interpreter and need more stack than a
+// concurrency pool thread provides. Each call hands off its input exclusively
+// until the worker publishes the result and signals the waiting caller.
+final class GuestWorker: @unchecked Sendable {
+    private let ready = DispatchSemaphore(value:0)
+    private let work:() throws -> Frame
+    private var output:Result<Frame,Error>?
+    private init(_ work:@escaping () throws -> Frame) { self.work = work }
+
+    static func run<Input>(_ input:Input, _ operation:@escaping @Sendable (Input) throws -> Frame) throws -> Frame {
+        let job = GuestWorker { try operation(input) }
+        let worker = Thread {
+            job.output = Result { try job.work() }
+            job.ready.signal()
+        }
+        worker.name = "PlayIPAKit.Guest"
+        worker.stackSize = 8 << 20
+        worker.start()
+        job.ready.wait()
+        guard let output = job.output else { throw Stop("実行結果を取得できません") }
+        return try output.get()
+    }
+}
+
 struct Library: Sendable {
     let root: URL
     init(root: URL) { self.root = root }
@@ -62,27 +86,8 @@ struct Library: Sendable {
                         version: info["CFBundleShortVersionString"] as? String ?? "–", bundle: bundle, executable: file, date: Date())
         return item
     }
-    // Launch may reenter guest code from class initializers, block helpers,
-    // Foundation calls and cooperative waits. Keep these nested interpreter
-    // frames off the small stack of the caller's concurrency pool thread.
-    private final class Launch: @unchecked Sendable {
-        private let ready = DispatchSemaphore(value:0)
-        private var output:Result<Frame,Error>?
-        func run(_ work:@escaping @Sendable () throws -> Frame) throws -> Frame {
-            let worker = Thread {
-                self.output = Result { try work() }
-                self.ready.signal()
-            }
-            worker.name = "PlayIPAKit.Launch"
-            worker.stackSize = 8 << 20
-            worker.start()
-            ready.wait()
-            guard let output else { throw Stop("起動結果を取得できません") }
-            return try output.get()
-        }
-    }
     func run(_ item: Item, input: UInt32, allowedHosts:Set<String> = []) throws -> Frame {
-        try Launch().run { try self.start(item,input:input,allowedHosts:allowedHosts) }
+        try GuestWorker.run(item) { try self.start($0,input:input,allowedHosts:allowedHosts) }
     }
     private func start(_ item: Item, input: UInt32, allowedHosts:Set<String>) throws -> Frame {
         let archive = try Archive(url: folder(item.id).appendingPathComponent("app.ipa"), accessMode: .read)

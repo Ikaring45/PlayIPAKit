@@ -319,6 +319,10 @@ final class GuestDataTaskTests: XCTestCase {
         XCTAssertEqual(try g.text(send(g,stripped,"absoluteString")),"https://example.com/a/b?x=name.pdf#footer")
         let file = try send(g,urlClass,"fileURLWithPath:",string(g,"/App/Documents/image.png"))
         XCTAssertEqual(try g.text(send(g,file,"pathExtension")),"png")
+        let path = try send(g,file,"fileSystemRepresentation")
+        let expected = Array("/App/Documents/image.png".utf8) + [0]
+        XCTAssertEqual(try expected.indices.map { try g.cpu.read(path+$0,1) },expected.map { Int($0) })
+        XCTAssertEqual(try send(g,url,"fileSystemRepresentation"),0)
         let parent = try send(g,file,"URLByDeletingLastPathComponent")
         XCTAssertEqual(try g.text(send(g,parent,"path")),"/App/Documents")
         let root = try send(g,urlClass,"fileURLWithPath:",string(g,"/App"))

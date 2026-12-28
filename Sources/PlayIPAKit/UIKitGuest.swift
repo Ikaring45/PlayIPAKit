@@ -831,7 +831,7 @@ final class UIKitGuest {
         "NSURLSessionDataTask":"NSURLSessionTask","NSHTTPURLResponse":"NSURLResponse",
         "NSMutableOrderedSet":"NSOrderedSet","NSCountedSet":"NSMutableSet",
         "NSMutableDictionary":"NSDictionary","NSMutableArray":"NSArray","NSMutableData":"NSData",
-        "NSMutableString":"NSString","NSMutableSet":"NSSet","NSMutableURLRequest":"NSURLRequest"
+        "NSMutableIndexSet":"NSIndexSet","NSMutableString":"NSString","NSMutableSet":"NSSet","NSMutableURLRequest":"NSURLRequest"
     ]
 
     static let externalParents = foundationParents.merging([
@@ -3331,26 +3331,30 @@ final class UIKitGuest {
 actor GuestSession {
     private let runtime: UIKitGuest
     init(_ runtime: UIKitGuest) { self.runtime = runtime }
+    // Stay synchronous so no other actor call can touch the active runtime.
+    private func perform(_ operation:@escaping @Sendable (UIKitGuest) throws -> Frame) throws -> Frame {
+        var result = try GuestWorker.run(runtime,operation)
+        result.session = self
+        return result
+    }
     func advanceIfDue() throws -> Frame? {
         let now = Date().timeIntervalSinceReferenceDate
         guard runtime.workIsDue(now:now) else { return nil }
-        try runtime.runTimers(now:now)
-        try runtime.drainBlocks()
-        try runtime.updateController()
-        try runtime.drainBlocks()
-        var result = try runtime.snapshot()
-        result.session = self
-        return result
+        return try perform { runtime in
+            try runtime.runTimers(now:now)
+            try runtime.drainBlocks()
+            try runtime.updateController()
+            try runtime.drainBlocks()
+            return try runtime.snapshot()
+        }
     }
     func runBackgroundTask() throws -> Frame {
-        try runtime.runDueTask(now:Date())
-        var result = try runtime.snapshot()
-        result.session = self
-        return result
+        try perform { runtime in
+            try runtime.runDueTask(now:Date())
+            return try runtime.snapshot()
+        }
     }
     func tap(_ button: Int) throws -> Frame {
-        var result = try runtime.tap(button)
-        result.session = self
-        return result
+        try perform { try $0.tap(button) }
     }
 }

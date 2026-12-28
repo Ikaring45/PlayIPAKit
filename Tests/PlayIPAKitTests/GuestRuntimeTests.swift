@@ -608,6 +608,35 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(Array(cpu.x[3...8]),[0,0,0,0,0xffffffff,-1])
     }
 
+    func testMutableIndexSetMutationsAndCopies() throws {
+        let g = try guest(), set = try g.make("NSMutableIndexSet")
+        func send(_ name:String,_ value:Int = 0,_ count:Int = 0) throws {
+            g.cpu.x[3] = count
+            let handled = try g.foundation(name,set,"NSMutableIndexSet",value)
+            XCTAssertTrue(handled)
+        }
+        try send("addIndex:",1)
+        try send("addIndex:",1)
+        try send("addIndexesInRange:",3,3)
+        try send("count")
+        XCTAssertEqual(g.cpu.x[0],4)
+        try send("copy")
+        let copy = g.cpu.x[0]
+        try send("removeIndex:",1)
+        try send("removeIndexesInRange:",3,2)
+        try send("firstIndex")
+        XCTAssertEqual(g.cpu.x[0],5)
+        XCTAssertEqual(g.collection.indexSets[copy]?.count,4)
+        try send("removeAllIndexes")
+        try send("lastIndex")
+        XCTAssertEqual(g.cpu.x[0],NSNotFound)
+        try send("addIndexes:",copy)
+        try send("removeIndexes:",set)
+        XCTAssertEqual(g.collection.indexSets[set]?.count,0)
+        XCTAssertThrowsError(try send("addIndex:",NSNotFound))
+        XCTAssertThrowsError(try send("addIndexesInRange:",Int.max-1,3))
+    }
+
     func testAdvSIMDScalarFCVTZ() throws {
         var data = Data(count:32)
         for var word:UInt32 in [0x5ee1b920,0x7ee1b921,0x5ea1b942,0x7ea1b943,0xd65f03c0] {
@@ -3179,6 +3208,39 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.collection.arrays[cpu.x[0]]?.sorted(),[8192,8224])
     }
 
+    func testArrayRemovesAllMatchesAndPreservesOrder() throws {
+        let g = try guest(), list = try g.make("NSMutableArray")
+        let a = try g.make("NSObject"), b = try g.make("NSObject")
+        let x = try g.make("NSString"), y = try g.make("NSString")
+        g.stringValues[x] = "hello"
+        g.stringValues[y] = "hello"
+        g.collection.arrays[list] = [a,y,x,x,b,y]
+        XCTAssertTrue(try g.foundation("removeObjectIdenticalTo:",list,"NSMutableArray",x))
+        XCTAssertEqual(g.collection.arrays[list],[a,y,b,y])
+        XCTAssertTrue(try g.foundation("removeObject:",list,"NSMutableArray",x))
+        XCTAssertEqual(g.collection.arrays[list],[a,b])
+        XCTAssertTrue(try g.foundation("removeObject:",list,"NSMutableArray",a))
+        XCTAssertEqual(g.collection.arrays[list],[b])
+    }
+
+    func testAllKeysMatchingByIdentityOrValue() throws {
+        let g = try guest()
+        let dict = try g.make("NSMutableDictionary"), item = try g.make("NSObject")
+        let value = try g.make("NSString"), same = try g.make("NSString")
+        g.stringValues[value] = "abc"
+        g.stringValues[same] = "abc"
+        g.collection.dictionaries[dict] = ["sone":item,"stwo":value,"sthree":same]
+        func keys(_ match:Int) throws -> [String] {
+            let ok = try g.foundation("allKeysForObject:",dict,g.type(dict),match)
+            XCTAssertTrue(ok)
+            return try XCTUnwrap(g.collection.arrays[g.cpu.x[0]]).map { try g.text($0) }.sorted()
+        }
+        XCTAssertEqual(try keys(item),["one"])
+        XCTAssertEqual(try keys(same),["three","two"])
+        XCTAssertEqual(try keys(g.make("NSObject")),[])
+        XCTAssertEqual(g.collection.dictionaries[dict]?.count,3)
+    }
+
     func testGuestVariadicDictionary() throws {
         let g = try guest()
         let first = try g.make("first"), second = try g.make("second"), extra = try g.make("extra")
@@ -3555,6 +3617,20 @@ final class GuestRuntimeTests: XCTestCase {
         cpu.x[0] = 0
         cpu.x[2] = 7
         XCTAssertThrowsError(try runtime.dispatch("_mmap"))
+    }
+
+    func testImportedErrorDomainsCanBeCopiedFromNSError() throws {
+        let g = try guest()
+        for domain in ["NSPOSIXErrorDomain","NSCocoaErrorDomain","NSURLErrorDomain","NSOSStatusErrorDomain","NSMachErrorDomain"] {
+            g.image.imports[4096] = "_" + domain
+            g.cpu.x[3] = 45
+            g.cpu.x[4] = 0
+            XCTAssertTrue(try g.foundation("errorWithDomain:code:userInfo:",0,"NSError",4096))
+            XCTAssertTrue(try g.foundation("domain",g.cpu.x[0],"NSError",0))
+            XCTAssertEqual(g.type(g.cpu.x[0]),"NSString")
+            XCTAssertTrue(try g.foundation("copy",g.cpu.x[0],"NSString",0))
+            XCTAssertEqual(try g.text(g.cpu.x[0]),domain)
+        }
     }
 
     func testLocalizedErrorUsesTheImportedFoundationDescriptionKey() throws {

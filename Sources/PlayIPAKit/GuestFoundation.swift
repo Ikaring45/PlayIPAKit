@@ -95,6 +95,8 @@ extension UIKitGuest {
 
     static func errorConstant(_ symbol:String) -> String? {
         switch symbol {
+        case "_NSPOSIXErrorDomain","_NSCocoaErrorDomain","_NSURLErrorDomain","_NSOSStatusErrorDomain","_NSMachErrorDomain":
+            return String(symbol.dropFirst())
         case "_NSLocalizedDescriptionKey","_NSUnderlyingErrorKey": return String(symbol.dropFirst().dropLast(3))
         case "_NSLocalizedFailureReasonErrorKey","_NSLocalizedRecoverySuggestionErrorKey",
              "_NSLocalizedRecoveryOptionsErrorKey","_NSRecoveryAttempterErrorKey",
@@ -381,6 +383,43 @@ extension UIKitGuest {
             collection.filePaths[url] = path
             return url
         }
+        var comparisons = 16384
+        func values(_ ref:Int) throws -> [String:Int] {
+            if collection.dictionaries[ref] == nil, type(ref) == "NSConstantDictionary" {
+                let saved = cpu.x[0]
+                defer { cpu.x[0] = saved }
+                _ = try foundation("count",ref,"NSConstantDictionary",0)
+            }
+            return collection.dictionaries[ref] ?? [:]
+        }
+        func equal(_ a:Int,_ b:Int,_ depth:Int = 0) throws -> Bool {
+            guard comparisons > 0, depth < 32 else { throw Stop("コレクションの比較上限") }
+            comparisons -= 1
+            if a == b { return true }
+            if a == 0 || b == 0 { return false }
+            let left = type(a), right = type(b)
+            if left == "NSString", right == "NSString" { return try text(a) == text(b) }
+            if let number = try numberValue(a) { return try numberValue(b) == number }
+            let dict = ["NSDictionary","NSMutableDictionary","NSConstantDictionary"]
+            if dict.contains(left), dict.contains(right) {
+                let first = try values(a), second = try values(b)
+                guard first.count == second.count else { return false }
+                for (k,v) in first {
+                    guard let other = second[k], try equal(v,other,depth+1) else { return false }
+                }
+                return true
+            }
+            let list = ["NSArray","NSMutableArray","NSConstantArray"]
+            if list.contains(left), list.contains(right) {
+                let first = try elements(a), second = try elements(b)
+                guard first.count == second.count else { return false }
+                for (v,w) in zip(first,second) {
+                    if try !equal(v,w,depth+1) { return false }
+                }
+                return true
+            }
+            return false
+        }
         switch (kind,selector) {
         case ("NSData","init"), ("NSMutableData","init"):
             collection.data[object] = Data()
@@ -522,13 +561,29 @@ extension UIKitGuest {
             guard start >= 0, count >= 0, start <= Int.max-count else { throw Stop("IndexSet 範囲外") }
             collection.indexSets[id] = IndexSet(integersIn:start..<(start+count))
             cpu.x[0] = id
+        case ("NSMutableIndexSet","addIndex:"), ("NSMutableIndexSet","removeIndex:"),
+             ("NSMutableIndexSet","addIndexesInRange:"), ("NSMutableIndexSet","removeIndexesInRange:"):
+            let count = selector.hasSuffix("Range:") ? second : 1
+            guard arg >= 0, count >= 0, arg <= Int.max-count else { throw Stop("IndexSet 範囲外") }
+            let range = arg..<(arg+count)
+            if selector.hasPrefix("add") { collection.indexSets[object,default:IndexSet()].insert(integersIn:range) }
+            else { collection.indexSets[object]?.remove(integersIn:range) }
+        case ("NSMutableIndexSet","removeAllIndexes"):
+            collection.indexSets[object] = IndexSet()
+        case ("NSMutableIndexSet","addIndexes:"), ("NSMutableIndexSet","removeIndexes:"):
+            guard ["NSIndexSet","NSMutableIndexSet"].contains(type(arg)) else { throw Stop("IndexSet が必要です") }
+            let other = collection.indexSets[arg] ?? IndexSet()
+            if selector == "addIndexes:" { collection.indexSets[object,default:IndexSet()].formUnion(other) }
+            else { collection.indexSets[object]?.subtract(other) }
         case ("NSIndexSet","containsIndex:"), ("NSMutableIndexSet","containsIndex:"):
             cpu.x[0] = collection.indexSets[object]?.contains(arg) == true ? 1 : 0
         case ("NSIndexSet","count"), ("NSMutableIndexSet","count"): cpu.x[0] = collection.indexSets[object]?.count ?? 0
         case ("NSIndexSet","firstIndex"), ("NSMutableIndexSet","firstIndex"): cpu.x[0] = collection.indexSets[object]?.first ?? NSNotFound
         case ("NSIndexSet","lastIndex"), ("NSMutableIndexSet","lastIndex"): cpu.x[0] = collection.indexSets[object]?.last ?? NSNotFound
-        case ("NSIndexSet","copy"), ("NSMutableIndexSet","copy"), ("NSIndexSet","copyWithZone:"), ("NSMutableIndexSet","copyWithZone:"):
-            let id = try make("NSIndexSet")
+        case ("NSIndexSet","copy"), ("NSMutableIndexSet","copy"), ("NSIndexSet","copyWithZone:"), ("NSMutableIndexSet","copyWithZone:"),
+             ("NSIndexSet","mutableCopy"), ("NSMutableIndexSet","mutableCopy"),
+             ("NSIndexSet","mutableCopyWithZone:"), ("NSMutableIndexSet","mutableCopyWithZone:"):
+            let id = try make(selector.hasPrefix("mutable") ? "NSMutableIndexSet" : "NSIndexSet")
             collection.indexSets[id] = collection.indexSets[object]
             cpu.x[0] = id
         case ("NSConstantArray",_):
@@ -1331,14 +1386,19 @@ extension UIKitGuest {
                 collection.data[result] = bytes
                 cpu.x[0] = result
             }
-        case ("NSString","UTF8String"), ("NSString","fileSystemRepresentation"):
-            let bytes = Array(try text(object).utf8)
+        case ("NSString","UTF8String"), ("NSString","fileSystemRepresentation"), ("NSURL","fileSystemRepresentation"):
+            let bytes:[UInt8]
+            if kind == "NSURL" {
+                guard let path = collection.filePaths[object] else { cpu.x[0] = 0; return true }
+                bytes = Array(path.utf8)
+            } else { bytes = Array(try text(object).utf8) }
             if selector == "fileSystemRepresentation", bytes.contains(0) || bytes.count >= 1024 {
                 cpu.x[0] = 0
                 return true
             }
             let address = try cpu.reserve(bytes.count+1)
             for (i,b) in bytes.enumerated() { try cpu.write(address+i,Int(b),1) }
+            try cpu.write(address+bytes.count,0,1)
             cpu.x[0] = address
         case ("NSString","initWithFormat:arguments:"), ("NSString","stringWithFormat:"), ("NSString","initWithFormat:"),
              ("NSMutableString","initWithFormat:arguments:"), ("NSMutableString","stringWithFormat:"), ("NSMutableString","initWithFormat:"):
@@ -2708,6 +2768,7 @@ extension UIKitGuest {
              ("NSMapTable","countByEnumeratingWithState:objects:count:"),
              ("NSDictionary","keysSortedByValueUsingSelector:"), ("NSMutableDictionary","keysSortedByValueUsingSelector:"),
              ("NSDictionary","allKeys"), ("NSMutableDictionary","allKeys"),
+             ("NSDictionary","allKeysForObject:"), ("NSMutableDictionary","allKeysForObject:"),
              ("NSDictionary","allValues"), ("NSMutableDictionary","allValues"),
              ("NSDictionary","objectEnumerator"), ("NSMutableDictionary","objectEnumerator"),
              ("NSDictionary","keyEnumerator"), ("NSMutableDictionary","keyEnumerator"),
@@ -2728,6 +2789,10 @@ extension UIKitGuest {
                 let dict = collection.dictionaries[object] ?? [:]
                 let byValue = selector == "keysSortedByValueUsingSelector:"
                 var keys = dict.keys.sorted()
+                if selector == "allKeysForObject:" {
+                    try charge(keys.count)
+                    keys = try keys.filter { try equal(dict[$0] ?? 0,arg) }
+                }
                 if byValue {
                     let method = try selectorName(arg)
                     guard ["compare:","caseInsensitiveCompare:","localizedCompare:","localizedCaseInsensitiveCompare:"].contains(method) else {
@@ -3031,6 +3096,13 @@ extension UIKitGuest {
             let items = try elements(arg)
             try charge(items.count)
             collection.arrays[object,default:[]].append(contentsOf:items)
+        case ("NSMutableArray","removeObject:"), ("NSMutableArray","removeObjectIdenticalTo:"):
+            let items = collection.arrays[object] ?? []
+            if selector == "removeObjectIdenticalTo:" {
+                collection.arrays[object] = items.filter { $0 != arg }
+            } else {
+                collection.arrays[object] = try items.filter { try !equal($0,arg) }
+            }
         case ("NSMutableArray","removeLastObject"):
             _ = collection.arrays[object]?.popLast()
         case ("NSMutableArray","removeObjectAtIndex:"):
@@ -3126,43 +3198,6 @@ extension UIKitGuest {
              ("NSArray","isEqualToArray:"), ("NSMutableArray","isEqualToArray:"),
              ("NSArray","isEqual:"), ("NSMutableArray","isEqual:"),
              ("NSNumber","isEqual:"), ("NSNumber","isEqualToNumber:"):
-            var comparisons = 16384
-            func values(_ ref:Int) throws -> [String:Int] {
-                if collection.dictionaries[ref] == nil, type(ref) == "NSConstantDictionary" {
-                    let saved = cpu.x[0]
-                    defer { cpu.x[0] = saved }
-                    _ = try foundation("count",ref,"NSConstantDictionary",0)
-                }
-                return collection.dictionaries[ref] ?? [:]
-            }
-            func equal(_ a:Int,_ b:Int,_ depth:Int = 0) throws -> Bool {
-                guard comparisons > 0, depth < 32 else { throw Stop("コレクションの比較上限") }
-                comparisons -= 1
-                if a == b { return true }
-                if a == 0 || b == 0 { return false }
-                let left = type(a), right = type(b)
-                if left == "NSString", right == "NSString" { return try text(a) == text(b) }
-                if let number = try numberValue(a) { return try numberValue(b) == number }
-                let dict = ["NSDictionary","NSMutableDictionary","NSConstantDictionary"]
-                if dict.contains(left), dict.contains(right) {
-                    let first = try values(a), second = try values(b)
-                    guard first.count == second.count else { return false }
-                    for (k,v) in first {
-                        guard let other = second[k], try equal(v,other,depth+1) else { return false }
-                    }
-                    return true
-                }
-                let list = ["NSArray","NSMutableArray","NSConstantArray"]
-                if list.contains(left), list.contains(right) {
-                    let first = try elements(a), second = try elements(b)
-                    guard first.count == second.count else { return false }
-                    for (v,w) in zip(first,second) {
-                        if try !equal(v,w,depth+1) { return false }
-                    }
-                    return true
-                }
-                return false
-            }
             cpu.x[0] = try equal(object,arg) ? 1 : 0
         case ("NSDictionary","count"), ("NSMutableDictionary","count"):
             cpu.x[0] = collection.dictionaries[object]?.count ?? 0

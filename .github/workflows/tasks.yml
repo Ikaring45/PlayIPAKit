@@ -45,11 +45,11 @@ jobs:
       - name: Confirm the resumed task updates the guest label
         if: ${{ !inputs.buildOnly }}
         run: TASKS_IPA="$PWD/Tasks.ipa" swift test --filter GuestTasksSampleTests
-      - name: Render the guest screen on Apple silicon
-        if: ${{ !inputs.buildOnly && runner.arch == 'ARM64' }}
+      - name: Render the resumed guest screen
+        if: ${{ !inputs.buildOnly && (runner.arch == 'ARM64' || inputs.runner == 'macos-26-intel') }}
         run: TASKS_IPA="$PWD/Tasks.ipa" TASKS_SCREEN="$PWD/Tasks.png" swift test --skip-build --filter GuestTasksSampleTests
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.buildOnly && runner.arch == 'ARM64' }}
+        if: ${{ !inputs.buildOnly && (runner.arch == 'ARM64' || inputs.runner == 'macos-26-intel') }}
         with:
           name: TasksScreen
           path: Tasks.png

@@ -1145,6 +1145,8 @@ final class UIKitGuest {
         throw Stop("未対応のオブジェクトコピー " + name)
     }
 
+    static let swiftQueueAsync = "_$sSo17OS_dispatch_queueC8DispatchE5async5group3qos5flags7executeySo0a1_b1_F0CSg_AC0D3QoSVAC0D13WorkItemFlagsVyyXBtF"
+
     func dispatch(_ symbol: String) throws {
         if symbol.hasPrefix("_sqlite3_") {
             try sql.call(String(symbol.dropFirst(9)),cpu)
@@ -2153,18 +2155,26 @@ final class UIKitGuest {
             let item = WorkItem(entry,copy,image.imports[queue] == "__dispatch_main_q",
                                  queues[queue] ?? "com.apple.main-thread",nil,nil,queue)
             delayed.append((id,item))
-        case "_dispatch_async","_dispatch_group_async","_dispatch_group_notify":
-            let grouped = symbol != "_dispatch_async"
-            let queue = grouped ? cpu.x[1] : id
+        case "_dispatch_async","_dispatch_group_async","_dispatch_group_notify",Self.swiftQueueAsync:
+            let swift = symbol == Self.swiftQueueAsync
+            // Swift passes self in x20 and the escaping block after group,
+            // QoS and flags. Only default scheduling is modeled.
+            if swift {
+                guard try cpu.read(cpu.x[1],8) == 0, try cpu.read(cpu.x[1] &+ 8,8) == 0,
+                      try cpu.read(arg,8) == 0 else { throw Stop("未対応の Swift Dispatch オプション") }
+            }
+            let grouped = swift ? id != 0 : symbol != "_dispatch_async"
+            let queue = swift ? cpu.x[20] : (grouped ? cpu.x[1] : id)
             guard pendingBlocks.count + notifications.values.reduce(0,{ $0 + $1.count }) < 256,
                   queues[queue] != nil || image.imports[queue] == "__dispatch_main_q" else {
                 throw Stop("未対応の非同期キュー")
             }
             guard !grouped || groups[id] != nil else { throw Stop("不明なグループ") }
-            let (entry,copy) = try copyGuestBlock(grouped ? arg : cpu.x[1])
-            let member = symbol == "_dispatch_group_async"
+            let (entry,copy) = try copyGuestBlock(swift ? cpu.x[3] : (grouped ? arg : cpu.x[1]))
+            let member = symbol == "_dispatch_group_async" || (swift && grouped)
             let item = WorkItem(entry,copy,image.imports[queue] == "__dispatch_main_q",
-                                 queues[queue] ?? "com.apple.main-thread",member ? id : nil,nil,queue)
+                                 queues[queue] ?? "com.apple.main-thread",member ? id : nil,nil,queue,
+                                 releaseAfterCall:swift)
             if member { groups[id,default:0] += 1 }
             if symbol == "_dispatch_group_notify", groups[id] != 0 {
                 notifications[id,default:[]].append(item)

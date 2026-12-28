@@ -176,7 +176,11 @@ extension UIKitGuest {
     }
 
     func swiftCall(_ symbol: String) throws -> Bool {
-        if (symbol.hasPrefix("_swift_task_") || symbol == GuestSwiftTasks.valueFunction || symbol == GuestSwiftTasks.yieldFunction || symbol == "PlayIPA.asyncComplete"),
+        if (symbol.hasPrefix("_swift_task_") || symbol.hasPrefix("_swift_continuation_") ||
+            symbol == GuestSwiftTasks.checkedInit || symbol == GuestSwiftTasks.checkedResume ||
+            symbol == GuestSwiftTasks.checkedError ||
+            symbol == GuestSwiftTasks.valueFunction || symbol == GuestSwiftTasks.yieldFunction ||
+            symbol == "PlayIPA.asyncComplete"),
            try asyncCall(symbol) { return true }
         let x = cpu.x
         switch symbol {
@@ -350,6 +354,10 @@ extension UIKitGuest {
             cpu.x[0] = cls
             cpu.x[1] = 0 // MetadataState.complete
         case "_swift_getTypeByMangledNameInContext2", "_swift_getTypeByMangledNameInContext","_swift_getTypeByMangledNameInContextInMetadataState":
+            if let target = try taskDictionaryType(x[0],length:x[1]) {
+                cpu.x[0] = target
+                return true
+            }
             if let target = try swiftProtocolType(reference:x[0],length:x[1]) {
                 cpu.x[0] = target
                 return true

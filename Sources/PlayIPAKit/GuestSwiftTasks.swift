@@ -9,6 +9,10 @@ final class GuestSwiftTasks {
         var allocations = [(base:Int,size:Int)]()
         var bindings = [(key:Int,value:Int)]()
         var started = false, ready = false, completed = false, cancelled = false
+        enum ContinuationState { case pending, awaited, resumed }
+        var status = ContinuationState.pending
+        var canThrow = false
+        var record = 0, resumeEntry = 0, checked = 0
         var rootDepth = 0
         var waitingOn:Int?
         var waiters = [(handle:Int,destination:Int)]()
@@ -40,6 +44,11 @@ final class GuestSwiftTasks {
     }
     var jobs = [Int:Job]()
     var active:Job?
+    var dataDictionary = 0, checkedDictionary = 0
+    var tokens = [Int:(handle:Int,bytes:Int,metadata:Int)]()
+    static let checkedInit = "_$sScC12continuation8functionScCyxq_GSccyxq_G_SStcfC"
+    static let checkedError = "_$sScC6resume8throwingyq_n_tF"
+    static let checkedResume = "_$sScC6resume9returningyxn_tF"
     var completion = 0, mainAddress = 0, mainWitness = 0
     static let valueFunction = "_$sScTss5NeverORs_rlE5valuexvg"
     static let yieldFunction = "_$sScTss5NeverORszABRs_rlE5yieldyyYaFZ"
@@ -93,6 +102,46 @@ extension UIKitGuest {
         }
     }
 
+    // Dictionary values hold one storage reference, as does a checked
+    // continuation. Only bind the exact symbolic references we understand.
+    func taskDictionaryType(_ p:Int,length:Int) throws -> Int? {
+        guard length == 11 || length == 23 else { return nil }
+        let checked = length == 23
+        let base = checked ? p &+ 4 : p
+        func matches(_ at:Int,_ name:String) throws -> Bool {
+            guard try image.load(at,1) == 2 else { return false }
+            let field = at &+ 1, delta = Int(Int32(truncatingIfNeeded:try image.load(field,4)))
+            return delta != 0 && image.imports[field &+ delta] == name
+        }
+        guard (try? image.load(base,4)) == 0x53794453, (try? image.load(base &+ 4,1)) == 83,
+              (try? image.load(base &+ 10,1)) == 71,
+              try matches(base &+ 5,"_$s10Foundation4DataVMn") else { return nil }
+        if checked {
+            guard (try? image.load(p,4)) == 0x79436353,
+                  (try? image.load(p &+ 20,2)) == 0x705f, (try? image.load(p &+ 22,1)) == 71,
+                  try matches(p &+ 15,"_$ss5ErrorMp") else { return nil }
+        }
+        let type = checked ? swiftTasks.checkedDictionary : swiftTasks.dataDictionary
+        if type != 0 { return type }
+        let storage = try make(checked ? "Swift.CheckedContinuation.Type" : "Swift.Dictionary.Type")
+        try installReferenceTable(storage)
+        try cpu.write(storage+8,0x200,8)
+        if checked { swiftTasks.checkedDictionary = storage+8 }
+        else { swiftTasks.dataDictionary = storage+8 }
+        return storage+8
+    }
+
+    private func taskResultSize(_ metadata:Int) throws -> Int {
+        if metadata != 0 && metadata == swiftTasks.dataDictionary { return 8 }
+        switch image.imports[metadata] {
+        case "_$sytN": return 0
+        case "_$sSbN": return 1
+        case "_$sSiN","_$sSuN","_$ss5Int64VN","_$ss6UInt64VN": return 8
+        case nil where image.imports[metadata &- 8] == "_$sytN": return 0
+        default: throw Stop("未対応の Swift タスク結果型")
+        }
+    }
+
     private func createSwiftTask() throws {
         let x = cpu.x, flags = x[0], options = x[1], descriptor = x[3]
         // Ordinary, enqueued, non-group async closures. Never treat a
@@ -101,17 +150,7 @@ extension UIKitGuest {
               swiftTasks.jobs.count < 256, pendingWorkCount < 256 else {
             throw Stop("未対応の Swift タスク作成フラグまたはタスク上限")
         }
-        let bytes:Int
-        let symbol = image.imports[x[2]]
-        let isVoid = image.imports[x[2] &- 8] == "_$sytN"
-        switch symbol {
-        case "_$sytN": bytes = 0
-        case "_$sSbN": bytes = 1
-        case "_$sSiN","_$sSuN","_$ss5Int64VN","_$ss6UInt64VN": bytes = 8
-        default:
-            guard isVoid else { throw Stop("未対応の Swift タスク結果型") }
-            bytes = 0
-        }
+        let bytes = try taskResultSize(x[2])
         guard descriptor & 3 == 0, descriptor != 0,
               x[4] == 0 || objects[x[4]] != nil else { throw Stop("Swift タスクのクロージャが不正です") }
         let delta = Int(Int32(truncatingIfNeeded:try image.load(descriptor,4)))
@@ -194,7 +233,7 @@ extension UIKitGuest {
         swap(&taskBindings,&job.bindings)
         swiftTasks.active = previous
         if let failure { throw failure }
-        guard job.ready || job.completed || job.waitingOn != nil else { throw Stop("Swift タスクが継続処理なしで終了しました") }
+        guard job.ready || job.completed || job.waitingOn != nil || job.status == .awaited else { throw Stop("Swift タスクが継続処理なしで終了しました") }
     }
 
     private func currentAsyncJob() throws -> GuestSwiftTasks.Job {
@@ -259,9 +298,119 @@ extension UIKitGuest {
         job.waiters.removeAll()
     }
 
+    // The Swift continuation is embedded in the caller's async frame. Both
+    // paths return with x22 addressing this record; the caller pops the parent.
+    private func startContinuation() throws {
+        let job = try currentAsyncJob(), p = cpu.x[0]
+        guard job.record == 0, cpu.x[1] & ~1 == 0, job.owns(p,bytes:64),
+              try cpu.read(p,8) == cpu.x[22] else { throw Stop("未対応の Swift 継続フレームまたはフラグ") }
+        let entry = try cpu.read(p+8,8)
+        try checkTaskEntry(entry)
+        for offset in [16,24,32,56] { try cpu.write(p+offset,0,8) }
+        try cpu.write(p+48,job.executor,8)
+        try cpu.write(job.handle+56,entry,8)
+        try cpu.write(job.handle+64,p,8)
+        job.canThrow = cpu.x[1] == 1
+        job.record = p
+        job.resumeEntry = entry
+        job.status = .pending
+        cpu.x[0] = job.handle
+    }
+
+    private func awaitContinuation() throws {
+        let job = try currentAsyncJob(), p = cpu.x[0]
+        guard job.record == p, p != 0, job.owns(p,bytes:64),
+              try cpu.read(p,8) == cpu.x[22] else { throw Stop("Swift 継続の待機先が不正です") }
+        switch job.status {
+        case .pending:
+            job.status = .awaited
+            job.entry = job.resumeEntry
+            job.context = p
+            try cpu.write(p+24,1,8)
+            cpu.continuation = 0
+        case .resumed:
+            job.record = 0
+            cpu.x[22] = p
+            cpu.continuation = job.resumeEntry
+        case .awaited: throw Stop("Swift 継続の二重待機")
+        }
+    }
+
+    private func resumeContinuation(_ handle:Int,checked:Int = 0,source:Int = 0,error:Int = 0) throws {
+        guard let job = swiftTasks.jobs[handle], job.record != 0, job.status != .resumed,
+              !job.completed, !job.ready, job.checked == checked else {
+            throw Stop("Swift 継続の無効または二重の再開")
+        }
+        let p = job.record
+        if error != 0 {
+            guard job.canThrow, objects[error] != nil else { throw Stop("Swift 継続のエラー値が不正です") }
+            try cpu.write(p+32,error,8)
+        }
+        if checked != 0 {
+            guard let token = swiftTasks.tokens[checked], token.handle == handle else {
+                throw Stop("Swift 継続の受け取り先が不正です")
+            }
+            if error == 0 && token.bytes > 0 {
+                let dest = try cpu.read(p+40,8)
+                guard job.owns(dest,bytes:token.bytes) ||
+                      (dest == job.result && job.resultBytes == token.bytes) else {
+                    throw Stop("Swift 継続の結果領域が不正です")
+                }
+                try cpu.write(dest,cpu.read(source,token.bytes),token.bytes)
+            }
+            try cpu.write(checked+16,0,8)
+            swiftTasks.tokens[checked] = nil
+            job.checked = 0
+        }
+        let wasWaiting = job.status == .awaited
+        job.status = .resumed
+        try cpu.write(p+24,2,8)
+        if wasWaiting {
+            job.record = 0
+            try enqueueSwiftJob(job)
+        }
+    }
+
+    private func makeCheckedContinuation() throws {
+        let x = cpu.x
+        guard let job = swiftTasks.active, job.handle == x[0], job.record != 0,
+              job.status == .pending, job.checked == 0,
+              job.canThrow ? (x[4] != 0 && x[4] == ui.errorExistential) : image.imports[x[4]] == "_$ss5NeverON" else {
+            throw Stop("未対応の CheckedContinuation")
+        }
+        let bytes = try taskResultSize(x[3])
+        let ref = try make("Swift.CheckedContinuation")
+        try cpu.write(ref+16,job.handle,8)
+        try cpu.write(ref+24,x[1],8)
+        try cpu.write(ref+32,x[2],8)
+        job.checked = ref
+        swiftTasks.tokens[ref] = (job.handle,bytes,x[3])
+        cpu.x[0] = ref
+    }
+
     func asyncCall(_ symbol:String) throws -> Bool {
         let x = cpu.x
         switch symbol {
+        case "_swift_continuation_init":
+            try startContinuation()
+        case "_swift_continuation_await":
+            try awaitContinuation()
+        case "_swift_continuation_resume","_swift_continuation_throwingResume":
+            try resumeContinuation(x[0])
+        case "_swift_continuation_throwingResumeWithError":
+            guard x[1] != 0 else { throw Stop("Swift 継続のエラー値がありません") }
+            try resumeContinuation(x[0],error:x[1])
+        case GuestSwiftTasks.checkedInit:
+            try makeCheckedContinuation()
+        case GuestSwiftTasks.checkedResume,GuestSwiftTasks.checkedError:
+            guard let token = swiftTasks.tokens[x[1]], token.metadata == x[2] else {
+                throw Stop("CheckedContinuation の無効または二重の再開")
+            }
+            if symbol == GuestSwiftTasks.checkedError {
+                let error = try cpu.read(x[0],8)
+                guard error != 0 else { throw Stop("CheckedContinuation のエラー値がありません") }
+                try resumeContinuation(token.handle,checked:x[1],error:error)
+            } else { try resumeContinuation(token.handle,checked:x[1],source:x[0]) }
         case "_swift_task_create":
             try createSwiftTask()
         case "_swift_task_alloc":
@@ -299,7 +448,7 @@ extension UIKitGuest {
             try suspendJob(job,entry:cpu.read(x[22]+8,8),executor:0)
         case "PlayIPA.asyncComplete":
             let job = try currentAsyncJob()
-            guard cpu.pc == swiftTasks.completion, x[22] == job.initial, job.allocations.isEmpty,
+            guard job.record == 0, cpu.pc == swiftTasks.completion, x[22] == job.initial, job.allocations.isEmpty,
                   x[21] == 0 else { throw Stop("Swift タスクの終了状態が不正です") }
             try finishFuture(job)
             job.completed = true

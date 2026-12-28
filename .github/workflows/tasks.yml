@@ -1,0 +1,56 @@
+name: Tasks
+on:
+  workflow_dispatch:
+    inputs:
+      buildOnly:
+        description: Build the sample and verify imports without the runtime test
+        type: boolean
+        default: false
+      runner:
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-26, macos-15-intel, macos-26-intel]
+permissions:
+  contents: read
+jobs:
+  tasks:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Swift concurrency guest
+        run: |
+          set -euo pipefail
+          app=Payload/Tasks.app
+          mkdir -p "$app"
+          sed 's/Prism/Tasks/g;s/example.prism/example.tasks/g' Examples/Info.plist > "$app/Info.plist"
+          plutil -insert MinimumOSVersion -string 16.0 "$app/Info.plist"
+          plutil -insert CFBundleVersion -string 1 "$app/Info.plist"
+          xcrun --sdk iphoneos swiftc -parse-as-library -O -module-name Tasks \
+            -target arm64-apple-ios16.0 Examples/Tasks.swift -o "$app/Tasks"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          zip -qr Tasks.ipa "$app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tasks
+          path: Tasks.ipa
+          if-no-files-found: error
+      - name: Confirm the task creation, executor switch and yield imports
+        run: |
+          set -euo pipefail
+          xcrun nm -u Payload/Tasks.app/Tasks > "$RUNNER_TEMP/tasks-imports.txt"
+          for name in '_swift_task_create' '_swift_task_switch' '5yieldyyYaFZ'; do
+            grep -F "$name" "$RUNNER_TEMP/tasks-imports.txt"
+          done
+      - name: Confirm the resumed task updates the guest label
+        if: ${{ !inputs.buildOnly }}
+        run: TASKS_IPA="$PWD/Tasks.ipa" swift test --filter GuestTasksSampleTests
+      - name: Render the guest screen on Apple silicon
+        if: ${{ !inputs.buildOnly && runner.arch == 'ARM64' }}
+        run: TASKS_IPA="$PWD/Tasks.ipa" TASKS_SCREEN="$PWD/Tasks.png" swift test --skip-build --filter GuestTasksSampleTests
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.buildOnly && runner.arch == 'ARM64' }}
+        with:
+          name: TasksScreen
+          path: Tasks.png
+          if-no-files-found: error

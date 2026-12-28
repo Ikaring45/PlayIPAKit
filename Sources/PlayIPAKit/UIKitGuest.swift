@@ -1862,6 +1862,15 @@ final class UIKitGuest {
         case "__ZdlPvSt11align_val_t","__ZdaPvSt11align_val_t","__ZdlPvmSt11align_val_t","__ZdaPvmSt11align_val_t":
             try cpu.release(id)
         case "_realloc": cpu.x[0] = try cpu.resize(id,cpu.x[1])
+        case "_reallocf":
+            // BSD reallocf releases the original allocation on failure.
+            do { cpu.x[0] = try cpu.resize(id,cpu.x[1]) }
+            catch is Stop {
+                try cpu.release(id)
+                if guestErrno == 0 { guestErrno = try make("errno") }
+                try cpu.write(guestErrno,12,4)
+                cpu.x[0] = 0
+            }
         case "_calloc":
             let (size,overflow) = id.multipliedReportingOverflow(by:cpu.x[1])
             guard !overflow, id >= 0, cpu.x[1] >= 0 else { throw Stop("無効な領域サイズ") }
@@ -2613,8 +2622,8 @@ final class UIKitGuest {
         case "_htons", "_ntohs": cpu.x[0] = Int(UInt16(truncatingIfNeeded:id).byteSwapped)
         case _ where symbol.hasPrefix("_nw_path_") || symbol.hasPrefix("_nw_interface_") || symbol.hasPrefix("_SCNetworkReachability"):
             try pathCall(symbol,id,cpu.x[1])
-        case "_CC_SHA256":
-            try guestSHA256(input:id,count:cpu.x[1] & 0xffffffff,output:arg)
+        case "_CC_SHA256","_CC_MD5":
+            try guestDigest(symbol == "_CC_MD5" ? .md5 : .sha256,input:id,count:cpu.x[1] & 0xffffffff,output:arg)
         case "_NXGetLocalArchInfo": cpu.x[0] = try arm64ArchInfo()
         case "_NXGetArchInfoFromName":
             cpu.x[0] = try id != 0 && runtimeName(id) == "arm64" ? arm64ArchInfo() : 0
@@ -2812,6 +2821,7 @@ final class UIKitGuest {
             cpu.fp[0] = Int(truncatingIfNeeded:ProcessInfo.processInfo.systemUptime.bitPattern)
         case "_mach_absolute_time","_mach_continuous_time","_mach_approximate_time","_mach_continuous_approximate_time":
             cpu.x[0] = scheduler.now
+        case "_vm_region_64","_mach_vm_region": try guestRegion()
         case "_mach_task_self": cpu.x[0] = guestTask.name
         case "_mach_port_allocate","_mach_port_insert_right","_mach_port_deallocate",
              "_mach_port_mod_refs","_mach_port_destroy","_mach_port_type":

@@ -310,6 +310,22 @@ final class GuestDataTaskTests: XCTestCase {
         XCTAssertNil(g.timers[timer])
     }
 
+    func testURLPathsUseThePathOnlyAndPreserveQueryOnDeletion() throws {
+        let g = try guest()
+        let url = try send(g,urlClass,"URLWithString:",string(g,"https://example.com/a/b.dat?x=name.pdf#footer"))
+        XCTAssertEqual(try g.text(send(g,url,"pathExtension")),"dat")
+        XCTAssertEqual(try g.text(send(g,url,"lastPathComponent")),"b.dat")
+        let stripped = try send(g,url,"URLByDeletingPathExtension")
+        XCTAssertEqual(try g.text(send(g,stripped,"absoluteString")),"https://example.com/a/b?x=name.pdf#footer")
+        let file = try send(g,urlClass,"fileURLWithPath:",string(g,"/App/Documents/image.png"))
+        XCTAssertEqual(try g.text(send(g,file,"pathExtension")),"png")
+        let parent = try send(g,file,"URLByDeletingLastPathComponent")
+        XCTAssertEqual(try g.text(send(g,parent,"path")),"/App/Documents")
+        let root = try send(g,urlClass,"fileURLWithPath:",string(g,"/App"))
+        XCTAssertThrowsError(try send(g,root,"URLByDeletingLastPathComponent"))
+        XCTAssertEqual(g.network.requests,0)
+    }
+
     func testGuestOfflineAndCancelledRequests() throws {
         let g = try guest()
         let session = try send(g,sessionClass,"sessionWithConfiguration:",configuration(g))

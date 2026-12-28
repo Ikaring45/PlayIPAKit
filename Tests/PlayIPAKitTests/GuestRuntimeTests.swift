@@ -620,7 +620,17 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(cpu.x[0],output)
         let hex = try (0..<32).map { String(format:"%02x",try cpu.read(output+$0,1)) }.joined()
         XCTAssertEqual(hex,"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-        XCTAssertThrowsError(try g.guestSHA256(input:input,count:3,output:0))
+        XCTAssertThrowsError(try g.guestDigest(.sha256,input:input,count:3,output:0))
+        try cpu.write(output+16,0x42,1)
+        cpu.x[0] = input
+        cpu.x[1] = 3
+        cpu.x[2] = output
+        try g.dispatch("_CC_MD5")
+        XCTAssertEqual(cpu.x[0],output)
+        let md5 = try (0..<16).map { String(format:"%02x",try cpu.read(output+$0,1)) }.joined()
+        XCTAssertEqual(md5,"900150983cd24fb0d6963f7d28e17f72")
+        XCTAssertEqual(try cpu.read(output+16,1),0x42)
+        XCTAssertThrowsError(try g.guestDigest(.md5,input:input,count:3,output:0))
     }
 
     func testApplicationBackgroundTaskLifetime() throws {
@@ -797,6 +807,68 @@ final class GuestRuntimeTests: XCTestCase {
         g.collection.numbers[n] = 14
         XCTAssertTrue(try g.foundation("containsObject:",set,"NSSet",n))
         XCTAssertEqual(g.cpu.x[0],1)
+    }
+
+    func testGuestReallocfPreservesBytesOrReleasesOnFailure() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let cpu = g.cpu
+        func resize(_ id:Int,_ size:Int) throws -> Int {
+            cpu.x[0] = id
+            cpu.x[1] = size
+            try g.dispatch("_reallocf")
+            return cpu.x[0]
+        }
+        let bytes = try resize(0,8)
+        try cpu.write(bytes,777,8)
+        let grown = try resize(bytes,20)
+        XCTAssertEqual(try cpu.read(grown,8),777)
+        XCTAssertEqual(cpu.allocationSize(bytes),0)
+        XCTAssertEqual(try resize(grown,Int.max),0)
+        XCTAssertEqual(cpu.allocationSize(grown),0)
+        try g.dispatch("___error")
+        XCTAssertEqual(try cpu.read(cpu.x[0],4),12)
+        XCTAssertThrowsError(try resize(bytes,4))
+    }
+
+    func testGuestRegionsStayInsideMappedGuestStorage() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let cpu = g.cpu
+        g.image.segments = [(8192,0,32),(4096,16,16)]
+        let out = try cpu.reserve(96)
+        func query(_ address:Int,_ capacity:Int = 9,_ task:Int? = nil) throws -> Int {
+            try cpu.write(out,address,8)
+            try cpu.write(out+64,capacity,4)
+            try cpu.write(out+68,42,4)
+            try cpu.write(out+52,42,4)
+            cpu.x[0] = task ?? g.guestTask.name
+            cpu.x[1] = out
+            cpu.x[2] = out+8
+            cpu.x[3] = 9
+            cpu.x[4] = out+16
+            cpu.x[5] = out+64
+            cpu.x[6] = out+68
+            try g.dispatch("_vm_region_64")
+            return cpu.x[0]
+        }
+        XCTAssertEqual(try query(0),0)
+        XCTAssertEqual(try cpu.read(out,8),4096)
+        XCTAssertEqual(try cpu.read(out+8,8),16)
+        XCTAssertEqual(try cpu.read(out+16,4),1)
+        XCTAssertEqual(try cpu.read(out+36,8),16)
+        XCTAssertEqual(try cpu.read(out+52,4),42)
+        XCTAssertEqual(try cpu.read(out+68,4),0)
+        XCTAssertEqual(try query(4112),0)
+        XCTAssertEqual(try cpu.read(out,8),8192)
+        XCTAssertEqual(try query(out+1),0)
+        XCTAssertEqual(try cpu.read(out,8),cpu.heapBase)
+        XCTAssertEqual(try cpu.read(out+16,4),3)
+        XCTAssertEqual(try query(cpu.low),0)
+        XCTAssertEqual(try cpu.read(out+8,8),cpu.stack.count)
+        XCTAssertEqual(try query(cpu.low+cpu.stack.count),1)
+        XCTAssertEqual(try query(-1),1)
+        XCTAssertEqual(try query(0,8),4)
+        XCTAssertEqual(try query(0,9,9999),4)
+        XCTAssertEqual(try cpu.read(out+68,4),42)
     }
 
     func testGuestTaskDataAliases() throws {

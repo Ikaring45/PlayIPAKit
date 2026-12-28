@@ -147,6 +147,37 @@ struct GuestTask {
 }
 
 extension UIKitGuest {
+    // Return only the interpreter's file-backed segments, heap and virtual
+    // stacks. No lookup in the host VM and no transferable object rights.
+    func guestRegion() throws {
+        let x = cpu.x, flavor = x[3] & 0xffffffff
+        guard x[0] & 0xffffffff == guestTask.name, flavor == 9 || flavor == 10,
+              x[1] != 0, x[2] != 0, x[4] != 0, x[5] != 0, x[6] != 0,
+              try cpu.read(x[5],4) >= 9 else { cpu.x[0] = 4; return }
+        let address = try cpu.read(x[1],8)
+        guard address >= 0 else { cpu.x[0] = 1; return }
+        var best:(start:Int,size:Int,protection:Int,maximum:Int,offset:Int)?
+        func consider(_ start:Int,_ size:Int,_ current:Int,_ maximum:Int,_ offset:Int) {
+            guard size > 0, start >= 0, start <= Int.max-size,
+                  start+size > address, start < (best?.start ?? Int.max) else { return }
+            best = (start,size,current,maximum,offset)
+        }
+        for segment in image.segments {
+            let access = image.guestProtection[segment.address]
+            consider(segment.address,segment.size,access?.current ?? 1,access?.maximum ?? 1,segment.offset)
+        }
+        consider(cpu.heapBase,cpu.heap.count,3,3,0)
+        for (base,size) in cpu.guestStackRanges { consider(base,size,3,3,0) }
+        guard let region = best else { cpu.x[0] = 1; return }
+        try cpu.write(x[1],region.start,8)
+        try cpu.write(x[2],region.size,8)
+        let words = [region.protection,region.maximum,1,0,0,region.offset & 0xffffffff,region.offset >> 32,0,0]
+        for (i,value) in words.enumerated() { try cpu.write(x[4] &+ i*4,value,4) }
+        try cpu.write(x[5],words.count,4)
+        try cpu.write(x[6],0,4)
+        cpu.x[0] = 0
+    }
+
     func installGuestTask() throws {
         for (slot,symbol) in image.imports where symbol == "_mach_task_self_" && image.relocated[slot] == slot {
             if guestTask.storage == 0 {

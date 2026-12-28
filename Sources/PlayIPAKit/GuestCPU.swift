@@ -53,6 +53,9 @@ final class GuestCPU {
     // of the slot stays unmapped, including the guard below the stack.
     private(set) var low = 0x700000000
     private var parkedStacks = [Int:Data]()
+    var guestStackRanges:[(Int,Int)] {
+        [(low,stack.count)] + parkedStacks.map { ($0.key,$0.value.count) }
+    }
     func newStack(_ base:Int,size:Int) {
         parkedStacks[base] = Data(count:size)
     }

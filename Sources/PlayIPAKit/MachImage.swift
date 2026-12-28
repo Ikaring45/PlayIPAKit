@@ -14,6 +14,7 @@ final class MachImage {
     private(set) var modules = [Int:String]()
     var sections = [String: (address: Int, size: Int)]()
     var segments = [(address: Int, offset: Int, size: Int)]()
+    private(set) var guestProtection = [Int:(current:Int,maximum:Int)]()
     var imports = [Int: String]()
     var relocated = [Int: Int]()
     var base = 0, start = 0
@@ -114,6 +115,7 @@ final class MachImage {
                 let segment = try string(p+8,limit:16)
                 if segment == "__TEXT" { base = vm }
                 segments.append((vm,file,size))
+                if size > 0 { guestProtection[vm] = (try read(p+60) & 7,try read(p+56) & 7) }
                 for j in 0..<count {
                     let q = p + 72 + j*80
                     let name = try string(q,limit:16), address = try read(q+32,8), span = try read(q+40,8)
@@ -234,7 +236,10 @@ final class MachImage {
             frameworkText.append((slide+text.address)..<(slide+text.address+text.size))
             libraries.append((file,lib.bytes))
             total += lib.bytes.count
-            for s in lib.segments { segments.append((slide+s.address,file+s.offset,s.size)) }
+            for s in lib.segments {
+                segments.append((slide+s.address,file+s.offset,s.size))
+                if let access = lib.guestProtection[s.address] { guestProtection[slide+s.address] = access }
+            }
             for (a,sym) in lib.imports where a >= 0 && a < 0x10000000 { imports[slide+a] = sym }
             for (a,v) in lib.relocated where a >= 0 && a < 0x10000000 && v >= 0 && v < 0x10000000 {
                 relocated[slide+a] = slide+v

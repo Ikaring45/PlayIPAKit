@@ -731,7 +731,7 @@ extension UIKitGuest {
                 cpu.x[0] = ref
             }
         case ("NSURL","copy"), ("NSURL","copyWithZone:"), ("NSURL","absoluteURL"): cpu.x[0] = object
-        case ("NSURL","absoluteString"), ("NSURL","scheme"), ("NSURL","host"), ("NSURL","query"),
+        case ("NSURL","absoluteString"), ("NSURL","description"), ("NSURL","scheme"), ("NSURL","host"), ("NSURL","query"),
              ("NSURL","fragment"), ("NSURL","port"):
             var url = collection.urls[object]
             if let path = collection.filePaths[object] {
@@ -836,9 +836,31 @@ extension UIKitGuest {
                 cpu.x[0] = 1
             } else { try reportFileSystemError(arg,code:260) }
         case ("NSURL","isFileURL"): cpu.x[0] = collection.filePaths[object] == nil ? 0 : 1
-        case ("NSURL","lastPathComponent"):
-            guard let path = collection.filePaths[object] else { throw Stop("ゲストのファイル URL がありません") }
-            cpu.x[0] = try property((path as NSString).lastPathComponent)
+        case ("NSURL","lastPathComponent"), ("NSURL","pathExtension"), ("NSURL","pathComponents"):
+            if let path = collection.filePaths[object] {
+                let value = path as NSString
+                switch selector {
+                case "lastPathComponent": cpu.x[0] = try property(value.lastPathComponent)
+                case "pathExtension": cpu.x[0] = try property(value.pathExtension)
+                default: cpu.x[0] = try property(value.pathComponents)
+                }
+            } else if let url = collection.urls[object] {
+                switch selector {
+                case "lastPathComponent": cpu.x[0] = try property(url.lastPathComponent)
+                case "pathExtension": cpu.x[0] = try property(url.pathExtension)
+                default: cpu.x[0] = try property(url.pathComponents)
+                }
+            } else { cpu.x[0] = 0 }
+        case ("NSURL","URLByDeletingPathExtension"), ("NSURL","URLByDeletingLastPathComponent"):
+            let suffix = selector == "URLByDeletingPathExtension"
+            if let path = collection.filePaths[object] {
+                let value = path as NSString
+                cpu.x[0] = try fileURL(suffix ? value.deletingPathExtension : value.deletingLastPathComponent)
+            } else if let url = collection.urls[object] {
+                let ref = try make("NSURL")
+                collection.urls[ref] = suffix ? url.deletingPathExtension() : url.deletingLastPathComponent()
+                cpu.x[0] = ref
+            } else { cpu.x[0] = 0 }
         case ("NSURL","path"):
             cpu.x[0] = try property(collection.filePaths[object] ?? collection.urls[object]?.path)
         case ("NSURL","URLByAppendingPathExtension:"):

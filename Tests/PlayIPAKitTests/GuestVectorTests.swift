@@ -102,6 +102,26 @@ final class GuestVectorTests:XCTestCase {
         }
     }
 
+    func testSaturatingNarrowWithOverlappingInputAndUpperHalf() throws {
+        let g = try example([0x4ea14801,0x0ea14800]), cpu = g.cpu
+        cpu.fp[0] = Int.min
+        cpu.fpHigh[0] = Int.max
+        cpu.fp[1] = 42
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[0],0x7fffffff80000000)
+        XCTAssertEqual(cpu.fpHigh[0],0)
+        XCTAssertEqual(cpu.fp[1],42)
+        XCTAssertEqual(cpu.fpHigh[1],0x7fffffff80000000)
+        let narrow = try example([0x0e614862,0x2e214883])
+        narrow.cpu.fp[3] = 0x00000004fffffffe
+        narrow.cpu.fpHigh[3] = 0x00008000ffff7fff
+        narrow.cpu.fp[4] = 0x010000ff00020001
+        narrow.cpu.fpHigh[4] = 0x007f00000020ffff
+        try narrow.cpu.execute(4096,call:narrow.dispatch)
+        XCTAssertEqual(narrow.cpu.fp[2],0x7fff80000004fffe)
+        XCTAssertEqual(narrow.cpu.fp[3],0x7f0020ffffff0201)
+    }
+
     func testCompareAllFourDoubleLanes() throws {
         // Compare two pairs of doubles, then reduce their four equality flags.
         for different in -1...4 {

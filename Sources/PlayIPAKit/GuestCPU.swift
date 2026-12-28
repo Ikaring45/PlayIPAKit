@@ -631,6 +631,28 @@ final class GuestCPU {
                 let lo = pair(n), hi = pair(m)
                 fp[d] = lo
                 fpHigh[d] = hi
+            // SQXTN / UQXTN and their upper-half forms. Read both halves
+            // before writing, since the destination often aliases the source.
+            case _ where op & 0x9f3ffc00 == 0x0e214800:
+                let bits = 8 << ((op >> 22) & 3)
+                guard bits <= 32 else { throw Stop("不正な SIMD 縮小幅") }
+                let unsigned = op & 0x20000000 != 0
+                let maximum = (1 << bits)-1, sign = 1 << (bits-1)
+                var packed = 0
+                for i in 0..<(64/bits) {
+                    let shift = i*bits*2
+                    let raw = (shift < 64 ? fp[n] : fpHigh[n]) >> (shift & 63)
+                    let part:Int
+                    if unsigned {
+                        let source = UInt(bitPattern:raw) & (UInt.max >> (64-2*bits))
+                        part = Int(min(source,UInt(maximum)))
+                    } else {
+                        part = min(sign-1,max(-sign,signed(raw,2*bits))) & maximum
+                    }
+                    packed |= part << (i*bits)
+                }
+                if op & 0x40000000 == 0 { fp[d] = packed; fpHigh[d] = 0 }
+                else { fpHigh[d] = packed }
             // XTN / XTN2 vD.4H/8H, vN.4S
             case _ where op & 0xbffffc00 == 0x0e612800:
                 func pack(_ x:Int) -> Int { (x & 65535) | ((x >> 16) & 0xffff0000) }

@@ -35,16 +35,87 @@ extension UIKitGuest {
         func fail(_ code:Int) throws {
             if guestErrno == 0 { guestErrno = try make("errno") }
             try cpu.write(guestErrno,code,4)
-            cpu.x[0] = symbol == "_read" || symbol == "_write" ? -1 : 0xffffffff
+            cpu.x[0] = symbol == "_read" || symbol == "_write" || symbol == "_getxattr" ? -1 : 0xffffffff
         }
-        if symbol == "_open" {
-            guard let path, !path.split(separator:"/").contains("..") else { return try fail(13) }
-            let flags = x[1] & 0xffffffff
+        let statPath = ["_stat","_stat$INODE64","_lstat","_lstat$INODE64"].contains(symbol)
+        var resolved:GuestDescriptor?
+        let attribute = symbol == "_setxattr" || symbol == "_getxattr" || symbol == "_removexattr"
+        if symbol == "_open" || symbol == "_mkdir" || statPath || attribute {
+            guard let raw = path else { return try fail(14) }
+            guard raw.utf8.count <= 4096 else { return try fail(63) }
+            let parts = raw.split(separator:"/").filter { $0 != "." }
+            guard raw.hasPrefix("/"), !parts.contains("..") else { return try fail(13) }
+            guard parts.count <= 64 else { return try fail(63) }
+            let name = "/" + parts.joined(separator:"/")
+            if attribute {
+                guard parts.first == "App", collection.directories.contains(name) || collection.files[name] != nil else {
+                    return try fail(2)
+                }
+                guard x[1] != 0 else { return try fail(14) }
+                let key = try runtimeName(x[1])
+                guard !key.isEmpty, key.utf8.count <= 127 else { return try fail(22) }
+                let prior = collection.extendedAttributes[name]?[key]
+                let remove = symbol == "_removexattr"
+                let options = x[remove ? 2 : 5] & 0xffffffff
+                guard options & ~(symbol == "_setxattr" ? 7 : 1) == 0, options & 6 != 6,
+                      remove || x[4] & 0xffffffff == 0 else { return try fail(22) }
+                if symbol == "_getxattr" {
+                    guard let prior else { return try fail(93) }
+                    if x[2] != 0 && x[3] != 0 {
+                        guard x[3] >= prior.count else { return try fail(34) }
+                        guard prior.count <= cpu.remainingTransfer else { throw Stop("ゲストの読み込み上限") }
+                        cpu.remainingTransfer -= prior.count
+                        for (i,b) in prior.enumerated() { try cpu.write(x[2] &+ i,Int(b),1) }
+                    }
+                    cpu.x[0] = prior.count
+                    return
+                }
+                if remove {
+                    guard let prior else { return try fail(93) }
+                    collection.extendedAttributes[name]?[key] = nil
+                    if collection.extendedAttributes[name]?.isEmpty == true { collection.extendedAttributes[name] = nil }
+                    collection.attributeCount -= 1
+                    collection.attributeBytes -= prior.count
+                } else {
+                    if options & 2 != 0 && prior != nil { return try fail(17) }
+                    if options & 4 != 0 && prior == nil { return try fail(93) }
+                    guard (0...65536).contains(x[3]) else { return try fail(34) }
+                    guard x[2] != 0 || x[3] == 0 else { return try fail(14) }
+                    let total = collection.attributeBytes - (prior?.count ?? 0) + x[3]
+                    guard total <= 1048576, prior != nil || collection.attributeCount < 1024 else { return try fail(28) }
+                    guard x[3] <= cpu.remainingTransfer else { throw Stop("ゲストの書き込み上限") }
+                    cpu.remainingTransfer -= x[3]
+                    var data = Data(capacity:x[3])
+                    for i in 0..<x[3] { data.append(UInt8(try cpu.read(x[2] &+ i,1))) }
+                    collection.extendedAttributes[name,default:[:]][key] = data
+                    if prior == nil { collection.attributeCount += 1 }
+                    collection.attributeBytes = total
+                }
+                cpu.x[0] = 0
+                return
+            }
+            if symbol == "_mkdir" {
+                guard parts.first == "App" else { return try fail(13) }
+                if collection.directories.contains(name) || collection.files[name] != nil || sql.contains(name) {
+                    return try fail(17)
+                }
+                let parent = "/" + parts.dropLast().joined(separator:"/")
+                guard collection.directories.contains(parent) else {
+                    return try fail(collection.files[parent] != nil || sql.contains(parent) ? 20 : 2)
+                }
+                guard collection.directories.count < 4096 else { return try fail(28) }
+                collection.directories.insert(name)
+                cpu.x[0] = 0
+                return
+            }
+            // There are no symbolic links in the guest filesystem.
+            let path = name
+            let flags = statPath ? 0 : x[1] & 0xffffffff
             // Darwin O_RDONLY, O_CLOEXEC, O_DIRECTORY and O_NOFOLLOW.
             guard flags & ~0x01100100 == 0 else { return try fail(45) }
             let item:GuestDescriptor
             if path == "/System/Library/CoreServices/SystemVersion.plist" {
-                let fields = ["ProductName":"iPhone OS","ProductVersion":guestSystemVersion]
+                let fields = ["ProductName":"iPhone OS","ProductVersion":guestSystemVersion,"ProductBuildVersion":guestBuildVersion]
                 item = .snapshot(try PropertyListSerialization.data(fromPropertyList:fields,format:.xml,options:0),0)
             } else if path == "/dev/urandom" || path == "/dev/random" { item = .random }
             else if path == "/dev/null" { item = .snapshot(Data(),0) }
@@ -56,10 +127,13 @@ extension UIKitGuest {
             if flags & 0x00100000 != 0 {
                 guard case .directory = item else { return try fail(20) }
             }
-            guard let fd = (3..<67).first(where:{ descriptors[$0] == nil }) else { return try fail(24) }
-            descriptors[fd] = item
-            cpu.x[0] = fd
-            return
+            if !statPath {
+                guard let fd = (3..<67).first(where:{ descriptors[$0] == nil }) else { return try fail(24) }
+                descriptors[fd] = item
+                cpu.x[0] = fd
+                return
+            }
+            resolved = item
         }
         let fd = x[0] & 0xffffffff
         if symbol == "_write" {
@@ -76,8 +150,8 @@ extension UIKitGuest {
             cpu.x[0] = x[2]
             return
         }
-        guard let file = descriptors[fd] else { return try fail(9) }
-        if symbol == "_fstat" || symbol == "_fstat$INODE64" {
+        guard let file = resolved ?? descriptors[fd] else { return try fail(9) }
+        if statPath || symbol == "_fstat" || symbol == "_fstat$INODE64" {
             // Darwin arm64 struct stat. The fixed layout is independent of the
             // host platform. The guest filesystem does not keep timestamps.
             guard x[1] != 0 else { return try fail(14) }

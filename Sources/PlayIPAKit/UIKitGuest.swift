@@ -400,10 +400,11 @@ final class UIKitGuest {
         guard registers[31] > cpu.low+4096, registers[31] <= cpu.low+cpu.stack.count else {
             throw Stop("キュー待機中のスタック上限")
         }
-        for _ in 0..<64 {
+        for consumed in 0...256 {
             if done() { return }
             guard let queue = pendingBlocks.last(where:runnable)?.queue,
                   let index = pendingBlocks.firstIndex(where:{ $0.queue == queue && runnable($0) }) else { break }
+            guard consumed < 256 else { throw Stop("待機中の非同期処理の上限") }
             let item = pendingBlocks.remove(at:index)
             if let monitor = pathUpdates.removeValue(forKey:item.context),
                attributes[monitor]?["cancelled"] == 1 { continue }
@@ -1633,6 +1634,7 @@ final class UIKitGuest {
             for (index, byte) in bytes.enumerated() { try cpu.write(address + index, Int(byte), 1) }
             try cpu.write(address + bytes.count, 0, 1)
             cpu.x[0] = address
+        case "_CFStringGetBytes": try guestStringBytes()
         case "_CFStringGetLength": cpu.x[0] = try text(id).utf16.count
         case "_CFRelease", "_CFRetain": break
         case _ where symbol.hasPrefix("__ZNSt3__119__shared_weak_count"):
@@ -1982,6 +1984,8 @@ final class UIKitGuest {
             currentQueueLabel = queues[id] ?? label
             cpu.x[0] = block
             try cpu.execute(entry,call:dispatch)
+        case "_vsnprintf","_snprintf":
+            try formatGuestString(id,arg,symbol == "_vsnprintf" ? cpu.x[3] : cpu.x[31],capacity:cpu.x[1])
         case "_asprintf":
             try formatGuestString(id,cpu.x[1],cpu.x[31])
         case "__ZNSt3__112__next_primeEm":
@@ -2167,6 +2171,8 @@ final class UIKitGuest {
             try cpu.write(target &+ 23,digits.utf8.count,1)
         case "__ZNSt3__1plIcNS_11char_traitsIcEENS_9allocatorIcEEEENS_12basic_stringIT_T0_T1_EEPKS6_RKS9_":
             try cppConcatenate(id,cpu.x[1],cpu.x[8])
+        case "__ZNKSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE7compareEPKc":
+            try cppString("7compareEPKc")
         case "__ZNKSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE4findEcm":
             try cppString("4findEcm")
         case let s where s.hasPrefix("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE"):
@@ -2267,6 +2273,11 @@ final class UIKitGuest {
             cpu.x[0] = try id & 0xffffffff == 0x0100000c && (subtype == 0 || subtype == 0xffffffff) ? arm64ArchInfo() : 0
         case "_NXFreeArchInfo":
             guard id == 0 || id == localArchInfo else { throw Stop("不明なアーキテクチャ情報") }
+        case "_uuid_generate","_uuid_generate_random":
+            var bytes = UUID().uuid
+            try withUnsafeBytes(of:&bytes) { buffer in
+                for (i,b) in buffer.enumerated() { try cpu.write(id &+ i,Int(b),1) }
+            }
         case "_getpid": cpu.x[0] = 1 // One process within this guest.
         case "_dladdr":
             // Only images mapped by the interpreter have a guest address.
@@ -2307,6 +2318,8 @@ final class UIKitGuest {
             try descriptorCall(String(symbol.dropLast(9)),path:symbol == "_open$NOCANCEL" ? runtimeName(id) : nil)
         case "_open","_read","_write","_close","_fstat","_fstat$INODE64":
             try descriptorCall(symbol,path:symbol == "_open" ? runtimeName(id) : nil)
+        case "_getxattr","_setxattr","_removexattr","_mkdir","_stat","_stat$INODE64","_lstat","_lstat$INODE64":
+            try descriptorCall(symbol,path:id == 0 ? nil : runtimeName(id))
         case "_access":
             // Resolve only the in-memory filesystem shared with guest NSFileManager.
             let mode = cpu.x[1] & 0xffffffff
@@ -2327,10 +2340,7 @@ final class UIKitGuest {
             // Keep system queries inside the interpreter. No host sysctl access.
             if guestErrno == 0 { guestErrno = try make("errno") }
             if symbol == "___error" { cpu.x[0] = guestErrno }
-            else {
-                try cpu.write(guestErrno,45,4) // Darwin ENOTSUP
-                cpu.x[0] = 0xffffffff
-            }
+            else { try readGuestSystemInfo(byName:symbol == "_sysctlbyname") }
         case "_clock_gettime_nsec_np","_clock_gettime":
             let clock = id & 0xffffffff
             let ns:Int
@@ -2389,6 +2399,9 @@ final class UIKitGuest {
         case "_mach_absolute_time","_mach_continuous_time","_mach_approximate_time","_mach_continuous_approximate_time":
             cpu.x[0] = Int(truncatingIfNeeded:DispatchTime.now().uptimeNanoseconds)
         case "_mach_task_self": cpu.x[0] = guestTask.name
+        case "_mach_port_allocate","_mach_port_insert_right","_mach_port_deallocate",
+             "_mach_port_mod_refs","_mach_port_destroy","_mach_port_type":
+            try guestTask.portCall(symbol,cpu)
         case "_task_get_exception_ports": try guestTask.query(cpu)
         case "_mach_timebase_info":
             try cpu.write(id,1,4)

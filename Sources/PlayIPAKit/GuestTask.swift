@@ -4,6 +4,69 @@ struct GuestTask {
     let name = 0x101
     var storage = 0
 
+    struct Port {
+        var receives = true
+        var sends = 0
+    }
+    var ports = [Int:Port]()
+    private var nextName = 0x201
+
+    // A receive right and any send references share a single guest name.
+    // There is no mapping between these names and OS ports on the host.
+    mutating func portCall(_ symbol:String,_ cpu:GuestCPU) throws {
+        let x = cpu.x, port = x[1] & 0xffffffff
+        guard x[0] & 0xffffffff == name else { cpu.x[0] = 4; return }
+        if symbol == "_mach_port_allocate" {
+            guard port == 1, x[2] != 0 else { cpu.x[0] = 4; return }
+            guard ports.count < 1024, nextName < 0x7fffffff else { cpu.x[0] = 3; return }
+            try cpu.write(x[2],nextName,4)
+            ports[nextName] = Port()
+            nextName += 0x100
+            cpu.x[0] = 0
+            return
+        }
+        guard var entry = ports[port] else { cpu.x[0] = 15; return }
+        switch symbol {
+        case "_mach_port_insert_right":
+            guard x[2] & 0xffffffff == port else { cpu.x[0] = 4; return }
+            switch x[3] & 0xffffffff {
+            case 20 where entry.receives, 19 where entry.receives && entry.sends > 0:
+                guard entry.sends < 65534 else { cpu.x[0] = 19; return }
+                entry.sends += 1
+            default: cpu.x[0] = 17; return
+            }
+        case "_mach_port_type":
+            guard x[2] != 0 else { cpu.x[0] = 4; return }
+            let bits = entry.receives ? (0x20000 | (entry.sends > 0 ? 0x10000 : 0)) : 0x100000
+            try cpu.write(x[2],bits,4)
+        case "_mach_port_deallocate":
+            guard entry.sends > 0 else { cpu.x[0] = 17; return }
+            entry.sends -= 1
+        case "_mach_port_mod_refs":
+            let delta = Int(Int32(truncatingIfNeeded:x[3]))
+            switch x[2] & 0xffffffff {
+            case 0 where entry.receives && entry.sends > 0, 4 where !entry.receives:
+                let newCount = entry.sends + delta
+                guard newCount >= 0 else { cpu.x[0] = 18; return }
+                guard newCount <= 65534 else { cpu.x[0] = 19; return }
+                entry.sends = newCount
+            case 1 where entry.receives:
+                guard delta == -1 || delta == 0 else { cpu.x[0] = 18; return }
+                entry.receives = delta == 0
+            default: cpu.x[0] = 17; return
+            }
+        case "_mach_port_destroy":
+            entry.receives = false
+            entry.sends = 0
+        default: throw Stop("未対応のゲストポート操作")
+        }
+        if !entry.receives {
+            for i in actions.indices where actions[i].port == port { actions[i] = Action() }
+        }
+        ports[port] = entry.receives || entry.sends > 0 ? entry : nil
+        cpu.x[0] = 0
+    }
+
     // ARM64 XNU exception numbers 1 through 13. No parent task or inherited
     // rights are present. Equal actions are reported as one mask.
     struct Action: Equatable {

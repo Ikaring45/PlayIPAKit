@@ -10,7 +10,7 @@ struct GuestCoreFoundation {
         "CFPropertyListCreateWithData","CFPropertyListCreateFromXMLData",
         "CFDictionaryGetValue","CFDictionaryGetValueIfPresent","CFDictionaryGetCount",
         "CFStringCreateWithCString","CFStringCreateWithCStringNoCopy","CFStringCreateWithBytes","CFStringCreateWithBytesNoCopy",
-        "CFStringGetLength","CFStringGetCString","CFStringGetCStringPtr","CFStringGetMaximumSizeForEncoding",
+        "CFStringGetLength","CFStringGetBytes","CFStringGetCString","CFStringGetCStringPtr","CFStringGetMaximumSizeForEncoding",
         "CFGetTypeID","CFStringGetTypeID","CFDictionaryGetTypeID","CFDataGetTypeID"
     ]
 }

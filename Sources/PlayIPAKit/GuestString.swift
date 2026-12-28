@@ -1,6 +1,6 @@
 extension UIKitGuest {
     // Darwin arm64 variadic arguments occupy eight-byte stack slots.
-    func formatGuestString(_ output:Int,_ format:Int,_ arguments:Int) throws {
+    func formatGuestString(_ output:Int,_ format:Int,_ arguments:Int,capacity:Int? = nil) throws {
         var bytes = [Int](), index = 0, next = arguments
         func take(_ base:Int,_ offset:Int) throws -> Int {
             guard offset < 65536, cpu.remainingTransfer > 0 else { throw Stop("書式文字列上限") }
@@ -16,6 +16,15 @@ extension UIKitGuest {
             var code = try take(format,index)
             index += 1
             if code == 37 { bytes.append(37); continue }
+            let zeroPad = code == 48
+            var width = 0
+            while (48...57).contains(code) {
+                width = width * 10 + code - 48
+                guard width <= 65536 else { throw Stop("書式幅上限") }
+                code = try take(format,index)
+                index += 1
+            }
+            let start = bytes.count
             let wide = code == 108 || code == 122
             if wide {
                 code = try take(format,index)
@@ -39,8 +48,27 @@ extension UIKitGuest {
             case 117,120,88:
                 let number = UInt(bitPattern:wide ? value : value & 0xffffffff)
                 bytes += String(number,radix:code == 117 ? 10 : 16,uppercase:code == 88).utf8.map(Int.init)
-            default: throw Stop("未対応の asprintf 書式コード " + String(code))
+            case 99 where !wide: bytes.append(value & 255)
+            default: throw Stop("未対応の printf 書式コード " + String(code))
             }
+            let padding = max(0,width - (bytes.count-start))
+            guard bytes.count + padding <= 65536 else { throw Stop("書式出力上限") }
+            if padding > 0 {
+                let zeros = zeroPad && code != 115 && code != 99
+                let sign = zeros && bytes.count > start && bytes[start] == 45
+                bytes.insert(contentsOf:repeatElement(zeros ? 48 : 32,count:padding),at:start + (sign ? 1 : 0))
+            }
+        }
+        if let capacity {
+            guard capacity >= 0 else { throw Stop("文字列バッファサイズ上限") }
+            if capacity > 0 {
+                let count = min(capacity-1,bytes.count)
+                for i in 0..<count { try cpu.write(output &+ i,bytes[i],1) }
+                try cpu.write(output &+ count,0,1)
+            }
+            // snprintf returns the full byte count even when truncated.
+            cpu.x[0] = bytes.count
+            return
         }
         let pointer = try cpu.reserve(bytes.count+1)
         for (i,c) in bytes.enumerated() { try cpu.write(pointer+i,c,1) }
@@ -81,8 +109,22 @@ extension UIKitGuest {
         let capacity = long ? (header & Int.max)-1 : 22
         guard old >= 0, old <= capacity, capacity <= 1<<20 else { throw Stop("C++ string のサイズ不正") }
         var count = old, minimum = old
-        var fill = 0, source:Int?, start = old
+        var fill = 0, source:Int?, start = old, insertion:[UInt8]?
         switch op {
+        case "7compareEPKc":
+            // Only the C string ends at NUL. The left side can contain
+            // embedded zeros and uses its stored size.
+            guard first != 0 else { throw Stop("C++ 比較文字列がありません") }
+            for i in 0...old {
+                guard cpu.remainingTransfer > 0 else { throw Stop("C++ 文字列比較上限") }
+                cpu.remainingTransfer -= 1
+                let rhs = try cpu.read(first &+ i,1)
+                if i == old { cpu.x[0] = rhs == 0 ? 0 : 0xffffffff; return }
+                if rhs == 0 { cpu.x[0] = 1; return }
+                let lhs = try cpu.read(buffer &+ i,1)
+                if lhs != rhs { cpu.x[0] = lhs < rhs ? 0xffffffff : 1; return }
+            }
+            return
         case "4findEcm":
             cpu.x[0] = -1
             guard (0..<old).contains(second) else { return }
@@ -114,6 +156,25 @@ extension UIKitGuest {
             try cpu.write(object &+ 16,Int.min | bytes,8)
             if long { try cpu.release(buffer) }
             return
+        case "6insertEmPKcm":
+            let n = cpu.x[3]
+            guard (0...old).contains(first), (0...((1<<20)-old)).contains(n),
+                  old+n <= cpu.remainingTransfer else { throw Stop("C++ 文字列の挿入範囲不正") }
+            guard n > 0 else { return }
+            // The source may point into the same string. Capture both ranges
+            // before moving the tail or changing a short string into a long one.
+            start = first
+            count = old+n
+            var tail = [UInt8]()
+            tail.reserveCapacity(count-start)
+            for i in 0..<n { tail.append(UInt8(try cpu.read(second &+ i,1))) }
+            for i in start..<old { tail.append(UInt8(try cpu.read(buffer &+ i,1))) }
+            insertion = tail
+        case "6appendEmc","6assignEmc":
+            start = op == "6appendEmc" ? old : 0
+            guard first >= 0, first <= (1<<20)-start else { throw Stop("C++ 文字列の繰り返し上限") }
+            count = start + first
+            fill = second & 255
         case "6resizeEmc": count = first; fill = second & 255
         case "7reserveEm": minimum = first
         case "9push_backEc": count = old+1; fill = first & 255
@@ -157,7 +218,9 @@ extension UIKitGuest {
         if grow {
             for i in 0..<min(start,count) { try cpu.write(target+i,cpu.read(buffer &+ i,1),1) }
         }
-        if count > start {
+        if let insertion {
+            for (i,b) in insertion.enumerated() { try cpu.write(target &+ (start+i),Int(b),1) }
+        } else if count > start {
             for i in start..<count {
                 let byte = try source.map { try cpu.read($0 &+ (i-start),1) } ?? fill
                 try cpu.write(target &+ i,byte,1)

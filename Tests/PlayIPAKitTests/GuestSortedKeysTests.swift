@@ -94,6 +94,18 @@ final class GuestSortedKeysTests: XCTestCase {
         XCTAssertThrowsError(try g.dispatch("_strncpy"))
     }
 
+    func testSortUnsignedValuesAboveSignedMaximum() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let dict = try g.make("NSDictionary"), a = try g.make("NSObject"), b = try g.make("NSObject")
+        XCTAssertTrue(try g.foundation("numberWithUnsignedLongLong:",0,"NSNumber",-1))
+        let large = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("numberWithInteger:",0,"NSNumber",0))
+        g.collection.dictionaries[dict] = ["p"+String(a):large,"p"+String(b):g.cpu.x[0]]
+        let method = try g.registerSelector("compare:")
+        XCTAssertTrue(try g.foundation("keysSortedByValueUsingSelector:",dict,"NSDictionary",method))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[b,a])
+    }
+
     func testSortByStringValuesProducesGuestArray() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let dictionary = try g.make("NSDictionary")

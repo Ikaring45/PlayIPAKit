@@ -2577,6 +2577,31 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.collection.arrays[list],[other,wanted,other])
     }
 
+    func testNextTransitionForFixedAndRegionalTimeZones() throws {
+        let g = try guest(), kind = "NSTimeZone"
+        let zone = try g.make(kind), start = try g.make("NSDate")
+        let instant = Date(timeIntervalSince1970:1704067200)
+        g.collection.dates[start] = instant.timeIntervalSinceReferenceDate
+        let fixed = try XCTUnwrap(TimeZone(secondsFromGMT:32400))
+        let regional = try XCTUnwrap(TimeZone(identifier:"America/New_York"))
+        for tz in [fixed,regional] {
+            g.collection.timeZones[zone] = tz
+            XCTAssertTrue(try g.foundation("nextDaylightSavingTimeTransitionAfterDate:",zone,kind,start))
+            let result = g.cpu.x[0]
+            if let next = tz.nextDaylightSavingTimeTransition(after:instant) {
+                XCTAssertEqual(g.type(result),"NSDate")
+                XCTAssertEqual(g.collection.dates[result],next.timeIntervalSinceReferenceDate)
+            } else { XCTAssertEqual(result,0) }
+            XCTAssertTrue(try g.foundation("daylightSavingTimeOffsetForDate:",zone,kind,start))
+            XCTAssertEqual(Double(bitPattern:UInt64(bitPattern:Int64(g.cpu.fp[0]))),tz.daylightSavingTimeOffset(for:instant))
+        }
+        g.collection.timeZones[zone] = fixed
+        XCTAssertTrue(try g.foundation("secondsFromGMTForDate:",zone,kind,0))
+        XCTAssertEqual(g.cpu.x[0],32400)
+        XCTAssertThrowsError(try g.foundation("secondsFromGMTForDate:",zone,kind,999))
+        XCTAssertThrowsError(try g.foundation("nextDaylightSavingTimeTransitionAfterDate:",zone,kind,0))
+    }
+
     func testTimeZoneAbbreviationAndUnknownValue() throws {
         let g = try guest(), name = try g.make("NSString")
         g.stringValues[name] = "GMT"

@@ -51,6 +51,8 @@ extension UIKitGuest {
         var bundleInfo = [Int:[String:Any]]()
         var components = [Int:URLComponents]()
         var queryItems = [Int:URLQueryItem]()
+        var extendedAttributes = [String:[String:Data]]()
+        var attributeCount = 0, attributeBytes = 0
         var directories:Set<String> = ["/App","/App/Library","/App/Documents","/App/Library/Caches","/App/tmp","/App/Library/Application Support"]
         var urlCache = 0
         var suites = [String:Int]()
@@ -1803,17 +1805,33 @@ extension UIKitGuest {
             cpu.x[0] = ref
         case ("NSTimeZone","name"), ("NSTimeZone","abbreviation"), ("NSTimeZone","abbreviationForDate:"),
              ("NSTimeZone","secondsFromGMT"), ("NSTimeZone","secondsFromGMTForDate:"),
+             ("NSTimeZone","daylightSavingTimeOffset"), ("NSTimeZone","daylightSavingTimeOffsetForDate:"),
+             ("NSTimeZone","nextDaylightSavingTimeTransition"), ("NSTimeZone","nextDaylightSavingTimeTransitionAfterDate:"),
              ("NSTimeZone","isDaylightSavingTime"), ("NSTimeZone","isDaylightSavingTimeForDate:"):
             guard let zone = collection.timeZones[object] else { throw Stop("未設定の時間帯") }
             var date = Date()
-            if selector.hasSuffix("ForDate:") {
-                guard let interval = collection.dates[arg] else { throw Stop("日付がありません") }
-                date = Date(timeIntervalSinceReferenceDate:interval)
+            if selector.hasSuffix("ForDate:") || selector.hasSuffix("AfterDate:") {
+                if let interval = collection.dates[arg], interval.isFinite {
+                    date = Date(timeIntervalSinceReferenceDate:interval)
+                } else {
+                    // A zone without a future transition can feed nil back
+                    // into an offset query. Its current offset still applies.
+                    guard arg == 0, selector.hasSuffix("ForDate:"),
+                          zone.nextDaylightSavingTimeTransition(after:date) == nil else {
+                        throw Stop("日付がありません")
+                    }
+                }
             }
             switch selector {
             case "name": cpu.x[0] = try property(zone.identifier)
             case "abbreviation","abbreviationForDate:": cpu.x[0] = try property(zone.abbreviation(for:date))
             case "secondsFromGMT","secondsFromGMTForDate:": cpu.x[0] = zone.secondsFromGMT(for:date)
+            case "daylightSavingTimeOffset","daylightSavingTimeOffsetForDate:":
+                cpu.fp[0] = Int(bitPattern:UInt(zone.daylightSavingTimeOffset(for:date).bitPattern))
+                cpu.fpHigh[0] = 0
+            case "nextDaylightSavingTimeTransition","nextDaylightSavingTimeTransitionAfterDate:":
+                if let next = zone.nextDaylightSavingTimeTransition(after:date) { cpu.x[0] = try property(next) }
+                else { cpu.x[0] = 0 }
             default: cpu.x[0] = zone.isDaylightSavingTime(for:date) ? 1 : 0
             }
         case ("NSDateFormatter","setDateFormat:"), ("NSDateFormatter","setTimeZone:"),
@@ -2203,9 +2221,12 @@ extension UIKitGuest {
                         if method == "compare:" {
                             if let x = collection.dates[a], let y = collection.dates[b] { return x < y }
                             if let x = try numberValue(a), let y = try numberValue(b) {
-                                let left = collection.floating[a].map { NSNumber(value:$0) } ?? NSNumber(value:x)
-                                let right = collection.floating[b].map { NSNumber(value:$0) } ?? NSNumber(value:y)
-                                return left.compare(right) == .orderedAscending
+                                func number(_ ref:Int,_ integer:Int) -> NSNumber {
+                                    if let real = collection.floating[ref] { return NSNumber(value:real) }
+                                    if collection.numberTypes[ref] == 81 { return NSNumber(value:UInt(bitPattern:integer)) }
+                                    return NSNumber(value:integer)
+                                }
+                                return number(a,x).compare(number(b,y)) == .orderedAscending
                             }
                         }
                         guard type(a).hasSuffix("String"), type(b).hasSuffix("String") else {

@@ -1,0 +1,44 @@
+name: Records
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-15-intel]
+permissions:
+  contents: read
+jobs:
+  records:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the versioned Core Data model and the UIKit guest
+        run: |
+          set -euo pipefail
+          app=Payload/Records.app
+          mkdir -p "$app"
+          sed 's/Prism/Records/g;s/example.prism/example.records/g' Examples/Info.plist > "$app/Info.plist"
+          plutil -insert MinimumOSVersion -string 16.0 "$app/Info.plist"
+          plutil -insert CFBundleVersion -string 1 "$app/Info.plist"
+          xcrun --sdk iphoneos momc Examples/Records.xcdatamodeld "$app/Records.momd"
+          test -s "$app/Records.momd/Records.mom"
+          test "$(plutil -extract NSManagedObjectModel_CurrentVersionName raw -o - "$app/Records.momd/VersionInfo.plist")" = Records
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O1 -fobjc-arc \
+            Examples/Records.m -framework UIKit -framework Foundation -framework CoreData -o "$app/Records"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          xcrun nm -u "$app/Records" > "$RUNNER_TEMP/records-imports.txt"
+          for name in '_OBJC_CLASS_$_NSManagedObjectModel' '_OBJC_CLASS_$_NSPersistentStoreCoordinator' \
+                      '_OBJC_CLASS_$_NSManagedObjectContext' '_OBJC_CLASS_$_NSEntityDescription' \
+                      '_OBJC_CLASS_$_NSFetchRequest' '_NSSQLiteStoreType'; do
+            grep -F "$name" "$RUNNER_TEMP/records-imports.txt"
+          done
+          zip -qr Records.ipa "$app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Records
+          path: Records.ipa
+          if-no-files-found: error
+      - name: Verify the guest label after insert, update, delete and fetch
+        run: RECORDS_IPA="$PWD/Records.ipa" swift test --filter GuestRecordsSampleTests

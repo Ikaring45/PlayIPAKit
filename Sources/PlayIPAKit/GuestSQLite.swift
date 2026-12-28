@@ -11,6 +11,8 @@ final class GuestSQLite {
         let db:OpaquePointer
         let policy:UnsafeMutableRawPointer
         var busyBlock = 0
+        var modelHashes:[String:Data]?
+        var checkModel = false
         let name:String?
         init?(_ name:String? = nil) {
             self.name = name
@@ -53,6 +55,7 @@ final class GuestSQLite {
     private var errors = Set<Int>()
     private var version = 0
     private var remainingCalls = 100_000
+    private var modelTransfer = 32 << 20
 
     deinit {
         for s in statements.values { sqlite3_finalize(s.pointer) }
@@ -100,6 +103,7 @@ final class GuestSQLite {
         guard flags & SQLITE_OPEN_READWRITE != 0 else { return SQLITE_CANTOPEN }
         let db:Database
         if !memory, let saved = named[path] {
+            saved.checkModel = true
             if databases.values.contains(where:{ $0 === saved }) {
                 guard Self.sharesNamedMemory, let name = saved.name else { return SQLITE_BUSY }
                 guard let connection = Database(name) else { return SQLITE_CANTOPEN }
@@ -315,5 +319,200 @@ final class GuestSQLite {
             }
         default: throw Stop("未対応の SQLite ステートメント関数 _sqlite3_" + op)
         }
+    }
+}
+
+// The guest model layer serializes its records. SQLite stores the resulting
+// bytes verbatim. No entity name, attribute, or guest path becomes SQL.
+extension GuestSQLite {
+    struct ModelRow {
+        let id:Int
+        let entity:String
+        let payload:Data
+    }
+
+    private static let modelTable = "CREATE TABLE PlayIPAModel(entity TEXT PRIMARY KEY NOT NULL, versionHash BLOB NOT NULL)"
+    private static let rowTable = "CREATE TABLE PlayIPARows(id INTEGER PRIMARY KEY AUTOINCREMENT, entity TEXT NOT NULL, payload BLOB NOT NULL)"
+    private enum ModelParameter {
+        case id(Int), text(String), blob(Data)
+    }
+
+    private func modelCharge(_ bytes:Int) throws {
+        guard (0...modelTransfer).contains(bytes) else { throw Stop("モデルの SQLite 転送上限") }
+        modelTransfer -= bytes
+    }
+
+    private func modelSQL(_ db:Database,_ sql:String,_ parameters:[ModelParameter] = [],
+                          row:((OpaquePointer) throws -> Void)? = nil) throws {
+        var pointer:OpaquePointer?
+        guard sqlite3_prepare_v2(db.db,sql,-1,&pointer,nil) == SQLITE_OK, let statement = pointer else {
+            throw Stop("モデルの SQLite 文を準備できません")
+        }
+        defer { sqlite3_finalize(statement) }
+        for (i,parameter) in parameters.enumerated() {
+            let slot = Int32(i+1), status:Int32
+            switch parameter {
+            case .id(let value):
+                status = sqlite3_bind_int64(statement,slot,Int64(value))
+            case .text(let value):
+                let size = value.utf8.count
+                try modelCharge(size)
+                status = value.withCString { pg_bind_text(statement,slot,$0,Int32(size)) }
+            case .blob(let value):
+                try modelCharge(value.count)
+                status = value.withUnsafeBytes { (b:UnsafeRawBufferPointer) in
+                    pg_bind_blob(statement,slot,b.baseAddress,Int32(b.count))
+                }
+            }
+            guard status == SQLITE_OK else { throw Stop("モデルの SQLite 値を設定できません") }
+        }
+        while true {
+            guard remainingCalls > 0 else { throw Stop("SQLite 呼び出し上限") }
+            remainingCalls -= 1
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { return }
+            guard status == SQLITE_ROW, let row else { throw Stop("モデルの SQLite 操作に失敗しました") }
+            try row(statement)
+        }
+    }
+
+    private func modelTransaction(_ db:Database,_ body:() throws -> Void) throws {
+        // A prior raw guest connection may have turned journaling off.
+        try modelSQL(db,"PRAGMA main.journal_mode=MEMORY") { _ in }
+        try modelSQL(db,"BEGIN IMMEDIATE")
+        do {
+            try body()
+            try modelSQL(db,"COMMIT")
+        } catch {
+            if sqlite3_get_autocommit(db.db) == 0 {
+                pg_guard_reset(db.policy)
+                sqlite3_exec(db.db,"ROLLBACK",nil,nil,nil)
+            }
+            throw error
+        }
+    }
+
+    private func modelDatabase(_ path:String,create:Bool = false) throws -> Database {
+        guard path.hasPrefix("/App/"), path.utf8.count <= 4096, !path.hasSuffix("/"),
+              !path.contains("\0"), !path.contains("\\"), !path.contains("//"),
+              !path.split(separator:"/").contains(where:{ $0 == "." || $0 == ".." }) else {
+            throw Stop("モデルの保存先が不正です")
+        }
+        guard let db = named[path] else {
+            guard create, named.count < 12, let fresh = Database("playipa-" + UUID().uuidString) else {
+                throw Stop("モデルの保存先を開けません")
+            }
+            return fresh
+        }
+        // Secondary shared-cache handles have the same private name, but
+        // different Database identities. Include handles pending close_v2.
+        guard !databases.values.contains(where:{ $0.name == db.name }),
+              sqlite3_get_autocommit(db.db) != 0 else { throw Stop("モデルの保存先は使用中です") }
+        pg_guard_reset(db.policy)
+        if db.checkModel || db.modelHashes == nil {
+            // Reject foreign schemas, triggers and shadowing temporary tables
+            // before using a database that raw guest SQL has accessed.
+            var expected:Set<String> = db.modelHashes == nil ? [] : [Self.modelTable,Self.rowTable]
+            try modelSQL(db,"SELECT sql FROM main.sqlite_master WHERE name NOT GLOB 'sqlite_*' UNION ALL SELECT sql FROM sqlite_temp_master") { s in
+                guard sqlite3_column_type(s,0) == SQLITE_TEXT, sqlite3_column_bytes(s,0) <= 512,
+                      let text = sqlite3_column_text(s,0), expected.remove(String(cString:text)) != nil else {
+                    throw Stop("モデルの SQLite スキーマが異なります")
+                }
+            }
+            guard expected.isEmpty else { throw Stop("モデルの SQLite テーブルがありません") }
+            if var hashes = db.modelHashes {
+                try modelSQL(db,"SELECT entity,versionHash FROM main.PlayIPAModel") { s in
+                    guard sqlite3_column_type(s,0) == SQLITE_TEXT, sqlite3_column_bytes(s,0) <= 512,
+                          let name = sqlite3_column_text(s,0), let hash = hashes.removeValue(forKey:String(cString:name)),
+                          sqlite3_column_type(s,1) == SQLITE_BLOB, sqlite3_column_bytes(s,1) == 32,
+                          let bytes = sqlite3_column_blob(s,1), hash == Data(bytes:bytes,count:32) else {
+                        throw Stop("モデルのバージョンが異なります")
+                    }
+                }
+                guard hashes.isEmpty else { throw Stop("モデルの定義が不足しています") }
+            }
+            db.checkModel = false
+        }
+        return db
+    }
+
+    func attachModel(_ path:String,hashes:[String:Data],readOnly:Bool) throws {
+        guard (1...512).contains(hashes.count),
+              hashes.allSatisfy({ !$0.key.isEmpty && $0.key.utf8.count <= 512 && !$0.key.contains("\0") && $0.value.count == 32 }) else {
+            throw Stop("モデルの定義が不正です")
+        }
+        let db = try modelDatabase(path,create:!readOnly)
+        if let existing = db.modelHashes {
+            guard existing == hashes else { throw Stop("モデルのバージョンが異なります") }
+            return
+        }
+        guard !readOnly else { throw Stop("読み取り専用の保存先を初期化できません") }
+        try modelTransaction(db) {
+            try modelSQL(db,Self.modelTable)
+            try modelSQL(db,Self.rowTable)
+            for (name,hash) in hashes {
+                try modelSQL(db,"INSERT INTO main.PlayIPAModel(entity,versionHash) VALUES(?1,?2)",[.text(name),.blob(hash)])
+            }
+        }
+        db.modelHashes = hashes
+        named[path] = db
+    }
+
+    func readModel(_ path:String,entity:String) throws -> [ModelRow] {
+        let db = try modelDatabase(path)
+        guard entity.utf8.count <= 512, db.modelHashes?[entity] != nil else { throw Stop("未登録のエンティティ") }
+        var rows = [ModelRow](), remaining = 4 << 20
+        try modelSQL(db,"SELECT id,payload FROM main.PlayIPARows WHERE entity=?1 ORDER BY id",[.text(entity)]) { s in
+            let id = Int(sqlite3_column_int64(s,0)), size = Int(sqlite3_column_bytes(s,1))
+            guard id > 0, rows.count < 4096, sqlite3_column_type(s,1) == SQLITE_BLOB,
+                  (1...524288).contains(size), size <= remaining, let bytes = sqlite3_column_blob(s,1) else {
+                throw Stop("モデルの行が不正または上限を超えています")
+            }
+            try self.modelCharge(size)
+            remaining -= size
+            rows.append(ModelRow(id:id,entity:entity,payload:Data(bytes:bytes,count:size)))
+        }
+        return rows
+    }
+
+    func saveModel(_ path:String,rows:[ModelRow],deleted:[Int]) throws -> [Int] {
+        let db = try modelDatabase(path)
+        guard let hashes = db.modelHashes, rows.count <= 4096, deleted.count <= 4096-rows.count,
+              deleted.allSatisfy({ $0 > 0 }), Set(deleted).count == deleted.count else {
+            throw Stop("モデルの保存件数または削除対象が不正です")
+        }
+        var seen = Set(deleted), remaining = 4 << 20
+        for row in rows {
+            guard row.entity.utf8.count <= 512, hashes[row.entity] != nil,
+                  row.id == 0 || (row.id > 0 && seen.insert(row.id).inserted),
+                  (1...524288).contains(row.payload.count), row.payload.count <= remaining else {
+                throw Stop("モデルの保存データが不正です")
+            }
+            remaining -= row.payload.count
+        }
+        var ids = rows.map { $0.id }
+        try modelTransaction(db) {
+            for id in deleted {
+                try modelSQL(db,"DELETE FROM main.PlayIPARows WHERE id=?1",[.id(id)])
+                guard sqlite3_changes(db.db) == 1 else { throw Stop("モデルの削除対象がありません") }
+            }
+            // Updates cannot refer to a new ID allocated later in this batch.
+            for row in rows where row.id > 0 {
+                try modelSQL(db,"UPDATE main.PlayIPARows SET payload=?1 WHERE id=?2 AND entity=?3",
+                             [.blob(row.payload),.id(row.id),.text(row.entity)])
+                guard sqlite3_changes(db.db) == 1 else { throw Stop("モデルの更新対象がありません") }
+            }
+            for (i,row) in rows.enumerated() where row.id == 0 {
+                try modelSQL(db,"INSERT INTO main.PlayIPARows(entity,payload) VALUES(?1,?2)",[.text(row.entity),.blob(row.payload)])
+                ids[i] = Int(sqlite3_last_insert_rowid(db.db))
+                guard ids[i] > 0 else { throw Stop("モデルの識別子を割り当てられません") }
+            }
+            try modelSQL(db,"SELECT count(*),sum(length(payload)) FROM main.PlayIPARows") { s in
+                guard sqlite3_column_int64(s,0) <= 4096, sqlite3_column_int64(s,1) <= 4 << 20 else {
+                    throw Stop("モデルの SQLite 保存上限")
+                }
+            }
+        }
+        return ids
     }
 }

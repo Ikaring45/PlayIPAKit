@@ -158,6 +158,9 @@ extension UIKitGuest {
         return try image.load(id+16)
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind.hasPrefix("NSManaged") || kind.hasPrefix("NSPersistent") || kind == "NSFetchRequest" || kind == "NSEntityDescription" {
+            if try managedMessage(selector,object,kind,arg) { return true }
+        }
         if kind == "UNUserNotificationCenter" || kind == "UNNotificationSettings" {
             if try notificationSettingsCall(selector,object,kind,arg) { return true }
         }
@@ -837,10 +840,6 @@ extension UIKitGuest {
             cpu.x[0] = object
         case ("NSPersistentStoreCoordinator","managedObjectModel"):
             cpu.x[0] = attributes[object]?["managedObjectModel"] ?? 0
-        case ("NSPersistentStoreCoordinator","persistentStores"):
-            // A new coordinator has no stores. Adding one remains unsupported.
-            guard attributes[object]?["managedObjectModel"] != nil else { return false }
-            cpu.x[0] = try property([Int]())
         case ("NSManagedObjectModel","initWithContentsOfURL:"):
             guard let path = collection.filePaths[arg], let model = collection.modelFiles[path] else {
                 cpu.x[0] = 0

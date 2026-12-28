@@ -61,6 +61,7 @@ final class UIKitGuest {
     var layerChildren = [Int:[Int]]()
     var layingOut = Set<Int>()
     let sql = GuestSQLite()
+    let managed = GuestManagedData()
     var guestTask = GuestTask()
     var runtimeClassNames = [String:Int]()
     var classicLocaleStorage = 0, classicCharFacet = 0
@@ -882,6 +883,7 @@ final class UIKitGuest {
     }
 
     func objectProperty(_ object:Int,key:String) throws -> Int {
+        if let record = managed.records[object] { return try managedField(record,key) }
         let name = type(object)
         guard !key.isEmpty, !key.contains(":"), key.utf8.count < 256, initializationDepth < 32,
               let cls = classIDs[name] else { throw Stop("未対応の KVC 参照 " + name) }
@@ -1020,7 +1022,7 @@ final class UIKitGuest {
     private func allocateGuest(_ kind:String,initialize:Bool,zone:Int = 0) throws {
         guard let cls = classIDs[kind] else {
             cpu.x[0] = try make(kind)
-            if initialize && ["NSUUID","NSData","NSMutableData","NSURLComponents"].contains(kind) { _ = try foundation("init",cpu.x[0],kind,0) }
+            if initialize && ["NSUUID","NSData","NSMutableData","NSURLComponents","NSManagedObjectContext","NSFetchRequest"].contains(kind) { _ = try foundation("init",cpu.x[0],kind,0) }
             return
         }
         if let entry = try inheritedMethod(cls,"allocWithZone:",isClass:true) {

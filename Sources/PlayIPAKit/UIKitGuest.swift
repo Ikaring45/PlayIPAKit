@@ -445,6 +445,7 @@ final class UIKitGuest {
     var threadKeys = [Int:(value:Int,destructor:Int)]()
     var anonymousRegions = [Int:Int]()
     var conditionVariables = Set<Int>()
+    private var initializingOnce = Set<Int>()
     var mutexDepth = [Int:Int]()
     private var mutexAttributes = [Int:Int]()
     private var recursiveMutexes = Set<Int>()
@@ -1803,6 +1804,24 @@ final class UIKitGuest {
             case 200: cpu.x[0] = cpu.heapLimit/16384
             default: throw Stop("未対応の sysconf 項目 " + String(id))
             }
+        case "_pthread_once":
+            // Darwin LP64 control contains a signature followed by os_once_t.
+            // Only publish completion after the guest callback returns.
+            guard id != 0, id & 7 == 0 else { cpu.x[0] = 22; return }
+            let signature = try cpu.read(id,8), state = try cpu.read(id &+ 8,8)
+            if signature == 0x4f4e4345 && state == -1 { cpu.x[0] = 0; return }
+            guard signature == 0x30b1bcba && state == 0 else { throw Stop("未対応の pthread_once 状態") }
+            let entry = cpu.x[1]
+            guard let text = image.sections["__text"], text.size >= 4, entry & 3 == 0,
+                  entry >= text.address, entry <= text.address+text.size-4 else {
+                throw Stop("pthread_once の初期化関数が不正です")
+            }
+            guard initializingOnce.insert(id).inserted else { throw Stop("pthread_once の再入") }
+            defer { initializingOnce.remove(id) }
+            try runBlockHelper(entry,0,0)
+            try cpu.write(id &+ 8,-1,8)
+            try cpu.write(id,0x4f4e4345,8)
+            cpu.x[0] = 0
         case "_pthread_cond_init":
             guard id != 0, cpu.x[1] == 0, conditionVariables.count < 65536 else { throw Stop("未対応の pthread_cond 属性") }
             conditionVariables.insert(id)

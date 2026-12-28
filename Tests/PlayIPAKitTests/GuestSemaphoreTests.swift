@@ -107,6 +107,39 @@ final class GuestSemaphoreTests: XCTestCase {
         XCTAssertNotEqual(try invoke(g,"wait",semaphore),0)
     }
 
+    func testPthreadOnceRunsGuestInitializerOncePerControl() throws {
+        var data = Data(count:32)
+        // Increment the guest word addressed by x19.
+        for word:UInt32 in [0xf9400268,0x91000508,0xf9000268,0xd65f03c0] {
+            withUnsafeBytes(of:word.littleEndian) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        g.image.segments.append((4096,32,16))
+        g.image.sections["__text"] = (4096,16)
+        let first = try cpu.reserve(16), next = try cpu.reserve(16), count = try cpu.reserve(8)
+        cpu.x[19] = count
+        try cpu.write(count,0,8)
+        for control in [first,next] {
+            try cpu.write(control,0x30b1bcba,8)
+            try cpu.write(control+8,0,8)
+        }
+        func run(_ control:Int,_ pc:Int = 4096) throws {
+            cpu.x[0] = control
+            cpu.x[1] = pc
+            try g.dispatch("_pthread_once")
+        }
+        XCTAssertThrowsError(try run(first,4112))
+        XCTAssertEqual(try cpu.read(first+8,8),0)
+        try run(first)
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertEqual(try cpu.read(first,8),0x4f4e4345)
+        XCTAssertEqual(try cpu.read(first+8,8),-1)
+        try run(first)
+        XCTAssertEqual(try cpu.read(count,8),1)
+        try run(next)
+        XCTAssertEqual(try cpu.read(count,8),2)
+    }
+
     private func mach(_ g:UIKitGuest,_ symbol:String,_ args:Int...) throws -> Int {
         for (index,value) in args.enumerated() { g.cpu.x[index] = value }
         try g.dispatch(symbol)

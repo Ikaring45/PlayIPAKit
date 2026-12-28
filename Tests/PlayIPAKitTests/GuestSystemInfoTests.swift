@@ -118,6 +118,26 @@ final class GuestSystemInfoTests: XCTestCase {
         XCTAssertEqual(try cpu.read(output+56,8),901)
     }
 
+    func testGuestBackgroundFetchIntervalIsSessionLocalAndDoesNotSchedule() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let app = try g.make("UIApplication")
+        let selector = "setMinimumBackgroundFetchInterval:"
+        for interval in [0.0,12.5,Double.greatestFiniteMagnitude] {
+            cpu.fp[0] = Int(truncatingIfNeeded:interval.bitPattern)
+            XCTAssertTrue(try g.foundation(selector,app,"UIApplication",42))
+            XCTAssertEqual(g.background.minimumFetchInterval,interval)
+        }
+        for invalid in [-1.0,Double.nan,Double.infinity] {
+            cpu.fp[0] = Int(truncatingIfNeeded:invalid.bitPattern)
+            XCTAssertThrowsError(try g.foundation(selector,app,"UIApplication",0))
+        }
+        XCTAssertEqual(g.background.minimumFetchInterval,Double.greatestFiniteMagnitude)
+        XCTAssertTrue(try g.foundation("backgroundRefreshStatus",app,"UIApplication",0))
+        XCTAssertEqual(cpu.x[0],1)
+        XCTAssertTrue(g.background.pending.isEmpty)
+        XCTAssertTrue(g.background.assertions.isEmpty)
+    }
+
     private enum Query {
         case named(String)
         case mib(Int,Int)

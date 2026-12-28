@@ -2782,6 +2782,13 @@ final class UIKitGuest {
         try installOutputStreamTables()
         var constants = ["_UIWindowSceneSessionRoleApplication":role]
         for (site,symbol) in image.imports {
+            if (symbol == "_UIApplicationBackgroundFetchIntervalMinimum" ||
+                symbol == "_UIApplicationBackgroundFetchIntervalNever"), constants[symbol] == nil {
+                let value = symbol.hasSuffix("Never") ? Double.greatestFiniteMagnitude : 0.0
+                let address = try cpu.reserve(8)
+                try cpu.write(address,Int(truncatingIfNeeded:value.bitPattern),8)
+                constants[symbol] = address
+            }
             if let key = bundleKeys[symbol], constants[symbol] == nil {
                 let id = try make("NSString")
                 stringValues[id] = key

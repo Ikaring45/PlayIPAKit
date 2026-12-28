@@ -14,6 +14,8 @@ extension UIKitGuest {
         }
         // These completion assertions live only for the lifetime of the guest.
         // They neither schedule work nor extend the host process's runtime.
+        // Requested interval only. The guest cannot wake its host.
+        var minimumFetchInterval = Double.greatestFiniteMagnitude
         var nextAssertion = 1
         var assertions = [Int:Int]()
         var scheduler = 0
@@ -28,6 +30,12 @@ extension UIKitGuest {
         let second = cpu.x[3]
         let allowed = info["BGTaskSchedulerPermittedIdentifiers"] as? [String] ?? []
         switch (kind,selector) {
+        case ("UIApplication","setMinimumBackgroundFetchInterval:"):
+            let interval = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            guard interval.isFinite, interval >= 0 else { throw Stop("無効なバックグラウンド更新間隔") }
+            background.minimumFetchInterval = interval
+        case ("UIApplication","backgroundRefreshStatus"):
+            cpu.x[0] = 1 // UIBackgroundRefreshStatusDenied
         case ("UIApplication","beginBackgroundTaskWithName:expirationHandler:"),
              ("UIApplication","beginBackgroundTaskWithExpirationHandler:"):
             guard background.assertions.count < 128, background.nextAssertion < Int.max else {

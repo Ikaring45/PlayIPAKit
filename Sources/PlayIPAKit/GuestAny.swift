@@ -128,6 +128,7 @@ extension UIKitGuest {
     }
 
     func guestObjectType(_ object:Int) throws -> Int {
+        if object != 0 && object == ui.mainActor { return try mainActorMetadata() }
         let kind = isStableBlock(object) ? "NSBlock" : (namedColors.contains(object) ? "UIColor" : type(object))
         // Objective-C class records do not have a Swift value witness pointer
         // at offset -8. Use guest metadata even for image-defined classes.

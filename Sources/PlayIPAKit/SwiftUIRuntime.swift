@@ -163,7 +163,21 @@ extension UIKitGuest {
         return path.reversed().joined(separator:".")
     }
 
+    func mainActorMetadata() throws -> Int {
+        if ui.mainActorType == 0 {
+            let storage = try make("Swift.MainActor.Type")
+            try installReferenceTable(storage)
+            let metadata = storage+8
+            try cpu.write(metadata,metadata,8)
+            objects[metadata] = "Swift.MainActor.Type"
+            ui.mainActorType = metadata
+        }
+        return ui.mainActorType
+    }
+
     func swiftCall(_ symbol: String) throws -> Bool {
+        if (symbol.hasPrefix("_swift_task_") || symbol == GuestSwiftTasks.valueFunction || symbol == GuestSwiftTasks.yieldFunction || symbol == "PlayIPA.asyncComplete"),
+           try asyncCall(symbol) { return true }
         let x = cpu.x
         switch symbol {
         case "_$s7SwiftUI4FontV5titleACvgZ":
@@ -296,8 +310,7 @@ extension UIKitGuest {
             }
             try cpu.write(x[8],ui.eligibilityPublishers[owner] ?? 0,8)
         case "_$sScMMa":
-            if ui.mainActorType == 0 { ui.mainActorType = try make("Swift.MainActor.Type") }
-            cpu.x[0] = ui.mainActorType
+            cpu.x[0] = try mainActorMetadata()
             cpu.x[1] = 0
         case "_$sScM6sharedScMvgZ":
             if ui.mainActor == 0 { ui.mainActor = try make("Swift.MainActor") }
@@ -318,8 +331,8 @@ extension UIKitGuest {
             guard x[0] != 0, x[1] == 0, x[0] == ui.mainActor || ui.defaultActors.contains(x[0]) else {
                 throw Stop("未対応の Swift Executor")
             }
-            // No default-actor job is running on the synchronous guest entry.
-            cpu.x[0] = x[0] == ui.mainActor && localThreadID == 1 ? 1 : 0
+            let executor = swiftTasks.active?.executor ?? (localThreadID == 1 ? ui.mainActor : 0)
+            cpu.x[0] = x[0] == executor ? 1 : 0
         case "_swift_getForeignTypeMetadata":
             cpu.x[0] = try foreignReferenceType(x[1])
             cpu.x[1] = 0
@@ -894,6 +907,7 @@ extension UIKitGuest {
             cpu.x[8] = ui.app
             try cpu.execute(initialize,call:dispatch)
         }
+        if pendingWorkCount > 0 { try drainBlocks() }
         return try renderBody(initial:!tapped)
     }
 

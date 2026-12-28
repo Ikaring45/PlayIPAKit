@@ -246,6 +246,17 @@ final class UIKitGuest {
             self.releaseAfterCall = releaseAfterCall
         }
     }
+    let swiftTasks = GuestSwiftTasks()
+    func enqueueSwiftJob(_ job:GuestSwiftTasks.Job) throws {
+        guard !job.ready, !job.completed, pendingBlocks.count < 256 else {
+            throw Stop("Swift タスクの二重登録またはキュー上限")
+        }
+        let main = job.executor != 0 && job.executor == ui.mainActor
+        let queue = try main ? swiftMainQueue() : (job.executor == 0 ? job.handle : job.executor)
+        let label = main ? "com.apple.main-thread" : "guest.swift"
+        job.ready = true
+        pendingBlocks.append(.init(0,job.handle,main,label,nil,nil,queue))
+    }
     private var pendingBlocks = [WorkItem]()
     var animationsEnabled = true
     var animationDuration = 0.0
@@ -274,10 +285,11 @@ final class UIKitGuest {
               let deadline = state["deadline"] else { return false }
         return deadline <= tick
     }
+    private var needsNextFrame:Bool { !pendingBlocks.isEmpty || hasTimedWork }
     var hasTimedWork:Bool { workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil } }
     func workIsDue(now:Double) -> Bool {
         let tick = scheduler.now
-        return workerDue(by:tick) || delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
+        return !pendingBlocks.isEmpty || workerDue(by:tick) || delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
             timers.values.contains { $0.loop != nil && $0.deadline <= now }
     }
     func dueWork(now:Int) throws {
@@ -351,10 +363,16 @@ final class UIKitGuest {
         defer { inBackgroundBlock = old; currentQueueLabel = originalLabel; currentQueue = originalQueue }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh
         defer { cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high }
-        var index = 0
+        var index = 0, allowTask = true
         while !pendingBlocks.isEmpty {
             guard index < 256 else { throw Stop("非同期処理の上限") }
-            let block = pendingBlocks.removeFirst()
+            // Offer a generic Swift executor a turn between dispatch callbacks.
+            // Jobs for MainActor stay in FIFO order with the main queue.
+            let position = allowTask ? pendingBlocks.firstIndex {
+                !$0.main && $0.entry == 0 && swiftTasks.jobs[$0.context] != nil
+            } : nil
+            let block = pendingBlocks.remove(at:position ?? 0)
+            allowTask = block.entry != 0 || swiftTasks.jobs[block.context] == nil
             index += 1
             if let monitor = pathUpdates.removeValue(forKey:block.context),
                attributes[monitor]?["cancelled"] == 1 { continue }
@@ -368,7 +386,9 @@ final class UIKitGuest {
                 cpu.x[2] = attributes[block.context]?["reachInfo"] ?? 0
             }
             do {
-                if block.entry == 0 && type(block.context) == "NSURLSessionDataTask" {
+                if block.entry == 0 && swiftTasks.jobs[block.context] != nil {
+                    try runSwiftJob(block.context)
+                } else if block.entry == 0 && type(block.context) == "NSURLSessionDataTask" {
                     try completeDataTask(block.context)
                 } else { try cpu.execute(block.entry,call:dispatch) }
                 if block.releaseAfterCall {
@@ -398,7 +418,9 @@ final class UIKitGuest {
         }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc
         let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
-        let bindings = taskBindings, keys = threadValues
+        let bindings = taskBindings, keys = threadValues, job = swiftTasks.active
+        swiftTasks.active = nil
+        defer { swiftTasks.active = job }
         defer {
             waitingQueues.remove(waitingID)
             currentQueue = caller; currentQueueLabel = label; inBackgroundBlock = background
@@ -442,7 +464,9 @@ final class UIKitGuest {
                 cpu.x[2] = attributes[item.context]?["reachInfo"] ?? 0
             }
             do {
-                if item.entry == 0 && type(item.context) == "NSURLSessionDataTask" {
+                if item.entry == 0 && swiftTasks.jobs[item.context] != nil {
+                    try runSwiftJob(item.context)
+                } else if item.entry == 0 && type(item.context) == "NSURLSessionDataTask" {
                     try completeDataTask(item.context)
                 } else { try cpu.execute(item.entry,call:dispatch) }
                 if item.releaseAfterCall { try releaseCopiedBlock(item.context) }
@@ -3016,6 +3040,7 @@ final class UIKitGuest {
         let bundleKeys = ["_kCFBundleVersionKey":"CFBundleVersion","_kCFBundleNameKey":"CFBundleName",
                           "_kCFBundleExecutableKey":"CFBundleExecutable","_kCFBundleIdentifierKey":"CFBundleIdentifier"]
         try installEmptyCollections()
+        try installAsyncFunctions()
         try installDispatchPredicates()
         try installGuestTask()
         try installAnyMetadata()
@@ -3112,7 +3137,7 @@ final class UIKitGuest {
         try drainBlocks()
         cpu.x[0] = launched
         var frame = try snapshot()
-        if !actions.isEmpty || !background.pending.isEmpty || hasTimedWork { frame.session = GuestSession(self) }
+        if !actions.isEmpty || !background.pending.isEmpty || needsNextFrame { frame.session = GuestSession(self) }
         return frame
     }
     private func initializeGuest(_ entry:Int,object:Int) throws {
@@ -3163,7 +3188,7 @@ final class UIKitGuest {
         var frame = Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data())
         frame.frameworkCalls = cpu.frameworkCalls
         frame.pendingTasks = background.pending.count
-        frame.timedWork = hasTimedWork
+        frame.timedWork = needsNextFrame
         frame.screen = screen
         return frame
     }

@@ -86,6 +86,7 @@ final class GuestCPU {
     var nextThreadTick = Int.max
     var onThreadTick:(() throws -> Void)?
     private(set) var atWorkerRoot = false
+    private(set) var interpreterDepth = 0
     let executionLimit:Int
     let objectLimit:Int
     let heapLimit:Int
@@ -254,6 +255,8 @@ final class GuestCPU {
     // A worker can pause only between instructions in its outer interpreter.
     // Nested guest calls must return to the Swift helper that made them.
     func resume(worker:Bool,call:(String) throws -> Void) throws {
+        interpreterDepth += 1
+        defer { interpreterDepth -= 1 }
         let previous = atWorkerRoot
         atWorkerRoot = worker
         defer { atWorkerRoot = previous }

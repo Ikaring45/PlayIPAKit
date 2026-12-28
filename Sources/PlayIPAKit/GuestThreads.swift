@@ -52,7 +52,11 @@ final class GuestScheduler {
 }
 
 extension UIKitGuest {
-    var threadID:Int { scheduler.active?.handle ?? 1 }
+    var threadID:Int {
+        if let thread = scheduler.active { return thread.handle }
+        if let job = swiftTasks.active, inBackgroundBlock { return job.handle }
+        return 1
+    }
     var localThreadID:Int { scheduler.active?.handle ?? (inBackgroundBlock ? 0 : 1) }
 
     private func scheduleWorker() {
@@ -64,8 +68,7 @@ extension UIKitGuest {
 
     private func createWorker() throws {
         let x = cpu.x
-        guard x[0] != 0, x[2] & 3 == 0, let text = image.sections["__text"],
-              text.size >= 4, x[2] >= text.address, x[2] <= text.address+text.size-4 else {
+        guard x[0] != 0, image.containsInstruction(x[2]) else {
             cpu.x[0] = 22
             return
         }
@@ -139,9 +142,10 @@ extension UIKitGuest {
                 thread.deadline = -1
                 thread.registers.x[0] = result
             }
-            let saved = (currentQueue,currentQueueLabel,inBackgroundBlock)
+            let saved = (currentQueue,currentQueueLabel,inBackgroundBlock,swiftTasks.active)
             try exchangeWorker(thread)
             scheduler.active = thread
+            swiftTasks.active = nil
             currentQueue = 0
             currentQueueLabel = "guest.pthread"
             inBackgroundBlock = true
@@ -157,7 +161,7 @@ extension UIKitGuest {
             } catch { failure = error }
             try exchangeWorker(thread)
             scheduler.active = nil
-            (currentQueue,currentQueueLabel,inBackgroundBlock) = saved
+            (currentQueue,currentQueueLabel,inBackgroundBlock,swiftTasks.active) = saved
             if let failure {
                 throw Stop("ゲストスレッド " + String(thread.number) + "・" + String(cpu.steps) +
                            " ステップ\n" + (failure.localizedDescription))

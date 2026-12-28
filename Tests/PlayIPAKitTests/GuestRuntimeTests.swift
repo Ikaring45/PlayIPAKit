@@ -3862,6 +3862,11 @@ final class GuestRuntimeTests: XCTestCase {
         let process = try g.make("NSProcessInfo")
         XCTAssertTrue(try g.foundation("physicalMemory",process,"NSProcessInfo",0))
         XCTAssertEqual(cpu.x[0],cpu.heapLimit)
+        for selector in ["thermalState","isLowPowerModeEnabled"] {
+            cpu.x[0] = process
+            XCTAssertTrue(try g.foundation(selector,process,"NSProcessInfo",0))
+            XCTAssertEqual(cpu.x[0],0)
+        }
         let version = try cpu.reserve(24)
         cpu.x[8] = version
         XCTAssertTrue(try g.foundation("operatingSystemVersion",process,"NSProcessInfo",0))

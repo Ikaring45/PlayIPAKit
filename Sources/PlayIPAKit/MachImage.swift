@@ -17,6 +17,13 @@ final class MachImage {
     var imports = [Int: String]()
     var relocated = [Int: Int]()
     var base = 0, start = 0
+    private var frameworkText = [Range<Int>]()
+
+    func containsInstruction(_ address:Int) -> Bool {
+        guard address >= 0, address & 3 == 0 else { return false }
+        if let s = sections["__text"], address >= s.address, address-s.address <= s.size-4 { return true }
+        return frameworkText.contains { address >= $0.lowerBound && address <= $0.upperBound-4 }
+    }
 
     func read(_ p: Int, _ size: Int = 4) throws -> Int {
         if p >= bytes.count, let lib = libraries.last(where: { $0.start <= p }) {
@@ -199,10 +206,12 @@ final class MachImage {
             let lib = try MachImage(MachImage.thin(data))
             guard try lib.read(0) == 0xfeedfacf, try lib.read(4) == 0x0100000c, try lib.read(12) == 6,
                   lib.base == 0, lib.segments.allSatisfy({ $0.address+$0.size < 0x10000000 }),
-                  lib.sections["__text"] != nil else { throw Stop("未対応の Framework 形式: " + relative) }
+                  let text = lib.sections["__text"], text.address < 0x10000000,
+                  text.size <= 0x10000000-text.address else { throw Stop("未対応の Framework 形式: " + relative) }
             let slide = 0x200000000 + modules.count * 0x10000000
             let file = total
             modules[slide] = relative
+            frameworkText.append((slide+text.address)..<(slide+text.address+text.size))
             libraries.append((file,lib.bytes))
             total += lib.bytes.count
             for s in lib.segments { segments.append((slide+s.address,file+s.offset,s.size)) }

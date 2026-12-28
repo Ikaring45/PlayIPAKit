@@ -1,4 +1,4 @@
-# PlayIPAKit 0.21
+# PlayIPAKit 0.22
 
 Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命令を解釈して、対応するアプリの画面を表示します。ボタンを押すとゲスト側の処理を実行します。外部ランチャーやゲスト専用の SDK は不要です。汎用の iOS 実行環境としては開発途中です。
 
@@ -11,7 +11,7 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.21.0 以降を選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.22.0 以降を選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 
@@ -63,6 +63,14 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 
 ゲストの端末名とモデルは iPad 固定です。画面寸法は仮想的に390×844ポイント、3倍スケールとし、実機の寸法とは異なります。端末識別子は渡しません。ファイルと設定はセッション内で管理し、App Group は共有しません。Dispatch キューは逐次処理で、実際の並列動作や端末のメモリ状況は再現しません。ゲストのネットワーク通信は未対応です。動画は下記のローカル MP4 に限定しています。
 
+## 0.22 の Swift Concurrency
+
+[Tasks.ipa](https://github.com/Ikaring45/PlayIPAKit/releases/download/0.22.0/Tasks.ipa) を実行すると、起動時の「Pending」が「Tasks OK」に変わります。表示の更新は起動処理の完了後です。サンプルは起動中に値を 7 から 11 に変更し、MainActor で 11 × 3 を計算して `await Task.yield()` を呼びます。再開後に 11 を足して 44 になった場合だけ成功を表示します。最初の描画までに処理が終わると「Pending」は見えません。
+
+- [Swift ランタイムのタスク作成処理](https://github.com/swiftlang/swift/blob/main/stdlib/public/Concurrency/Task.cpp) と [非同期呼び出しの定義](https://github.com/swiftlang/swift/blob/main/include/swift/Runtime/Concurrency.h) を参照し、`_swift_task_create` が受け取るゲストのクロージャをキューに登録します。ゲストの ARM64 命令を協調実行し、タスクごとに継続先と作業領域を保持します。MainActor への復帰はメインキューの順序に従います。
+- 通常のキュー登録、標準 Actor への切り替え、一時領域の確保と解放、1ワードの TaskLocal の継承、キャンセル状態の照会、`Task.yield()`、非 throwing タスクの結果待ちに対応します。結果型は Void、Bool、Int、UInt、Int64、UInt64 に限ります。
+- 同時に複数のゲスト命令を実行することはありません。優先度によるスケジューリング、TaskGroup、エラーの送出、任意の Executor、外部サービスの非同期 API は未対応です。タスクは1セッション256件までで、中断後の再開にもキューの実行回数上限が適用されます。
+
 ## 0.21 の Core Data と SQLite
 
 - [Records.m](Examples/Records.m) は [Records モデル](Examples/Records.xcdatamodeld) を使います。4つのコンテキストを作り、文字列と64ビット整数を保存、別のコンテキストで取得して更新、さらに別のコンテキストで確認して削除し、最後の取得が空なら「Records OK」を表示します。[Records ワークフロー](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/records.yml) で iOS 向けにコンパイルしてゲスト内で動かします。
@@ -71,7 +79,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - [コンテキスト](https://developer.apple.com/documentation/CoreData/NSManagedObjectContext) ごとに別のオブジェクトを管理します。子の保存で親に反映し、最上位の保存で SQLite に書き込みます。追加・変更・削除は1つのトランザクションで処理します。読み取り専用のストアと保存失敗時の NSError にも対応しました。別のコンテキストが同じ行を変更した場合、古い内容に基づく更新と削除を拒否します。
 - NSFetchRequest はエンティティ名、単純な比較による絞り込み、並べ替え、取得開始位置、件数の指定に対応します。KVC で文字列、整数、真偽値、浮動小数点数、日時、バイナリデータ、UUID を扱います。リレーションシップの保存、属性の既定値、継承、任意の述語や競合の自動解決には未対応です。1ストアあたり最大4,096行、行のデータは1件512 KiB、合計4 MiBです。
 - 文字列がキーの NSDictionary を Swift の `[String: Any]` に変換できます。文字列、数値、配列、辞書などの値をゲスト内の参照として保持し、Swift 側でキーを検索できます。文字列だけを含む NSArray を `[String]` に変換する処理も追加しました。
-- Swift の標準 Actor の初期化と破棄、メイン Actor と各 Actor の実行先の識別を追加しました。動的キャストの [ProhibitIsolatedConformances](https://github.com/swiftlang/swift/blob/main/include/swift/ABI/MetadataValues.h) が指定されたとき、グローバル Actor に隔離された準拠は対象から外します。TaskPriority の型情報と Optional のタグを扱います。`_swift_task_create` を介した Swift 非同期ジョブの実行は未対応です。
+- Swift の標準 Actor の初期化と破棄、メイン Actor と各 Actor の実行先の識別を追加しました。動的キャストの [ProhibitIsolatedConformances](https://github.com/swiftlang/swift/blob/main/include/swift/ABI/MetadataValues.h) が指定されたとき、グローバル Actor に隔離された準拠は対象から外します。TaskPriority の型情報と Optional のタグを扱います。
 - ゲスト内のファイル URL に拡張子を付け、ファイルの存在を確認できます。NSFileManager でディレクトリ直下のファイル、SQLite ストア、サブディレクトリを列挙できます。非表示項目の除外に対応し、リソース属性の先読みは行いません。NSData の読み込みが失敗した場合は NSError を返します。NSCondition はロック、待機、通知、全員への通知に対応し、待機したスレッドはロックを再取得してから処理を再開します。
 - Objective-C のプロパティは、インスタンスごとに確保した領域の中で読み書きします。512バイトを超えるサイズのクラスでも、末尾まで8バイトが収まる範囲の参照を扱えます。
 - URL の構成要素ごとの許可文字集合と、コピーした文字集合からの除外を扱います。C ロケールの英字の大文字・小文字変換、UTF-16 コード単位の書式指定にも対応しました。
@@ -242,7 +250,7 @@ MPRemoteCommandCenter の再生・スキップなどの操作とコールバッ�
 
 ## Objective-C のクラス初期化
 
-0.8 では初回使用時の [initialize](https://developer.apple.com/documentation/objectivec/nsobject-swift.class/initialize%28%29) を扱います。継承元を先に初期化し、同じクラスの初期化中に再びメッセージが送られても二重に呼びません。メタクラスとカテゴリのメソッド列挙、名前を使ったゲスト内のクラスとプロトコルの検索、スタック上のブロックのコピーに対応しました。ゲストの動的追加メソッドは列挙対象外です。ブロック内の参照の寿命やスレッド間の同期は完全には再現できません。Swift の TaskLocal は単一の同期処理で1ワードの値を扱う範囲に限られます。
+0.8 では初回使用時の [initialize](https://developer.apple.com/documentation/objectivec/nsobject-swift.class/initialize%28%29) を扱います。継承元を先に初期化し、同じクラスの初期化中に再びメッセージが送られても二重に呼びません。メタクラスとカテゴリのメソッド列挙、名前を使ったゲスト内のクラスとプロトコルの検索、スタック上のブロックのコピーに対応しました。ゲストの動的追加メソッドは列挙対象外です。ブロック内の参照の寿命やスレッド間の同期は完全には再現できません。Swift の TaskLocal は1ワードの値を扱う範囲に限られます。
 
 ## Swift の nil 変換
 

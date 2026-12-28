@@ -4,6 +4,17 @@ extension UIKitGuest {
     // Settings only. No host connection, cookies or credentials are shared.
     func configurationCall(_ selector:String,_ object:Int,_ arg:Int) throws -> Bool {
         switch selector {
+        case "backgroundSessionConfigurationWithIdentifier:", "backgroundSessionConfiguration:":
+            // Only model the configuration inside this guest. Never register a
+            // guest-selected identifier or a persistent transfer with the OS.
+            guard arg != 0 else { throw Stop("バックグラウンド構成の識別子がありません") }
+            let name = try text(arg)
+            guard !name.isEmpty, name.utf8.count <= 1024 else { throw Stop("バックグラウンド構成の識別子が不正です") }
+            let identifier = try make("NSString")
+            stringValues[identifier] = name
+            _ = try configurationCall("defaultSessionConfiguration",0,0)
+            attributes[cpu.x[0]]?["identifier"] = identifier
+            attributes[cpu.x[0]]?["sessionSendsLaunchEvents"] = 1
         case "defaultSessionConfiguration","ephemeralSessionConfiguration":
             let config = try make("NSURLSessionConfiguration")
             let ephemeral = selector == "ephemeralSessionConfiguration"
@@ -20,7 +31,7 @@ extension UIKitGuest {
             let copy = try make("NSURLSessionConfiguration")
             attributes[copy] = attributes[object]
             cpu.x[0] = copy
-        case "identifier": cpu.x[0] = 0
+        case "identifier": cpu.x[0] = attributes[object]?["identifier"] ?? 0
         case "timeoutIntervalForRequest", "timeoutIntervalForResource":
             cpu.fp[0] = attributes[object]?[selector] ?? 0
         case "setTimeoutIntervalForRequest:", "setTimeoutIntervalForResource:":
@@ -37,6 +48,7 @@ extension UIKitGuest {
                  "URLCredentialStorage","requestCachePolicy","networkServiceType","protocolClasses",
                  "allowsCellularAccess","allowsExpensiveNetworkAccess","allowsConstrainedNetworkAccess",
                  "waitsForConnectivity","connectionProxyDictionary","multipathServiceType",
+                 "sessionSendsLaunchEvents","sharedContainerIdentifier",
                  "discretionary","shouldUseExtendedBackgroundIdleMode":
                 if setter { attributes[object,default:[:]][key] = arg }
                 else { cpu.x[0] = attributes[object]?[key] ?? 0 }

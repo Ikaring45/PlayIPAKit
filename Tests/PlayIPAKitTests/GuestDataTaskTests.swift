@@ -56,6 +56,27 @@ final class GuestDataTaskTests: XCTestCase {
         return (block,result)
     }
 
+    func testBackgroundConfigurationIsIsolatedAndCannotStartForegroundTransfer() throws {
+        let g = try guest(), cls = 8216
+        g.image.imports[cls] = "_OBJC_CLASS_$_NSURLSessionConfiguration"
+        let name = try string(g,"test.downloads")
+        let config = try send(g,cls,"backgroundSessionConfigurationWithIdentifier:",name)
+        g.stringValues[name] = "changed"
+        XCTAssertEqual(try g.text(send(g,config,"identifier")),"test.downloads")
+        XCTAssertEqual(try send(g,config,"sessionSendsLaunchEvents"),1)
+        let session = try send(g,sessionClass,"sessionWithConfiguration:",config)
+        try send(g,config,"setSessionSendsLaunchEvents:",0)
+        let copy = try send(g,session,"configuration")
+        XCTAssertEqual(try g.text(send(g,copy,"identifier")),"test.downloads")
+        XCTAssertEqual(try send(g,copy,"sessionSendsLaunchEvents"),1)
+        XCTAssertEqual(try send(g,config,"sessionSendsLaunchEvents"),0)
+        XCTAssertEqual(try send(g,configuration(g),"identifier"),0)
+        let url = try send(g,urlClass,"URLWithString:",string(g,"https://example.com/"))
+        XCTAssertThrowsError(try send(g,session,"dataTaskWithURL:",url))
+        XCTAssertThrowsError(try send(g,cls,"backgroundSessionConfigurationWithIdentifier:",0))
+        XCTAssertEqual(g.network.requests,0)
+    }
+
     func testSessionCopiesConfigurationAndPreservesDelegateQueue() throws {
         let g = try guest()
         let shared = try send(g,sessionClass,"sharedSession")

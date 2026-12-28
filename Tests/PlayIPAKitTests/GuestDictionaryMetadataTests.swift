@@ -38,6 +38,46 @@ final class GuestDictionaryMetadataTests: XCTestCase {
         return guest
     }
 
+    func testForeignCFStringRequiresACompleteRootClass() throws {
+        func makeGuest(completion:Int = 0, name:String = "CFString") throws -> UIKitGuest {
+            var bytes = Data(count:32+160)
+            func put(_ pos:Int,_ value:Int) {
+                for i in 0..<4 { bytes[32+pos+i] = UInt8(truncatingIfNeeded:value >> (i*8)) }
+            }
+            put(8,128-8)
+            put(64,0x60010)
+            put(68,-68)
+            put(72,136-72)
+            put(108,completion)
+            for (i,b) in "__C".utf8.enumerated() { bytes[32+128+i] = b }
+            for (i,b) in name.utf8.enumerated() { bytes[32+136+i] = b }
+            let g = try UIKitGuest(MachImage(bytes))
+            g.image.segments.append((4096,32,160))
+            return g
+        }
+        func query(_ g:UIKitGuest,stride:Int = 8,superclass:Int = 0) throws -> (Int,Int) {
+            let base = try g.cpu.reserve(256)
+            try g.installReferenceTable(base)
+            try g.cpu.write(base+8,0x203,8)
+            try g.cpu.write(base+16,4096+64,8)
+            try g.cpu.write(base+24,superclass,8)
+            try g.cpu.write(base+128+72,stride,8)
+            g.cpu.x[1] = base+8
+            try g.dispatch("_swift_getForeignTypeMetadata")
+            return (base+8,g.cpu.x[0])
+        }
+        let g = try makeGuest()
+        let (candidate,returned) = try query(g)
+        XCTAssertEqual(returned,candidate)
+        XCTAssertEqual(g.cpu.x[1],0)
+        XCTAssertEqual(try query(g).1,candidate)
+        XCTAssertTrue(g.ui.foreignTypes.isEmpty)
+        XCTAssertThrowsError(try query(g,stride:16))
+        XCTAssertThrowsError(try query(g,superclass:1))
+        XCTAssertThrowsError(try query(makeGuest(completion:4)))
+        XCTAssertThrowsError(try query(makeGuest(name:"CFNumber")))
+    }
+
     func testForeignNSStringKeyRequiresCompleteStaticLayout() throws {
         let g = try fixture()
         let candidate = try g.cpu.reserve(32)

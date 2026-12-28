@@ -45,6 +45,7 @@ final class SwiftUIRuntime {
     var objectArrayTypes = Set<Int>()
     var guestObjectArrays = [Int:(metadata:Int,limit:Int)]()
     var foreignTypes = [Int:Int]()
+    var foreignCFStrings = [Int:Int]()
     var dictionarySources = [Int:Int]()
     var dictionaryLayouts = [Int:GuestDictionaryLayout]()
     var weakTypes = [GuestWeakShape:Int]()
@@ -141,7 +142,7 @@ extension UIKitGuest {
         return try textValue(buffer)
     }
 
-    private func errorTypeName(_ descriptor:Int) throws -> String {
+    private func guestTypeName(_ descriptor:Int) throws -> String {
         var current = descriptor, path = [String]()
         for _ in 0..<8 {
             let kind = try image.load(current,4) & 0x1f
@@ -159,8 +160,31 @@ extension UIKitGuest {
             let target = link &+ (delta & ~1)
             current = try delta & 1 == 0 ? target : image.load(target,8)
         }
-        guard !path.isEmpty else { throw Stop("Swift エラー型名がありません") }
+        guard !path.isEmpty else { throw Stop("Swift 型名がありません") }
         return path.reversed().joined(separator:".")
+    }
+
+    // Foreign class metadata has a different descriptor and witness layout
+    // from a struct wrapping NSString. Accept only a complete CFString root
+    // with a preinstalled, pointer-sized reference value witness table.
+    private func foreignMetadata(_ candidate:Int) throws -> Int {
+        guard candidate != 0, try cpu.read(candidate,8) == 0x203 else {
+            return try foreignReferenceType(candidate)
+        }
+        let desc = try cpu.read(candidate &+ 8,8)
+        guard try image.load(desc,4) == 0x60010,
+              try image.load(desc &+ 20,4) == 0,
+              try image.load(desc &+ 36,4) == 0,
+              try image.load(desc &+ 44,4) == 0,
+              try cpu.read(candidate &+ 16,8) == 0,
+              try guestTypeName(desc) == "__C.CFString" else { throw Stop("未対応の Swift 外部クラス") }
+        let table = try cpu.read(candidate &- 8,8)
+        // A complete, inline, non-POD reference aligned to eight bytes.
+        guard table != 0, try cpu.read(table &+ 64,8) == 8, try cpu.read(table &+ 72,8) == 8,
+              try cpu.read(table &+ 80,4) & 0x004300ff == 0x10007 else { throw Stop("CFString の値型情報が不正です") }
+        if let existing = ui.foreignCFStrings[desc] { return existing }
+        ui.foreignCFStrings[desc] = candidate
+        return candidate
     }
 
     func mainActorMetadata() throws -> Int {
@@ -338,7 +362,7 @@ extension UIKitGuest {
             let executor = swiftTasks.active?.executor ?? (localThreadID == 1 ? ui.mainActor : 0)
             cpu.x[0] = x[0] == executor ? 1 : 0
         case "_swift_getForeignTypeMetadata":
-            cpu.x[0] = try foreignReferenceType(x[1])
+            cpu.x[0] = try foreignMetadata(x[1])
             cpu.x[1] = 0
         case "_swift_getWitnessTable":
             // A conformance descriptor is the guest handle for these witness lookups.
@@ -544,7 +568,7 @@ extension UIKitGuest {
             guard let box = ui.errorBoxes[ref] else { throw Stop("未対応の Swift エラー変換") }
             let desc = try image.load(box.metadata &+ 8,8)
             let domain = try make("NSString")
-            stringValues[domain] = try errorTypeName(desc)
+            stringValues[domain] = try guestTypeName(desc)
             let info = try make("NSDictionary")
             collection.dictionaries[info] = [:]
             // Imported word enums use their raw integer as the guest code.

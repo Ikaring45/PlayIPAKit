@@ -10,6 +10,8 @@ extension UIKitGuest {
             default: return false
             }
             guard attributes[object]?["invalidated"] != 1 else { throw Stop("無効化されたセッションです") }
+            let configuration = attributes[object]?["configuration"] ?? 0
+            guard attributes[configuration]?["identifier"] == nil else { throw Stop("バックグラウンド転送は未対応です") }
             let handler = selector.hasSuffix("completionHandler:") ? cpu.x[3] : 0
             // Freeze the request at creation, including mutable request headers.
             let request:Int
@@ -25,8 +27,7 @@ extension UIKitGuest {
             }
             // Zero lets the virtual session provide the default request interval.
             if collection.requests[request]?.timeout == 0 {
-                let config = attributes[object]?["configuration"] ?? 0
-                let bits = attributes[config]?["timeoutIntervalForRequest"] ?? 0
+                let bits = attributes[configuration]?["timeoutIntervalForRequest"] ?? 0
                 let interval = Double(bitPattern:UInt64(truncatingIfNeeded:bits))
                 collection.requests[request]?.timeout = interval.isFinite && interval > 0 ? interval : 60
             }

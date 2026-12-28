@@ -1200,6 +1200,29 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(cpu.x[0],0)
     }
 
+    func testIdentitySearchUsesReferenceAndAbsoluteIndices() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let a = try g.modelText("equal"), b = try g.modelText("equal"), c = try g.modelText("equal")
+        XCTAssertNotEqual(a,b)
+        let all = "indexOfObjectIdenticalTo:", range = all + "inRange:"
+        for kind in ["NSArray","NSMutableArray"] {
+            let array = try g.make(kind)
+            g.collection.arrays[array] = [a,b,a]
+            XCTAssertTrue(try g.foundation(all,array,kind,b))
+            XCTAssertEqual(cpu.x[0],1)
+            XCTAssertTrue(try g.foundation(all,array,kind,c))
+            XCTAssertEqual(cpu.x[0],NSNotFound)
+            cpu.x[3] = 1; cpu.x[4] = 2
+            XCTAssertTrue(try g.foundation(range,array,kind,a))
+            XCTAssertEqual(cpu.x[0],2)
+            cpu.x[3] = 3; cpu.x[4] = 0
+            XCTAssertTrue(try g.foundation(range,array,kind,b))
+            XCTAssertEqual(cpu.x[0],NSNotFound)
+            cpu.x[3] = Int.max; cpu.x[4] = 1
+            XCTAssertThrowsError(try g.foundation(range,array,kind,a))
+        }
+    }
+
     func testArrayMessagesRunOnEachGuestReceiverAndRestoreRegisters() throws {
         let g = try guest(), cpu = g.cpu
         let list = try g.make("NSArray")

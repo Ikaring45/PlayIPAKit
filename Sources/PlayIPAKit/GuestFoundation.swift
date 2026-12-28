@@ -2389,6 +2389,16 @@ extension UIKitGuest {
             cpu.x[0] = copy
         case ("NSHashTable","weakObjectsHashTable"), ("NSHashTable","hashTableWithOptions:"),
              ("NSMutableSet","setWithCapacity:"), ("NSMutableSet","set"), ("NSSet","set"): cpu.x[0] = try make(kind)
+        case ("NSArray","indexOfObjectIdenticalTo:"), ("NSMutableArray","indexOfObjectIdenticalTo:"),
+             ("NSArray","indexOfObjectIdenticalTo:inRange:"), ("NSMutableArray","indexOfObjectIdenticalTo:inRange:"):
+            let values = try elements(object)
+            let ranged = selector.hasSuffix("inRange:")
+            let start = ranged ? second : 0, length = ranged ? cpu.x[4] : values.count
+            guard start >= 0, start <= values.count, length >= 0, length <= values.count-start else {
+                throw Stop("配列の検索範囲外")
+            }
+            // ArraySlice indices stay relative to the original NSArray.
+            cpu.x[0] = values[start..<(start+length)].firstIndex(of:arg) ?? NSNotFound
         case ("NSArray","containsObject:"), ("NSMutableArray","containsObject:"),
              ("NSArray","indexOfObject:"), ("NSMutableArray","indexOfObject:"),
              ("NSHashTable","addObject:"), ("NSHashTable","removeObject:"), ("NSHashTable","containsObject:"),

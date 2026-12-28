@@ -105,7 +105,7 @@ final class GuestCPU {
     init(_ image: MachImage) {
         self.image = image
         let large = image.bytes.count >= 32<<20
-        executionLimit = large ? 16_000_000 : 500_000
+        executionLimit = large ? 20_000_000 : 500_000
         objectLimit = large ? 49152 : 8192
         handleLimit = large ? 98304 : 8192
         heapLimit = large ? 32<<20 : 16<<20

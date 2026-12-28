@@ -2376,8 +2376,9 @@ extension UIKitGuest {
         case ("NSProcessInfo","processInfo"):
             if processInfo == 0 { processInfo = try make(kind) }
             cpu.x[0] = processInfo
-        // Keep reported memory consistent with the guest's page count.
-undefined: cpu.x[0] = cpu.heapLimit
+        // A virtual single-core device without power or thermal throttling.
+        case ("NSProcessInfo","thermalState"), ("NSProcessInfo","isLowPowerModeEnabled"): cpu.x[0] = 0
+        case ("NSProcessInfo","physicalMemory"): cpu.x[0] = cpu.heapLimit
         case ("NSProcessInfo","processorCount"), ("NSProcessInfo","activeProcessorCount"): cpu.x[0] = 1
         case ("NSProcessInfo","operatingSystemVersion"):
             let os = guestOSVersion

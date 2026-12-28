@@ -73,6 +73,23 @@ final class GuestSystemInfoTests: XCTestCase {
         }
     }
 
+    func testProtectedOpenCannotCreateOrReplaceAnUnprotectedFile() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let path = "/App/tmp/restricted"
+        for existing in [false,true] {
+            if existing { g.collection.files[path] = Data([42]) }
+            cpu.x[0] = try g.registerSelector(path)
+            cpu.x[1] = 0x601
+            cpu.x[2] = 1
+            cpu.x[3] = 0
+            try g.dispatch("_open_dprotected_np")
+            XCTAssertEqual(cpu.x[0],0xffffffff)
+            XCTAssertEqual(try cpu.read(g.guestErrno,4),45)
+            XCTAssertEqual(g.collection.files[path],existing ? Data([42]) : nil)
+            XCTAssertTrue(g.descriptors.isEmpty)
+        }
+    }
+
     private enum Query {
         case named(String)
         case mib(Int,Int)

@@ -71,6 +71,8 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - `sysctl` と `sysctlbyname` の一部の読み取り要求にゲストの値を返します。`kern.osversion` は仮想ビルド名 `PlayIPA18`、`kern.osproductversion` はゲスト OS のバージョン、`hw.machine` は `arm64` です。ホストの設定変更や任意のシステム情報の取得はできません。
 - `snprintf` と `vsnprintf` の整数や文字列の書式、C++ の文字列比較、途中への挿入、同じ文字を繰り返し追加する処理に対応しました。`mkdir` はゲストの `/App` 配下に限り、仮想ディレクトリを1階層ずつ作成します。`stat` と `lstat` はゲスト内の種類とサイズを返し、アクセス権や時刻は簡略化しています。
 - 仮想ファイルとディレクトリの拡張属性をセッション内で読み書きできます。上限は1件64 KiB、合計1 MiB、1,024件です。`uuid_generate` と `uuid_generate_random` で新しい UUID をゲストメモリに書き込みます。
+- `open_dprotected_np` が要求する iOS のファイル保護は実装していません。`ENOTSUP` を返し、保護のないファイルへの置き換えは行いません。
+- Darwin arm64 の libc++ の `std::ostringstream` で、構築時の仮想基底への位置計算、`ios_base` の初期状態、既定ロケールと1文字の変換、出力前の状態確認、整数の出力、出力専用 `basic_stringbuf` へのバイト列書き込みに対応しました。任意の仮想メソッドやロケールの機能全般は扱えません。
 - `CFStringGetBytes` は UTF-16 の範囲と変換後のバイト数を区別します。UTF-8、UTF-16、ASCII、ISO Latin 1 の一部を扱い、出力バッファが小さいときは入る範囲を返します。
 - ARM64 の `SQXTN` と `UQXTN` で符号付き・符号なしの整数の幅を縮め、格納可能な範囲に収めます。時間帯の次の夏時間切り替え日と、指定日の夏時間による時差も取得できます。
 - ゲスト専用の Mach ポート番号、受信権、送信権の参照数を管理します。最大1,024件で、セッションを終了すると破棄します。ホストとの通信や実際の Mach メッセージ送受信は行いません。

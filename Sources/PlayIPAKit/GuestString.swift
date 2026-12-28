@@ -1,4 +1,190 @@
 extension UIKitGuest {
+    // Darwin arm64 libc++ char ostringstream. Both the complete object and
+    // its ostream construction table place the virtual basic_ios at +112.
+    // Only the offsets and address points are provided. Unsupported virtual
+    // calls stop at a guest symbol, never an arbitrary address or a null PC.
+    func installOutputStreamTables() throws {
+        let type = "NSt3__119basic_ostringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE"
+        let vtt = "__ZTT" + type, vtable = "__ZTV" + type
+        let sites = image.imports.filter { $0.value == vtt || $0.value == vtable }
+        // A streambuf vtable is a data import. A self-reference here would
+        // otherwise dispatch a virtual call through an unrelated adjacent import.
+        let bufferName = "__ZTVNSt3__115basic_stringbufIcNS_11char_traitsIcEENS_9allocatorIcEEEE"
+        let buffers = image.imports.filter { $0.value == bufferName }
+        if !buffers.isEmpty {
+            let bufferTable = try cpu.reserve(144)
+            for (slot,method) in ["~basic_stringbuf","delete","imbue","setbuf","seekoff","seekpos",
+                                  "sync","showmanyc","xsgetn","underflow","uflow","pbackfail","xsputn","overflow"].enumerated() {
+                let endpoint = bufferTable+128+slot
+                image.imports[endpoint] = "std::basic_stringbuf<char>::" + method
+                try cpu.write(bufferTable+16+slot*8,endpoint,8)
+            }
+            for site in buffers.keys { image.relocated[site] = bufferTable }
+        }
+        guard !sites.isEmpty else { return }
+        let table = try cpu.reserve(208)
+        let construction = table+80, pointers = table+160, unsupported = table+192
+        image.imports[unsupported] = "std::ostringstream (virtual call)"
+        for base in [table,construction] {
+            try cpu.write(base,112,8)
+            try cpu.write(base+40,-112,8)
+            try cpu.write(base+48,-112,8)
+            for slot in [24,32,64,72] { try cpu.write(base+slot,unsupported,8) }
+        }
+        for (i,address) in [table+24,construction+24,construction+64,table+64].enumerated() {
+            try cpu.write(pointers+8*i,address,8)
+        }
+        for (site,name) in sites { image.relocated[site] = name == vtt ? pointers : table }
+    }
+
+    // The default C locale has one opaque identity for the guest's lifetime.
+    // Named locales and user-installed facets are not represented.
+    func classicLocale() throws -> Int {
+        if classicLocaleStorage == 0 { classicLocaleStorage = try cpu.reserve(16) }
+        return classicLocaleStorage
+    }
+
+    func copyClassicLocale(from source:Int,to target:Int) throws {
+        let locale = try classicLocale()
+        guard try cpu.read(source,8) == locale else { throw Stop("未対応の C++ ロケール") }
+        try cpu.write(target,locale,8)
+    }
+
+    // The classic char facet can widen a single char without any change
+    // to its byte representation. Other operations need their own slots.
+    func guestLocaleFacet(_ locale:Int,_ identifier:Int) throws -> Int {
+        guard try cpu.read(locale,8) == classicLocale(),
+              image.imports[identifier] == "__ZNSt3__15ctypeIcE2idE" else {
+            throw Stop("未対応の C++ ロケールファセット")
+        }
+        if classicCharFacet == 0 {
+            let object = try cpu.reserve(144)
+            let table = object+32, unsupported = object+120, widen = object+128
+            image.imports[unsupported] = "std::ctype<char> (virtual call)"
+            image.imports[widen] = "std::ctype<char>::do_widen(char)"
+            try cpu.write(object,table,8)
+            for i in 0..<11 { try cpu.write(table+8*i,i == 7 ? widen : unsupported,8) }
+            classicCharFacet = object
+        }
+        return classicCharFacet
+    }
+
+    // Keep the vptr installed by the guest constructor.
+    func initializeGuestStream(_ base:Int,_ buffer:Int) throws {
+        for off in stride(from:8,to:136,by:8) { try cpu.write(base &+ off,0,8) }
+        try cpu.write(base &+ 8,0x1002,4) // skipws | dec
+        try cpu.write(base &+ 16,6,8)
+        try cpu.write(base &+ 32,buffer == 0 ? 1 : 0,4)
+        try cpu.write(base &+ 40,buffer,8)
+        try cpu.write(base &+ 48,classicLocale(),8)
+    }
+
+    // An ostream sentry validates the stream before formatted output. Tied
+    // streams and implicit flushes require a streambuf implementation.
+    func streamSentry(_ sentry:Int,_ stream:Int,ending:Bool) throws {
+        let owner = try ending ? cpu.read(sentry &+ 8,8) : stream
+        let primary = try cpu.read(owner,8)
+        let delta = try cpu.read(primary &- 24,8)
+        guard delta == 112 else { throw Stop("未対応の C++ 出力ストリーム形式") }
+        let ios = owner &+ delta
+        let good = try cpu.read(ios &+ 32,4) == 0
+        if ending {
+            if good, try cpu.read(ios &+ 40,8) != 0, try cpu.read(ios &+ 8,4) & 0x2000 != 0 {
+                throw Stop("未対応の C++ 出力ストリーム同期")
+            }
+        } else {
+            if good, try cpu.read(ios &+ 136,8) != 0 { throw Stop("未対応の C++ ストリーム連結") }
+            try cpu.write(sentry,good ? 1 : 0,1)
+            try cpu.write(sentry &+ 8,owner,8)
+        }
+    }
+
+    // Integer insertion for an untied ostringstream in the classic locale.
+    func putGuestInteger(_ owner:Int,_ value:Int,_ code:Character) throws {
+        let saved = cpu.x
+        defer { cpu.x = saved }
+        let ios = owner &+ 112
+        guard try cpu.read(cpu.read(owner,8) &- 24,8) == 112,
+              try cpu.read(ios &+ 136,8) == 0, try cpu.read(ios &+ 48,8) == classicLocale() else {
+            throw Stop("未対応の C++ 数値ストリーム")
+        }
+        guard try cpu.read(ios &+ 32,4) == 0 else { return }
+        let flags = try cpu.read(ios &+ 8,4), width = try cpu.read(ios &+ 24,8)
+        let buffer = try cpu.read(ios &+ 40,8)
+        guard buffer == owner &+ 8, flags & 0x2000 == 0, width <= 65536 else {
+            throw Stop("未対応の C++ 数値書式")
+        }
+        let radix = flags & 8 != 0 ? 16 : (flags & 64 != 0 ? 8 : 10)
+        let upper = flags & 0x4000 != 0
+        let signed = code == "i" || code == "l" || code == "x"
+        let narrow = code == "i" || code == "j"
+        let number = narrow ? Int(Int32(truncatingIfNeeded:value)) : value
+        var prefix = ""
+        let magnitude:UInt
+        if signed && radix == 10 {
+            prefix = number < 0 ? "-" : flags & 0x800 != 0 ? "+" : ""
+            magnitude = number.magnitude
+        } else {
+            magnitude = UInt(bitPattern:narrow ? value & 0xffffffff : value)
+            if flags & 0x200 != 0 && magnitude != 0 {
+                if radix == 16 { prefix = upper ? "0X" : "0x" }
+                if radix == 8 { prefix = "0" }
+            }
+        }
+        let digits = String(magnitude,radix:radix,uppercase:upper)
+        let raw = try cpu.read(ios &+ 144,4)
+        let fill:UInt8 = raw == 0xffffffff ? 32 : UInt8(truncatingIfNeeded:raw)
+        let padding = [UInt8](repeating:fill,count:max(0,max(0,width)-prefix.utf8.count-digits.utf8.count))
+        var bytes = Array(prefix.utf8)+Array(digits.utf8)
+        let align = flags & 0xb0
+        bytes.insert(contentsOf:padding,at:align == 0x20 ? bytes.count : align == 0x10 ? prefix.utf8.count : 0)
+        let temporary = try cpu.reserve(bytes.count)
+        defer { try? cpu.release(temporary) }
+        for (i,b) in bytes.enumerated() { try cpu.write(temporary+i,Int(b),1) }
+        try streamPut(buffer,temporary,bytes.count)
+        try cpu.write(ios &+ 24,0,8)
+    }
+
+    // Output-only stringbuf, with an inline or heap-backed libc++ string.
+    // Snapshot the input first, since the guest may append its own buffer.
+    func streamPut(_ object:Int,_ source:Int,_ count:Int) throws {
+        guard try cpu.read(object &+ 96,4) == 0x10 else { throw Stop("未対応の C++ ストリームモード") }
+        let start = try cpu.read(object &+ 40,8), next = try cpu.read(object &+ 48,8)
+        let end = try cpu.read(object &+ 56,8), high = try cpu.read(object &+ 88,8)
+        let string = object &+ 64
+        let header = try cpu.read(string &+ 16,8)
+        let buffer = try header < 0 ? cpu.read(string,8) : string
+        let capacity = header < 0 ? (header & Int.max)-1 : 22
+        guard start == buffer, start > 0, (0...1048576).contains(capacity),
+              start <= next, next <= end, end <= start &+ capacity,
+              high == 0 || (high >= start && high <= end),
+              count >= 0, count <= 1048576 - (next-start), count <= cpu.remainingTransfer else {
+            throw Stop("C++ ストリームの書き込み範囲不正")
+        }
+        let used = next-start+count
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(count)
+        for i in 0..<count { bytes.append(UInt8(try cpu.read(source &+ i,1))) }
+        cpu.remainingTransfer -= count
+        var target = start
+        if used > end-start {
+            let saved = cpu.x
+            defer { cpu.x = saved }
+            cpu.x[0] = string
+            cpu.x[1] = min(1048575,max(used,capacity*2))
+            cpu.x[2] = 0
+            guard used <= cpu.x[1] else { throw Stop("C++ ストリーム上限") }
+            try cppString("6resizeEmc")
+            target = try cpu.read(string &+ 16,8) < 0 ? cpu.read(string,8) : string
+            try cpu.write(object &+ 40,target,8)
+            try cpu.write(object &+ 56,target &+ cpu.x[1],8)
+        }
+        for (i,b) in bytes.enumerated() { try cpu.write(target &+ (next-start+i),Int(b),1) }
+        try cpu.write(object &+ 48,target &+ used,8)
+        try cpu.write(object &+ 88,target &+ max(used,high-start),8)
+        cpu.x[0] = count
+    }
+
     // Darwin arm64 variadic arguments occupy eight-byte stack slots.
     func formatGuestString(_ output:Int,_ format:Int,_ arguments:Int,capacity:Int? = nil) throws {
         var bytes = [Int](), index = 0, next = arguments

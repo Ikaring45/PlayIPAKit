@@ -56,6 +56,161 @@ final class GuestStringBytesTests: XCTestCase {
         XCTAssertEqual(try compare(long,long+[1]),-1)
     }
 
+    func testIntegerStreamInsertionHandlesSignWidthAndHex() throws {
+        let image = try MachImage(Data(count:32))
+        image.imports[16] = "__ZTVNSt3__119basic_ostringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE"
+        let g = UIKitGuest(image), cpu = g.cpu
+        try g.installOutputStreamTables()
+        let owner = try cpu.reserve(272), buffer = owner+8, string = buffer+64, ios = owner+112
+        try cpu.write(owner,image.load(16)+24,8)
+        try g.initializeGuestStream(ios,buffer)
+        try cpu.write(ios+144,48,4)
+        try cpu.write(ios+8,0x1012,4)
+        try cpu.write(ios+24,5,8)
+        try cpu.write(string+23,22,1)
+        try cpu.write(buffer+96,16,4)
+        try cpu.write(buffer+40,string,8)
+        try cpu.write(buffer+48,string,8)
+        try cpu.write(buffer+56,string+22,8)
+        try cpu.write(buffer+88,string,8)
+        cpu.x[0] = owner
+        cpu.x[1] = 0xfffffffd
+        try g.dispatch("__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEElsEi")
+        XCTAssertEqual(cpu.x[0],owner)
+        XCTAssertEqual(try cpu.read(ios+24,8),0)
+        XCTAssertEqual(try g.runtimeName(string),"-0003")
+        try cpu.write(ios+8,0x4208,4)
+        try g.putGuestInteger(owner,0xabc,"j")
+        XCTAssertEqual(try g.runtimeName(string),"-00030XABC")
+        try cpu.write(ios+8,2,4)
+        try g.putGuestInteger(owner,Int.min,"x")
+        let target = try cpu.read(buffer+40,8)
+        XCTAssertEqual(try g.runtimeName(target),"-00030XABC"+String(Int.min))
+    }
+
+    func testOutputStreamBufferSelfAppendAndGrowth() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let buffer = try cpu.reserve(104), string = buffer+64
+        try cpu.write(string+23,22,1)
+        try cpu.write(buffer+96,16,4)
+        try cpu.write(buffer+40,string,8)
+        try cpu.write(buffer+48,string,8)
+        try cpu.write(buffer+56,string+22,8)
+        try cpu.write(buffer+88,string,8)
+        let text = try g.registerSelector("abcdefghijkl")
+        cpu.x[0] = buffer
+        cpu.x[1] = text
+        cpu.x[2] = 12
+        try g.dispatch("std::basic_stringbuf<char>::xsputn")
+        XCTAssertEqual(cpu.x[0],12)
+        XCTAssertEqual(try cpu.read(buffer+48,8),string+12)
+        try g.streamPut(buffer,string,12)
+        let result = try cpu.read(buffer+40,8)
+        XCTAssertTrue(result != string)
+        XCTAssertEqual(try cpu.read(string,8),result)
+        XCTAssertEqual(try g.runtimeName(result),"abcdefghijklabcdefghijkl")
+        XCTAssertEqual(try cpu.read(buffer+48,8),result+24)
+        XCTAssertEqual(try cpu.read(buffer+88,8),result+24)
+        XCTAssertThrowsError(try g.streamPut(buffer,text,Int.max))
+        try cpu.write(buffer+96,8,4)
+        XCTAssertThrowsError(try g.streamPut(buffer,text,1))
+    }
+
+    func testClassicCharFacetAndStreamBufferMethodResolution() throws {
+        let image = try MachImage(Data(count:32))
+        image.imports[8] = "__ZNSt3__15ctypeIcE2idE"
+        image.imports[16] = "__ZTVNSt3__115basic_stringbufIcNS_11char_traitsIcEENS_9allocatorIcEEEE"
+        let g = UIKitGuest(image), cpu = g.cpu
+        try g.installOutputStreamTables()
+        let locale = try cpu.reserve(16)
+        cpu.x[0] = locale
+        try g.dispatch("__ZNSt3__16localeC1Ev")
+        cpu.x[1] = 8
+        try g.dispatch("__ZNKSt3__16locale9use_facetERNS0_2idE")
+        let facet = cpu.x[0], table = try cpu.read(facet,8)
+        XCTAssertEqual(try g.guestLocaleFacet(locale,8),facet)
+        XCTAssertThrowsError(try g.guestLocaleFacet(locale,16))
+        let widen = try cpu.read(table+56,8)
+        for byte in [0,32,65,255] {
+            cpu.x[0] = facet
+            cpu.x[1] = byte
+            try cpu.execute(widen,call:g.dispatch)
+            XCTAssertEqual(cpu.x[0],byte)
+        }
+        let bufferTable = try image.load(16)
+        let method = try cpu.read(bufferTable+16+12*8,8)
+        XCTAssertEqual(image.imports[method],"std::basic_stringbuf<char>::xsputn")
+    }
+
+    func testCppClassicLocaleCopyAndStreamShareOneGuestHandle() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let first = try cpu.reserve(16), copy = try cpu.reserve(16)
+        let ios = try cpu.reserve(136), result = try cpu.reserve(16)
+        cpu.x[0] = first
+        try g.dispatch("__ZNSt3__16localeC1Ev")
+        let value = try cpu.read(first,8)
+        XCTAssertTrue(value != 0)
+        cpu.x[0] = copy
+        cpu.x[1] = first
+        try g.dispatch("__ZNSt3__16localeC1ERKS0_")
+        XCTAssertEqual(try cpu.read(copy,8),value)
+        try g.dispatch("__ZNSt3__16localeD1Ev")
+        XCTAssertEqual(try cpu.read(copy,8),0)
+        XCTAssertEqual(try cpu.read(first,8),value)
+        try g.initializeGuestStream(ios,0)
+        cpu.x[0] = ios
+        cpu.x[8] = result
+        try g.dispatch("__ZNKSt3__18ios_base6getlocEv")
+        XCTAssertEqual(try cpu.read(result,8),value)
+        XCTAssertThrowsError(try g.copyClassicLocale(from:copy,to:result))
+    }
+
+    func testOutputStreamConstructionTablesAndIOSBase() throws {
+        let image = try MachImage(Data(count:32))
+        let type = "NSt3__119basic_ostringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE"
+        image.imports[8] = "__ZTT" + type
+        image.imports[16] = "__ZTV" + type
+        let g = UIKitGuest(image), cpu = g.cpu
+        try g.installOutputStreamTables()
+        let pointers = try image.load(8), table = try image.load(16)
+        XCTAssertEqual(try cpu.read(pointers,8),table+24)
+        XCTAssertEqual(try cpu.read(pointers+24,8),table+64)
+        let primary = try cpu.read(pointers+8,8)
+        let secondary = try cpu.read(pointers+16,8)
+        XCTAssertEqual(try cpu.read(primary-24,8),112)
+        XCTAssertEqual(try cpu.read(secondary-16,8),-112)
+        let object = try cpu.reserve(272), ios = object+112
+        try cpu.write(ios,secondary,8)
+        try cpu.write(ios+136,42,8)
+        cpu.x[0] = ios
+        cpu.x[1] = object+8
+        try g.dispatch("__ZNSt3__18ios_base4initEPv")
+        XCTAssertEqual(try cpu.read(ios,8),secondary)
+        XCTAssertEqual(try cpu.read(ios+8,4),0x1002)
+        XCTAssertEqual(try cpu.read(ios+16,8),6)
+        XCTAssertEqual(try cpu.read(ios+32,4),0)
+        XCTAssertEqual(try cpu.read(ios+40,8),object+8)
+        XCTAssertEqual(try cpu.read(ios+136,8),42)
+        let sentry = try cpu.reserve(16)
+        try cpu.write(object,table+24,8)
+        XCTAssertThrowsError(try g.streamSentry(sentry,object,ending:false))
+        try cpu.write(ios+136,0,8)
+        cpu.x[0] = sentry
+        cpu.x[1] = object
+        try g.dispatch("__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_")
+        XCTAssertEqual(try cpu.read(sentry,1),1)
+        XCTAssertEqual(try cpu.read(sentry+8,8),object)
+        try g.dispatch("__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryD1Ev")
+        try cpu.write(ios+8,0x2000,4)
+        XCTAssertThrowsError(try g.streamSentry(sentry,0,ending:true))
+        try g.initializeGuestStream(ios,0)
+        XCTAssertEqual(try cpu.read(ios+32,4),1)
+        try g.streamSentry(sentry,object,ending:false)
+        XCTAssertEqual(try cpu.read(sentry,1),0)
+        let method = try cpu.read(primary,8)
+        XCTAssertThrowsError(try cpu.execute(method,call:g.dispatch))
+    }
+
     func testOverlappingStringInsertionAcrossShortAndLongStorage() throws {
         let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
         let string = try cpu.reserve(24)

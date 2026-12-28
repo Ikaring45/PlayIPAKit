@@ -62,6 +62,7 @@ final class UIKitGuest {
     var layingOut = Set<Int>()
     let sql = GuestSQLite()
     var guestTask = GuestTask()
+    var classicLocaleStorage = 0, classicCharFacet = 0
     struct Observer {
         let activities:Int, repeats:Bool, order:Int, callback:Int, context:Int
     }
@@ -1984,6 +1985,34 @@ final class UIKitGuest {
             currentQueueLabel = queues[id] ?? label
             cpu.x[0] = block
             try cpu.execute(entry,call:dispatch)
+        case "__ZNSt3__16localeC1Ev","__ZNSt3__16localeC2Ev":
+            try cpu.write(id,classicLocale(),8)
+        case "__ZNSt3__16localeC1ERKS0_","__ZNSt3__16localeC2ERKS0_":
+            try copyClassicLocale(from:cpu.x[1],to:id)
+        case "__ZNSt3__16localeD1Ev","__ZNSt3__16localeD2Ev":
+            guard try cpu.read(id,8) == classicLocale() else { throw Stop("未対応の C++ ロケール") }
+            try cpu.write(id,0,8)
+        case let op where op.hasPrefix("__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEElsE")
+                && op.count == "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEElsEi".count
+                && "ijlmxy".contains(op.last ?? " "):
+            try putGuestInteger(id,cpu.x[1],op.last ?? " ")
+        case "std::basic_stringbuf<char>::xsputn":
+            try streamPut(id,cpu.x[1],arg)
+        case "__ZNKSt3__16locale9use_facetERNS0_2idE":
+            cpu.x[0] = try guestLocaleFacet(id,cpu.x[1])
+        case "std::ctype<char>::do_widen(char)":
+            guard id != 0, id == classicCharFacet else { throw Stop("不正な C++ 文字変換") }
+            cpu.x[0] = cpu.x[1] & 255
+        case "__ZNKSt3__18ios_base6getlocEv":
+            try copyClassicLocale(from:id &+ 48,to:cpu.x[8])
+        case "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_",
+             "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC2ERS3_":
+            try streamSentry(id,cpu.x[1],ending:false)
+        case "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryD1Ev",
+             "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryD2Ev":
+            try streamSentry(id,0,ending:true)
+        case "__ZNSt3__18ios_base4initEPv":
+            try initializeGuestStream(id,cpu.x[1])
         case "_vsnprintf","_snprintf":
             try formatGuestString(id,arg,symbol == "_vsnprintf" ? cpu.x[3] : cpu.x[31],capacity:cpu.x[1])
         case "_asprintf":
@@ -2313,6 +2342,12 @@ final class UIKitGuest {
         case "_abort": throw Stop("ゲストが abort() を呼び出しました")
         case "_strerror_r":
             try guestErrorString(Int(Int32(truncatingIfNeeded:id)),cpu.x[1],arg)
+        case "_open_dprotected_np":
+            // The virtual filesystem has no protected storage. Never downgrade
+            // the request to an ordinary file or open a path on the host.
+            if guestErrno == 0 { guestErrno = try make("errno") }
+            try cpu.write(guestErrno,45,4) // Darwin ENOTSUP
+            cpu.x[0] = 0xffffffff
         case "_open$NOCANCEL","_read$NOCANCEL","_write$NOCANCEL","_close$NOCANCEL":
             // All syscalls run synchronously in the interpreter.
             try descriptorCall(String(symbol.dropLast(9)),path:symbol == "_open$NOCANCEL" ? runtimeName(id) : nil)
@@ -2673,6 +2708,7 @@ final class UIKitGuest {
         try installGuestTask()
         try installAnyMetadata()
         try installGuestClassMask()
+        try installOutputStreamTables()
         var constants = ["_UIWindowSceneSessionRoleApplication":role]
         for (site,symbol) in image.imports {
             if let key = bundleKeys[symbol], constants[symbol] == nil {

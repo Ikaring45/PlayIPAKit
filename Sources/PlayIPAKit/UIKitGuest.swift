@@ -52,6 +52,8 @@ final class UIKitGuest {
     var collection = Collections()
     var network = GuestHTTPAccess(allowedHosts:[])
     var assetSessions = [String:Int]()
+    var paymentQueue = 0
+    var transactionObservers = [Int]()
     var interfaceLists = Set<Int>()
     var pictures = [Int:GuestPicture]()
     var pictureLayouts = [Int:PictureLayout]()
@@ -365,6 +367,31 @@ final class UIKitGuest {
     // it reaches zero must not put already released waiters back to sleep.
     private final class GroupRound { var completedAt:Int? }
     private var groupRounds = [Int:GroupRound]()
+    func performOnThread(_ receiver:Int,selector:Int,thread:Int,object:Int,wait:Bool) throws {
+        let name = try selectorName(selector)
+        guard let destination = threads.first(where:{ $0.value == thread })?.key,
+              let cls = classIDs[type(receiver)],
+              let entry = try inheritedMethod(cls,name,isClass:classes[receiver] != nil) else {
+            throw Stop("スレッドか実行先を解決できません " + name)
+        }
+        if wait && destination == localThreadID {
+            _ = try runBlockHelper(entry,receiver,selector,object)
+            cpu.x[0] = 0
+            return
+        }
+        guard destination == 1 || destination == 0, pendingBlocks.count < 256 else {
+            throw Stop("未対応のスレッドへの転送またはキュー上限")
+        }
+        let main = destination == 1
+        let queue = main ? (image.imports.first(where:{ $0.value == "__dispatch_main_q" })?.key ?? 0) : 0
+        let group = try wait ? make("OS_dispatch_group") : nil
+        if let group { groups[group] = 1 }
+        pendingBlocks.append(.init(entry,receiver,main,main ? "com.apple.main-thread" : "guest.thread",
+                                   group,selector,queue,additional:(object,0)))
+        cpu.x[0] = 0
+        if let group { try waitForGroup(group,deadline:-1) }
+    }
+
     private func waitForGroup(_ id:Int,deadline:Int) throws {
         if groups[id] == 0 { cpu.x[0] = 0; return }
         guard deadline >= -1 else { throw Stop("未対応のグループ待機時刻") }
@@ -460,8 +487,14 @@ final class UIKitGuest {
     }
 
     private var waitingQueues = Set<Int>()
-    // Yield a blocking lock request to a runnable background queue. Prefer
-    // recently submitted queues, retaining FIFO order within each queue.
+    private var waitDepth = 0
+    private var waitingOnMain = false
+    private func queueIsConcurrent(_ queue:Int) -> Bool {
+        if globalsByPriority.values.contains(queue) { return true }
+        return (attributes[queue]?["flags"] ?? 0) & 1 != 0 && queues[queue] != nil
+    }
+    // Yield to the oldest eligible callback without re-entering a paused
+    // serial queue. A main-thread waiter cannot run its own main queue.
     func cooperateUntilSignalled(_ object:Int,condition:Int) throws {
         try cooperate { (attributes[object]?["condition"] ?? 0) == condition }
     }
@@ -470,23 +503,31 @@ final class UIKitGuest {
         let caller = currentQueue, label = currentQueueLabel, background = inBackgroundBlock
         // Queue zero can represent the main thread or a system completion.
         let waitingID = caller == 0 && background ? -2 : caller
-        guard waitingQueues.count < 8, waitingQueues.insert(waitingID).inserted else {
+        // A blocked callback occupies a serial lane, but a global or
+        // concurrent queue can still run another callback that releases it.
+        let exclusive = !queueIsConcurrent(caller)
+        guard waitDepth < 8, !exclusive || waitingQueues.insert(waitingID).inserted else {
             throw Stop("キューの循環待機または深さ上限")
         }
+        waitDepth += 1
+        let mainOccupied = waitingOnMain
+        if !background { waitingOnMain = true }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc
         let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
         let bindings = taskBindings, keys = threadValues, job = swiftTasks.active
         swiftTasks.active = nil
         defer { swiftTasks.active = job }
         defer {
-            waitingQueues.remove(waitingID)
+            waitDepth -= 1
+            waitingOnMain = mainOccupied
+            if exclusive { waitingQueues.remove(waitingID) }
             currentQueue = caller; currentQueueLabel = label; inBackgroundBlock = background
             taskBindings = bindings; threadValues = keys.filter { threadKeys[$0.key] != nil }
             cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high; cpu.pc = pc
             (cpu.zero,cpu.negative,cpu.carry,cpu.overflow) = flags
         }
         func runnable(_ item:WorkItem) -> Bool {
-            guard !item.main else { return false }
+            if item.main { return !waitingOnMain }
             if item.queue == 0 { return !waitingQueues.contains(-2) }
             var queue = item.queue
             for _ in 0..<32 {
@@ -501,8 +542,8 @@ final class UIKitGuest {
         }
         for consumed in 0...256 {
             if done() { return }
-            guard let queue = pendingBlocks.last(where:runnable)?.queue,
-                  let index = pendingBlocks.firstIndex(where:{ $0.queue == queue && runnable($0) }) else { break }
+            guard let index = pendingBlocks.firstIndex(where:runnable) else { break }
+            let queue = pendingBlocks[index].queue
             guard consumed < 256 else { throw Stop("待機中の非同期処理の上限") }
             let item = pendingBlocks.remove(at:index)
             if let monitor = pathUpdates.removeValue(forKey:item.context),
@@ -512,7 +553,7 @@ final class UIKitGuest {
             defer { if operation { executingOperations[queue,default:0] -= 1 } }
             currentQueue = queue
             currentQueueLabel = item.label
-            inBackgroundBlock = true
+            inBackgroundBlock = !item.main
             taskBindings = []
             threadValues = [:]
             cpu.x = Array(repeating:0,count:32)
@@ -2186,6 +2227,9 @@ final class UIKitGuest {
                 if symbol.hasSuffix("enter") { groups[id] = count+1 }
                 else { try leaveGroup(id) }
             }
+        case "_dispatch_data_create", "_dispatch_data_get_size", "_dispatch_data_create_map",
+             "_dispatch_data_create_subrange", "_dispatch_data_create_concat", "_dispatch_data_apply":
+            try dispatchDataCall(symbol)
         case "_dispatch_get_global_queue":
             guard cpu.x[1] == 0 else { cpu.x[0] = 0; return }
             if let existing = globalsByPriority[id] { cpu.x[0] = existing }
@@ -2198,6 +2242,7 @@ final class UIKitGuest {
         case "_dispatch_queue_attr_make_with_qos_class","_dispatch_queue_attr_make_with_autorelease_frequency":
             let attr = try make("OS_dispatch_queue_attr")
             attributes[attr] = attributes[id] ?? [:]
+            if image.imports[id] == "__dispatch_queue_attr_concurrent" { attributes[attr]?["flags"] = 1 }
             attributes[attr]?[symbol] = cpu.x[1]
             if symbol.hasSuffix("qos_class") { attributes[attr]?["priority"] = arg }
             cpu.x[0] = attr
@@ -2205,6 +2250,7 @@ final class UIKitGuest {
             let label = try id == 0 ? "" : runtimeName(id)
             let queue = try make("OS_dispatch_queue")
             attributes[queue] = attributes[cpu.x[1]] ?? [:]
+            if image.imports[cpu.x[1]] == "__dispatch_queue_attr_concurrent" { attributes[queue]?["flags"] = 1 }
             if symbol != "_dispatch_queue_create" { attributes[queue]?["target"] = arg }
             queues[queue] = label
             cpu.x[0] = queue
@@ -3038,6 +3084,8 @@ final class UIKitGuest {
                 else if let cls = classIDs[kind] { cpu.x[0] = cls == arg ? 1 : 0 }
                 else { cpu.x[0] = image.imports[arg] == "_OBJC_CLASS_$_"+kind ? 1 : 0 }
             case "isKindOfClass:", "isSubclassOfClass:": cpu.x[0] = try matches(id,arg) ? 1 : 0
+            case "performSelector:onThread:withObject:waitUntilDone:":
+                try performOnThread(id,selector:arg,thread:cpu.x[3],object:cpu.x[4],wait:cpu.x[5] & 1 != 0)
             case "performSelector:", "performSelector:withObject:", "performSelector:withObject:withObject:":
                 let target = try selectorName(arg)
                 guard !target.hasPrefix("performSelector:") else { throw Stop("セレクタの再帰") }

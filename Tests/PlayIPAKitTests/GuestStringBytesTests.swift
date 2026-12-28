@@ -141,6 +141,43 @@ final class GuestStringBytesTests: XCTestCase {
         XCTAssertEqual(try compare(long,long+[1]),-1)
     }
 
+    func testPadStringUsesUTF16OffsetsAndWrapsAfterTheFirstSuffix() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let source = try g.make("NSString"), pad = try g.make("NSString")
+        g.stringValues[source] = "🐦?"
+        g.stringValues[pad] = ",?"
+        func padded(_ size:Int,_ index:Int) throws -> String {
+            cpu.x[3] = pad
+            cpu.x[4] = index
+            let handled = try g.foundation("stringByPaddingToLength:withString:startingAtIndex:",source,"NSString",size)
+            XCTAssertTrue(handled)
+            return try g.text(cpu.x[0])
+        }
+        XCTAssertEqual(try padded(7,1),"🐦??,?,")
+        XCTAssertEqual(try padded(2,0),"🐦")
+        XCTAssertEqual(try padded(0,0),"")
+        XCTAssertThrowsError(try padded(8,2))
+        XCTAssertThrowsError(try padded(Int.max,0))
+        g.stringValues[pad] = ""
+        XCTAssertThrowsError(try padded(4,0))
+    }
+
+    func testFormatClassReferencesWithoutTreatingThemAsInstances() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let format = try g.make("NSString"), output = try g.make("NSString")
+        g.stringValues[format] = "%@ / %@"
+        g.classes[8192] = "ExampleDelegate"
+        g.image.imports[8200] = "_OBJC_CLASS_$_NSString"
+        let args = try cpu.reserve(16)
+        try cpu.write(args,8192,8)
+        try cpu.write(args+8,8200,8)
+        cpu.x[3] = args
+        XCTAssertTrue(try g.foundation("initWithFormat:arguments:",output,"NSString",format))
+        XCTAssertEqual(try g.text(output),"ExampleDelegate / NSString")
+        try cpu.write(args,0xBAD0,8)
+        XCTAssertThrowsError(try g.foundation("initWithFormat:arguments:",output,"NSString",format))
+    }
+
     func testFormatGuestErrorWithoutSerializingOtherUserInfo() throws {
         let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
         let domain = try g.make("NSString"), reason = try g.make("NSString")

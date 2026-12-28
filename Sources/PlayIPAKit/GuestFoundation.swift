@@ -280,6 +280,32 @@ extension UIKitGuest {
         if kind == "NSURLComponents" || kind == "NSURLQueryItem" {
             return try componentCall(selector,object,kind,arg)
         }
+        // The guest has no store account or payment capability. Its observers
+        // see only this run's empty queue. Never submit a host transaction.
+        if kind == "SKPaymentQueue" {
+            switch selector {
+            case "defaultQueue":
+                if paymentQueue == 0 { paymentQueue = try make(kind) }
+                cpu.x[0] = paymentQueue
+            case "canMakePayments": cpu.x[0] = 0
+            case "addTransactionObserver:":
+                guard arg != 0 else { throw Stop("購入キューの監視先がありません") }
+                if !transactionObservers.contains(arg) {
+                    guard transactionObservers.count < 256 else { throw Stop("購入キューの監視先の上限") }
+                    transactionObservers.append(arg)
+                }
+                cpu.x[0] = 0
+            case "removeTransactionObserver:":
+                transactionObservers.removeAll { $0 == arg }
+                cpu.x[0] = 0
+            case "transactions","transactionObservers":
+                let snapshot = try make("NSArray")
+                collection.arrays[snapshot] = selector == "transactions" ? [] : transactionObservers
+                cpu.x[0] = snapshot
+            default: return false
+            }
+            return true
+        }
         if kind == "AVAssetDownloadURLSession", try assetDownloadCall(selector,object,arg) { return true }
         if kind == "NSURLSessionDataTask" || kind == "NSURLSessionTask" || (kind == "NSURLSession" && selector.hasPrefix("dataTask")) {
             if try dataTaskCall(selector,object,kind,arg) { return true }
@@ -1486,10 +1512,14 @@ extension UIKitGuest {
                     else { value += padding + number }
                 case "@":
                     if raw == 0 { value += "(null)" }
+                    else if classReference(raw) { value += type(raw) }
                     else if type(raw) == "NSString" || type(raw) == "NSMutableString" { value += try text(raw) }
                     else if let number = collection.numbers[raw] { value += String(number) }
                     else if type(raw) == "NSError" { value += try guestErrorDescription(raw) }
-                    else { throw Stop("未対応の書式オブジェクト") }
+                    else if ["NSObject","SKPaymentQueue"].contains(type(raw)), let name = objects[raw] {
+                        // NSObject's default description uses the guest address.
+                        value += "<\(name): 0x\(String(UInt(bitPattern:raw),radix:16))>"
+                    } else { throw Stop("未対応の書式オブジェクト") }
                 default: throw Stop("未対応の NSString 書式")
                 }
                 guard value.utf8.count <= 65536 else { throw Stop("文字列上限") }
@@ -1510,6 +1540,24 @@ extension UIKitGuest {
             let result = string.range(of:query,options:options,range:range)
             cpu.x[0] = result.location
             cpu.x[1] = result.length
+        case ("NSString","stringByPaddingToLength:withString:startingAtIndex:"),
+             ("NSMutableString","stringByPaddingToLength:withString:startingAtIndex:"):
+            guard (0...65536).contains(arg) else { throw Stop("文字列上限") }
+            var units = Array(try text(object).utf16.prefix(arg))
+            if units.count < arg {
+                let pad = Array(try text(second).utf16)
+                var offset = cpu.x[4]
+                guard pad.indices.contains(offset) else { throw Stop("補完文字列の開始位置が範囲外です") }
+                units.reserveCapacity(arg)
+                while units.count < arg {
+                    units.append(pad[offset])
+                    offset += 1
+                    if offset == pad.count { offset = 0 }
+                }
+            }
+            let value = String(decoding:units,as:UTF16.self)
+            guard value.utf8.count <= 65536 else { throw Stop("文字列上限") }
+            cpu.x[0] = try property(value)
         case ("NSString","substringFromIndex:"), ("NSString","substringToIndex:"), ("NSString","substringWithRange:"):
             let string = try text(object) as NSString
             guard (0...string.length).contains(arg) else { throw Stop("部分文字列の範囲外") }
@@ -3038,11 +3086,14 @@ extension UIKitGuest {
             }
             cpu.remainingTransfer -= result.utf8.count
             cpu.x[0] = try property(result)
-        case ("NSArray","valueForKey:"), ("NSMutableArray","valueForKey:"):
+        case ("NSArray","valueForKey:"), ("NSMutableArray","valueForKey:"),
+             ("NSOrderedSet","valueForKey:"), ("NSMutableOrderedSet","valueForKey:"):
             let key = try text(arg)
+            let ordered = kind.hasSuffix("OrderedSet")
             let items = collection.arrays[object] ?? []
             try charge(items.count)
-            let result = try make("NSArray")
+            let result = try make(ordered ? "NSOrderedSet" : "NSArray")
+            var seen = Set<String>()
             var values = [Int]()
             for item in items {
                 var value:Int
@@ -3053,7 +3104,9 @@ extension UIKitGuest {
                 } else {
                     value = try objectProperty(item,key:key)
                 }
-                if value == 0 {
+                if ordered {
+                    guard value != 0, try seen.insert(setKey(value)).inserted else { continue }
+                } else if value == 0 {
                     if ui.nullObject == 0 { ui.nullObject = try make("NSNull") }
                     value = ui.nullObject
                 }

@@ -220,6 +220,114 @@ final class GuestThreadTests: XCTestCase {
         XCTAssertEqual(try g.cpu.read(a+8,8),0)
     }
 
+    func testThreadSelectorPassesReceiverSelectorAndObjectToARM64() throws {
+        for (background,wait) in [(false,false),(true,false),(false,true),(true,true)] {
+            // str x1,[x0,#16] / str x2,[x0,#24] / ret
+            let g = try guest([0xf9000801,0xf9000c02,0xd65f03c0])
+            let target = try g.make("Consumer"), token = try g.make("NSObject")
+            g.argv = g.cpu.x[31]
+            g.initializedClasses.insert(8320) // No +initialize method in this fixture.
+            g.classes[8320] = "Consumer"
+            g.classIDs["Consumer"] = 8320
+            g.addedMethods["Consumer"] = ["consume:":entry]
+            let sel = try g.registerSelector("consume:")
+            _ = try g.foundation("mainThread",0,"NSThread",0)
+            let thread = g.cpu.x[0]
+            g.inBackgroundBlock = background
+            g.currentQueue = background ? 5000 : 0
+            g.cpu.x[0] = target
+            g.cpu.x[1] = try g.registerSelector("performSelector:onThread:withObject:waitUntilDone:")
+            g.cpu.x[2] = sel
+            g.cpu.x[3] = thread
+            g.cpu.x[4] = token
+            g.cpu.x[5] = wait ? 1 : 0
+            try g.dispatch("_objc_msgSend")
+            XCTAssertEqual(g.pendingWorkCount,wait ? 0 : 1)
+            XCTAssertEqual(try g.cpu.read(target+24,8),wait ? token : 0)
+            try g.drainBlocks()
+            XCTAssertEqual(try g.cpu.read(target+16,8),sel)
+            XCTAssertEqual(try g.cpu.read(target+24,8),token)
+            XCTAssertEqual(g.inBackgroundBlock,background)
+            XCTAssertThrowsError(try g.performOnThread(target,selector:sel,thread:0,object:token,wait:false))
+        }
+    }
+
+    func testOnlyAnIdleMainQueueCanReleaseAWaiter() throws {
+        for background in [false,true] {
+            let g = try guest([0xd65f03c0]), cpu = g.cpu
+            let block = try cpu.reserve(64)
+            try cpu.write(block+16,entry,8)
+            try cpu.write(block+24,block+40,8)
+            try cpu.write(block+48,40,8)
+            g.image.imports[8192] = "__dispatch_main_q"
+            try g.dispatch("_dispatch_group_create")
+            let group = cpu.x[0]
+            cpu.x[1] = 8192
+            cpu.x[2] = block
+            try g.dispatch("_dispatch_group_async")
+            g.inBackgroundBlock = background
+            g.currentQueue = background ? 5000 : 0
+            cpu.x[0] = group
+            cpu.x[1] = -1
+            if background {
+                try g.dispatch("_dispatch_group_wait")
+                XCTAssertEqual(g.groups[group],0)
+                XCTAssertEqual(g.pendingWorkCount,0)
+            } else {
+                XCTAssertThrowsError(try g.dispatch("_dispatch_group_wait"))
+                XCTAssertEqual(g.groups[group],1)
+                XCTAssertEqual(g.pendingWorkCount,1)
+            }
+            XCTAssertEqual(g.inBackgroundBlock,background)
+            XCTAssertEqual(g.currentQueue,background ? 5000 : 0)
+        }
+    }
+
+    func testBlockedCallbacksReleaseOnlyConcurrentQueues() throws {
+        for variant in ["serial","global","concurrent","qos"] {
+            let g = try guest([0xd65f03c0]), cpu = g.cpu
+            let attr = 8200
+            g.image.imports[attr] = "__dispatch_queue_attr_concurrent"
+            if variant == "global" {
+                cpu.x[0] = 17
+                try g.dispatch("_dispatch_get_global_queue")
+            } else {
+                cpu.x[0] = attr
+                if variant == "qos" {
+                    cpu.x[1] = 17
+                    try g.dispatch("_dispatch_queue_attr_make_with_qos_class")
+                }
+                cpu.x[1] = variant == "serial" ? 0 : cpu.x[0]
+                cpu.x[0] = 0
+                try g.dispatch("_dispatch_queue_create")
+            }
+            let queue = cpu.x[0], block = try cpu.reserve(64)
+            try cpu.write(block+16,entry,8)
+            try cpu.write(block+24,block+40,8)
+            try cpu.write(block+48,40,8)
+            try g.dispatch("_dispatch_group_create")
+            let group = cpu.x[0]
+            cpu.x[1] = queue
+            cpu.x[2] = block
+            try g.dispatch("_dispatch_group_async")
+            g.currentQueue = queue
+            g.inBackgroundBlock = true
+            cpu.x[0] = group
+            cpu.x[1] = -1
+            if variant == "serial" {
+                XCTAssertThrowsError(try g.dispatch("_dispatch_group_wait"))
+                XCTAssertEqual(g.groups[group],1)
+                XCTAssertEqual(g.pendingWorkCount,1)
+            } else {
+                try g.dispatch("_dispatch_group_wait")
+                XCTAssertEqual(cpu.x[0],0)
+                XCTAssertEqual(g.groups[group],0)
+                XCTAssertEqual(g.pendingWorkCount,0)
+            }
+            XCTAssertEqual(g.currentQueue,queue)
+        }
+    }
+
     func testDispatchGroupWaitRunsChildAndHandlesDeadlines() throws {
         let g = try guest([0x14000001],imports:["_dispatch_group_leave"])
         try g.dispatch("_dispatch_group_create")

@@ -99,6 +99,14 @@ final class MachImage {
                     let q = p + 72 + j*80
                     let name = try string(q,limit:16), address = try read(q+32,8), span = try read(q+40,8)
                     guard address >= 0, address < 1<<46, span >= 0, span < 1<<32 else { throw Stop("セクション不正") }
+                    if name == "crashpad_info" {
+                        // Only the small, file-backed record in writable data
+                        // can be overlaid. Never treat an arbitrary named section
+                        // as a writable region.
+                        guard try string(p+8,limit:16) == "__DATA", try read(p+60) & 2 != 0,
+                              span > 0, span <= 4096, address >= vm, address-vm <= size-span,
+                              try read(q+48) == file + (address-vm) else { continue }
+                    }
                     sections[name] = (address,span)
                     let kind = try read(q+64) & 255
                     if [6,7,8].contains(kind) {

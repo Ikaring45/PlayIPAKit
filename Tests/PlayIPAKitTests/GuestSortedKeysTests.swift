@@ -1,0 +1,110 @@
+import Foundation
+import XCTest
+@testable import PlayIPAKit
+
+final class GuestSortedKeysTests: XCTestCase {
+    func testCacheDateOrderPreservesOriginalKeysAndValues() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let selector = "keysSortedByValueUsingSelector:", compare = try g.registerSelector("compare:")
+        for kind in ["NSDictionary","NSMutableDictionary"] {
+            let dictionary = try g.make(kind)
+            let a = try g.make("NSString"), b = try g.make("NSString")
+            g.stringValues[a] = "a"
+            g.stringValues[b] = "b"
+            let recent = try g.make("NSDate"), old = try g.make("NSDate")
+            g.collection.dates[recent] = 80
+            g.collection.dates[old] = 19.5
+            XCTAssertTrue(try g.foundation(selector,dictionary,kind,compare))
+            XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[])
+            g.collection.dictionaries[dictionary] = ["sa":recent,"sb":old]
+            g.originalKeys[dictionary] = ["sa":a,"sb":b]
+            XCTAssertTrue(try g.foundation(selector,dictionary,kind,compare))
+            XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[b,a])
+            XCTAssertTrue(try g.foundation("objectForKey:",dictionary,kind,b))
+            XCTAssertEqual(g.cpu.x[0],old)
+            let invalid = try g.registerSelector("unknown:")
+            XCTAssertThrowsError(try g.foundation(selector,dictionary,kind,invalid))
+        }
+    }
+
+    func testCacheFormatUsesStackForVarargsAndX3ForExplicitList() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let format = try g.make("NSString"), name = try g.make("NSString")
+        g.stringValues[format] = "%@.%02d"
+        g.stringValues[name] = "cache"
+        let list = try g.cpu.reserve(16)
+        for (slot,index) in [(g.cpu.x[31],3),(list,12)] {
+            try g.cpu.write(slot,name,8)
+            try g.cpu.write(slot+8,index,8)
+        }
+        for kind in ["NSString","NSMutableString"] {
+            let object = try g.make(kind)
+            g.cpu.x[3] = list
+            XCTAssertTrue(try g.foundation("initWithFormat:",object,kind,format))
+            XCTAssertEqual(g.cpu.x[0],object)
+            XCTAssertEqual(g.stringValues[object],"cache.03")
+            XCTAssertTrue(try g.foundation("initWithFormat:arguments:",object,kind,format))
+            XCTAssertEqual(g.cpu.x[0],object)
+            XCTAssertEqual(g.stringValues[object],"cache.12")
+        }
+    }
+
+    func testCacheURLStaysInGuestAndRetainsStringComponents() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let parts = try g.make("NSArray")
+        let base = try g.make("NSString"), name = try g.make("NSString")
+        g.collection.arrays[parts] = [base,name]
+        g.stringValues[base] = "/App/Library/Caches/"
+        g.stringValues[name] = "images.日本"
+        let method = "fileURLWithPathComponents:"
+        XCTAssertTrue(try g.foundation(method,0,"NSURL",parts))
+        XCTAssertEqual(g.collection.filePaths[g.cpu.x[0]],"/App/Library/Caches/images.日本")
+        g.stringValues[name] = "../outside"
+        XCTAssertThrowsError(try g.foundation(method,0,"NSURL",parts))
+        g.stringValues[base] = "/other"
+        g.stringValues[name] = "file"
+        XCTAssertThrowsError(try g.foundation(method,0,"NSURL",parts))
+        g.stringValues[name] = "no\0way"
+        XCTAssertThrowsError(try g.foundation(method,0,"NSURL",parts))
+    }
+
+    func testBoundedStringCopyPadsOnlyAfterTerminator() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let destination = try cpu.reserve(8), source = try cpu.reserve(16)+12
+        try cpu.write(destination,-1,8)
+        try cpu.write(source,0x00636261,4)
+        cpu.x[0] = destination
+        cpu.x[1] = source
+        cpu.x[2] = 2
+        try g.dispatch("_strncpy")
+        XCTAssertEqual(cpu.x[0],destination)
+        XCTAssertEqual(try cpu.read(destination,3),0xff6261)
+        cpu.x[2] = 7
+        cpu.x[3] = 5
+        XCTAssertThrowsError(try g.dispatch("___strncpy_chk"))
+        XCTAssertEqual(try cpu.read(destination,3),0xff6261)
+        cpu.x[3] = 8
+        try g.dispatch("___strncpy_chk")
+        XCTAssertEqual(try cpu.read(destination,7),0x636261)
+        XCTAssertEqual(try cpu.read(destination+7,1),255)
+        cpu.x[1] = 0
+        cpu.x[2] = 0
+        try g.dispatch("_strncpy")
+        cpu.x[2] = -1
+        XCTAssertThrowsError(try g.dispatch("_strncpy"))
+    }
+
+    func testSortByStringValuesProducesGuestArray() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let dictionary = try g.make("NSDictionary")
+        let keyA = try g.make("NSObject"), keyB = try g.make("NSObject")
+        let a = try g.make("NSString"), b = try g.make("NSString")
+        g.stringValues[a] = "Zebra"
+        g.stringValues[b] = "apple"
+        g.collection.dictionaries[dictionary] = ["p"+String(keyA):a,"p"+String(keyB):b]
+        let method = try g.registerSelector("caseInsensitiveCompare:")
+        XCTAssertTrue(try g.foundation("keysSortedByValueUsingSelector:",dictionary,"NSDictionary",method))
+        XCTAssertEqual(g.type(g.cpu.x[0]),"NSArray")
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[keyB,keyA])
+    }
+}

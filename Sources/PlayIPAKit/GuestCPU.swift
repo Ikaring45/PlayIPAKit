@@ -53,7 +53,7 @@ final class GuestCPU {
     init(_ image: MachImage) {
         self.image = image
         let large = image.bytes.count >= 32<<20
-        executionLimit = large ? 8_000_000 : 500_000
+        executionLimit = large ? 16_000_000 : 500_000
         objectLimit = large ? 32768 : 8192
         heapLimit = large ? 32<<20 : 16<<20
         x[31] = low + stack.count - 256
@@ -72,6 +72,10 @@ final class GuestCPU {
             if let s = image.sections[key], a >= s.address && a <= s.address+s.size-size { return true }
         }
         return false
+    }
+    private func isCrashInfo(_ a:Int,_ size:Int) -> Bool {
+        guard let record = image.sections["crashpad_info"] else { return false }
+        return a >= record.address && a <= record.address+record.size-size
     }
     // Reserve every page before a multiword initializer changes any bytes.
     // Only the guest's writable section overlay is ever modified.
@@ -96,9 +100,10 @@ final class GuestCPU {
             return v
         }
         if size == 4, let offset = ivarOffsets[a] { return offset }
-        if isGlobal(a,size) {
+        let info = isCrashInfo(a,size)
+        if info || isGlobal(a,size) {
             let s = image.sections["__data"]
-            let raw = try (s != nil && a >= s!.address && a <= s!.address+s!.size-size) ? image.load(a,size) : 0
+            let raw = try (info || (s != nil && a >= s!.address && a <= s!.address+s!.size-size)) ? image.load(a,size) : 0
             var v = 0
             for i in 0..<size {
                 let saved = globals[(a+i)>>12]?.values[(a+i)&4095] ?? 256
@@ -115,7 +120,7 @@ final class GuestCPU {
             for i in 0..<size { heap[a-heapBase+i] = UInt8(truncatingIfNeeded:v >> (8*i)) }
             return
         }
-        if isGlobal(a,size) {
+        if isGlobal(a,size) || isCrashInfo(a,size) {
             let pages = (a>>12)...((a+size-1)>>12)
             for key in pages where globals[key] == nil {
                 guard globals.count < 2048 else { throw Stop("ゲスト変数の容量超過") }

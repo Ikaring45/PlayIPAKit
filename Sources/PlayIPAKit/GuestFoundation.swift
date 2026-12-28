@@ -90,11 +90,16 @@ extension UIKitGuest {
     }
     func numberValue(_ id:Int) throws -> Int? {
         if let number = collection.numbers[id] { return number }
+        if image.imports[id] == "___kCFBooleanTrue" { return 1 }
+        if image.imports[id] == "___kCFBooleanFalse" { return 0 }
         guard let section = image.sections["__objc_intobj"], id >= section.address,
               id <= section.address + section.size - 24, (id-section.address)%24 == 0 else { return nil }
         return try image.load(id+16)
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind == "UNUserNotificationCenter" || kind == "UNNotificationSettings" {
+            if try notificationSettingsCall(selector,object,kind,arg) { return true }
+        }
         if kind == "UIView", try viewAnimation(selector,arg) { return true }
         if kind == "UIImage" || kind == "UIImageView" {
             if try pictureCall(selector,object,kind,arg) { return true }
@@ -179,6 +184,10 @@ extension UIKitGuest {
             if let number = value as? NSNumber {
                 let id = try make("NSNumber")
                 collection.numbers[id] = number.intValue
+                let code = UInt8(bitPattern:number.objCType.pointee)
+                collection.numberTypes[id] = code
+                if code == 99 && (number.intValue == 0 || number.intValue == 1) { attributes[id,default:[:]]["boolean"] = 1 }
+                if code == 100 || code == 102 { collection.floating[id] = number.doubleValue }
                 return id
             }
             if let bytes = value as? Data {
@@ -275,6 +284,12 @@ extension UIKitGuest {
             }
             attributes[object]?["bytes"] = nil
             collection.data[object] = bytes
+        case ("NSDictionary","writeToFile:atomically:"), ("NSMutableDictionary","writeToFile:atomically:"),
+             ("NSDictionary","writeToURL:atomically:"), ("NSMutableDictionary","writeToURL:atomically:"),
+             ("NSArray","writeToFile:atomically:"), ("NSMutableArray","writeToFile:atomically:"),
+             ("NSArray","writeToURL:atomically:"), ("NSMutableArray","writeToURL:atomically:"):
+            let path = try selector.hasPrefix("writeToURL") ? collection.filePaths[arg] : text(arg)
+            cpu.x[0] = writeGuestPlist(object,to:path) ? 1 : 0
         case ("NSDictionary","dictionaryWithContentsOfURL:"), ("NSMutableDictionary","dictionaryWithContentsOfURL:"),
              ("NSDictionary","dictionaryWithContentsOfFile:"), ("NSMutableDictionary","dictionaryWithContentsOfFile:"),
              ("NSDictionary","initWithContentsOfURL:"), ("NSMutableDictionary","initWithContentsOfURL:"),
@@ -555,6 +570,24 @@ extension UIKitGuest {
             case "port": cpu.x[0] = try property(url?.port)
             default: cpu.x[0] = try property(url?.absoluteString)
             }
+        case ("NSURL","fileURLWithPathComponents:"), ("NSString","pathWithComponents:"):
+            let parts = try elements(arg)
+            guard !parts.isEmpty, parts.count <= 256 else { throw Stop("パス要素数が不正です") }
+            var path = ""
+            for id in parts {
+                guard ["NSString","NSMutableString"].contains(type(id)) else { throw Stop("文字列以外のパス要素") }
+                let part = try text(id)
+                guard !part.utf8.contains(0), path.utf8.count + part.utf8.count <= 4096 else {
+                    throw Stop("パスの長さまたは文字が不正です")
+                }
+                if path.isEmpty && part.hasPrefix("/") { path = "/" }
+                for segment in part.split(separator:"/") {
+                    if !path.isEmpty && !path.hasSuffix("/") { path.append("/") }
+                    path += segment
+                }
+            }
+            guard path.utf8.count <= 4096 else { throw Stop("パスの長さ上限") }
+            cpu.x[0] = try kind == "NSURL" ? fileURL(path) : property(path)
         case ("NSURL","fileURLWithPath:"), ("NSURL","fileURLWithPath:isDirectory:"):
             cpu.x[0] = try fileURL(text(arg))
         case ("NSURL","isFileURL"): cpu.x[0] = collection.filePaths[object] == nil ? 0 : 1
@@ -943,9 +976,11 @@ extension UIKitGuest {
             let address = try cpu.reserve(bytes.count+1)
             for (i,b) in bytes.enumerated() { try cpu.write(address+i,Int(b),1) }
             cpu.x[0] = address
-        case ("NSString","initWithFormat:arguments:"), ("NSString","stringWithFormat:"):
+        case ("NSString","initWithFormat:arguments:"), ("NSString","stringWithFormat:"), ("NSString","initWithFormat:"),
+             ("NSMutableString","initWithFormat:arguments:"), ("NSMutableString","stringWithFormat:"), ("NSMutableString","initWithFormat:"):
             let format = try text(arg)
-            var slot = selector == "stringWithFormat:" ? cpu.x[31] : second
+            // On Darwin ARM64 only the explicit va_list comes from x3.
+            var slot = selector.hasSuffix("arguments:") ? second : cpu.x[31]
             var value = "", chars = format.makeIterator()
             while let ch = chars.next() {
                 if ch != "%" { value.append(ch); continue }
@@ -1983,6 +2018,11 @@ extension UIKitGuest {
         case ("UIDevice","userInterfaceIdiom"): cpu.x[0] = 1
         case ("UIDevice","identifierForVendor"), ("UIDevice","orientation"),
              ("UIDevice","batteryState"), ("UIDevice","proximityState"): cpu.x[0] = 0
+        case ("UIDevice","setBatteryMonitoringEnabled:"):
+            // Keep the guest's preference, with level and state still unknown.
+            attributes[object,default:[:]]["batteryMonitoring"] = (arg & 255) == 0 ? 0 : 1
+        case ("UIDevice","isBatteryMonitoringEnabled"), ("UIDevice","batteryMonitoringEnabled"):
+            cpu.x[0] = attributes[object]?["batteryMonitoring"] ?? 0
         case ("UIDevice","batteryLevel"): cpu.fp[0] = Int(Float(-1).bitPattern)
         case ("UIDevice","beginGeneratingDeviceOrientationNotifications"):
             attributes[object,default:[:]]["orientationDepth",default:0] += 1
@@ -2072,7 +2112,9 @@ extension UIKitGuest {
                 "numberWithChar:":99, "numberWithUnsignedChar:":67, "numberWithShort:":115, "numberWithUnsignedShort:":83]
             collection.numberTypes[value] = encoding[selector] ?? 113
             switch selector {
-            case "numberWithBool:": collection.numbers[value] = arg & 1
+            case "numberWithBool:":
+                collection.numbers[value] = arg & 1
+                attributes[value,default:[:]]["boolean"] = 1
             case "numberWithChar:": collection.numbers[value] = Int(Int8(truncatingIfNeeded:arg))
             case "numberWithShort:": collection.numbers[value] = Int(Int16(truncatingIfNeeded:arg))
             case "numberWithUnsignedChar:": collection.numbers[value] = arg & 255
@@ -2136,6 +2178,7 @@ extension UIKitGuest {
              ("NSArray","enumerateObjectsWithOptions:usingBlock:"), ("NSMutableArray","enumerateObjectsWithOptions:usingBlock:"),
              ("NSOrderedSet","enumerateObjectsUsingBlock:"), ("NSMutableOrderedSet","enumerateObjectsUsingBlock:"),
              ("NSEnumerator","countByEnumeratingWithState:objects:count:"),
+             ("NSDictionary","keysSortedByValueUsingSelector:"), ("NSMutableDictionary","keysSortedByValueUsingSelector:"),
              ("NSDictionary","allKeys"), ("NSMutableDictionary","allKeys"),
              ("NSDictionary","allValues"), ("NSMutableDictionary","allValues"),
              ("NSDictionary","countByEnumeratingWithState:objects:count:"),
@@ -2146,7 +2189,38 @@ extension UIKitGuest {
             let items:[Int]
             if kind.hasSuffix("Dictionary") {
                 let dict = collection.dictionaries[object] ?? [:]
-                items = try dict.keys.sorted().map { key in
+                let byValue = selector == "keysSortedByValueUsingSelector:"
+                var keys = dict.keys.sorted()
+                if byValue {
+                    let method = try selectorName(arg)
+                    guard ["compare:","caseInsensitiveCompare:","localizedCompare:","localizedCaseInsensitiveCompare:"].contains(method) else {
+                        throw Stop("未対応の辞書の比較メソッド " + method)
+                    }
+                    try charge(keys.count)
+                    try keys.sort { l,r in
+                        guard let a = dict[l], let b = dict[r] else { throw Stop("辞書の値がありません") }
+                        if a == b { return false }
+                        if method == "compare:" {
+                            if let x = collection.dates[a], let y = collection.dates[b] { return x < y }
+                            if let x = try numberValue(a), let y = try numberValue(b) {
+                                let left = collection.floating[a].map { NSNumber(value:$0) } ?? NSNumber(value:x)
+                                let right = collection.floating[b].map { NSNumber(value:$0) } ?? NSNumber(value:y)
+                                return left.compare(right) == .orderedAscending
+                            }
+                        }
+                        guard type(a).hasSuffix("String"), type(b).hasSuffix("String") else {
+                            throw Stop("未対応の辞書の値の比較 " + type(a) + " と " + type(b))
+                        }
+                        let x = try text(a), y = try text(b)
+                        switch method {
+                        case "caseInsensitiveCompare:": return x.caseInsensitiveCompare(y) == .orderedAscending
+                        case "localizedCaseInsensitiveCompare:": return x.localizedCaseInsensitiveCompare(y) == .orderedAscending
+                        case "localizedCompare:": return x.localizedCompare(y) == .orderedAscending
+                        default: return x < y
+                        }
+                    }
+                }
+                items = try keys.map { key in
                     if selector == "allValues" { return dict[key] ?? 0 }
                     if let k = originalKeys[object]?[key] { return k }
                     let k:Int
@@ -2157,7 +2231,7 @@ extension UIKitGuest {
                     originalKeys[object,default:[:]][key] = k
                     return k
                 }
-                if selector.hasPrefix("all") {
+                if byValue || selector.hasPrefix("all") {
                     let list = try make("NSArray")
                     collection.arrays[list] = items
                     cpu.x[0] = list

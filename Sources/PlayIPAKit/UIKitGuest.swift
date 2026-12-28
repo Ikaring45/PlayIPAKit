@@ -366,15 +366,21 @@ final class UIKitGuest {
     // Yield a blocking lock request to a runnable background queue. Prefer
     // recently submitted queues, retaining FIFO order within each queue.
     func cooperateUntilSignalled(_ object:Int,condition:Int) throws {
+        try cooperate { (attributes[object]?["condition"] ?? 0) == condition }
+    }
+
+    func cooperate(until done:() -> Bool) throws {
         let caller = currentQueue, label = currentQueueLabel, background = inBackgroundBlock
-        guard waitingQueues.count < 8, waitingQueues.insert(caller).inserted else {
+        // Queue zero can represent the main thread or a system completion.
+        let waitingID = caller == 0 && background ? -2 : caller
+        guard waitingQueues.count < 8, waitingQueues.insert(waitingID).inserted else {
             throw Stop("キューの循環待機または深さ上限")
         }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc
         let flags = (cpu.zero,cpu.negative,cpu.carry,cpu.overflow)
         let bindings = taskBindings, keys = threadKeys
         defer {
-            waitingQueues.remove(caller)
+            waitingQueues.remove(waitingID)
             currentQueue = caller; currentQueueLabel = label; inBackgroundBlock = background
             taskBindings = bindings; threadKeys = keys
             cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high; cpu.pc = pc
@@ -382,6 +388,7 @@ final class UIKitGuest {
         }
         func runnable(_ item:WorkItem) -> Bool {
             guard !item.main else { return false }
+            if item.queue == 0 { return !waitingQueues.contains(-2) }
             var queue = item.queue
             for _ in 0..<32 {
                 if waitingQueues.contains(queue) || image.imports[queue] == "__dispatch_main_q" { return false }
@@ -394,7 +401,7 @@ final class UIKitGuest {
             throw Stop("キュー待機中のスタック上限")
         }
         for _ in 0..<64 {
-            if (attributes[object]?["condition"] ?? 0) == condition { return }
+            if done() { return }
             guard let queue = pendingBlocks.last(where:runnable)?.queue,
                   let index = pendingBlocks.firstIndex(where:{ $0.queue == queue && runnable($0) }) else { break }
             let item = pendingBlocks.remove(at:index)
@@ -417,12 +424,14 @@ final class UIKitGuest {
                 if item.entry == 0 && type(item.context) == "NSURLSessionDataTask" {
                     try completeDataTask(item.context)
                 } else { try cpu.execute(item.entry,call:dispatch) }
+                if item.releaseAfterCall { try releaseCopiedBlock(item.context) }
                 if let group = item.group { try leaveGroup(group) }
             } catch let error as Stop {
                 throw Stop("条件待機中の非同期処理・" + (error.errorDescription ?? "未対応"))
             }
         }
     }
+    var semaphores = [Int:GuestSemaphore]()
     var groups = [Int:Int]()
     // One interpreted thread per guest. No guest thread exit callbacks run on the host.
     var taskDefaults = [Int:Int]()
@@ -503,6 +512,7 @@ final class UIKitGuest {
         if let symbol = image.imports[id] {
             switch symbol {
             case let value where audioConstant(value) != nil || Self.typographyConstant(value) != nil || Self.fileSystemConstant(value) != nil: return "NSString"
+            case "___kCFBooleanTrue","___kCFBooleanFalse": return "NSNumber"
             case "___NSArray0__struct","___NSArray0__": return "NSArray"
             case "___NSDictionary0__struct","___NSDictionary0__": return "NSDictionary"
             case "___NSSet0__struct","___NSSet0__": return "NSSet"
@@ -697,6 +707,11 @@ final class UIKitGuest {
         let base = cls == 0 ? type(id) : type(cls)
         let classMessage = !instance && (classes[id] != nil || image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") == true)
         if try externalCategory(base,selector,isClass:classMessage) != nil { return true }
+        if !classMessage {
+            if base == "UNNotificationSettings", Self.guestNotificationSettings[selector] != nil { return true }
+            if base == "UNUserNotificationCenter", selector == "getNotificationSettingsWithCompletionHandler:" { return true }
+            if ["NSDictionary","NSMutableDictionary"].contains(base), selector == "keysSortedByValueUsingSelector:" { return true }
+        }
         if type(id) == "NSNumber", instance || image.imports[id] == nil {
             if ["charValue","unsignedCharValue","shortValue","unsignedShortValue",
                 "intValue","unsignedIntValue","boolValue","integerValue","unsignedIntegerValue",
@@ -1822,6 +1837,8 @@ final class UIKitGuest {
                 if symbol == "_os_unfair_lock_trylock" { cpu.x[0] = acquired ? 1 : 0 }
                 else if !acquired { throw Stop("再入ロックは未対応です") }
             }
+        case "_dispatch_semaphore_create","_dispatch_semaphore_signal","_dispatch_semaphore_wait":
+            try semaphoreCall(symbol,id,cpu.x[1])
         case "_dispatch_group_create":
             let group = try make("OS_dispatch_group")
             groups[group] = 0
@@ -2078,6 +2095,18 @@ final class UIKitGuest {
                 index += 1
             }
             cpu.x[0] = length ? index : delta & 0xffffffff
+        case "_strncpy","___strncpy_chk":
+            guard arg >= 0, arg <= cpu.remainingTransfer,
+                  symbol == "_strncpy" || UInt(bitPattern:cpu.x[3]) >= UInt(arg) else {
+                throw Stop("ゲスト文字列のコピー上限")
+            }
+            cpu.remainingTransfer -= arg
+            var ended = false
+            for offset in 0..<arg {
+                let byte = try ended ? 0 : cpu.read(cpu.x[1] &+ offset,1)
+                ended = byte == 0
+                try cpu.write(id &+ offset,byte,1)
+            }
         case "_bzero","_memset","_memcpy","_memmove","___memcpy_chk","___memmove_chk","___memset_chk":
             let count = symbol == "_bzero" ? cpu.x[1] : arg
             guard (0...cpu.remainingTransfer).contains(count),

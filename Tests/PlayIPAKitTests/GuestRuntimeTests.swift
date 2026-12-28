@@ -925,6 +925,19 @@ final class GuestRuntimeTests: XCTestCase {
         for (i,c) in "/App/Sample.app/Sample".utf8CString.enumerated() {
             XCTAssertEqual(try g.cpu.read(path+i,1),Int(c))
         }
+        try g.dispatch("__dyld_image_count")
+        XCTAssertEqual(g.cpu.x[0],1)
+        for (symbol,result) in [("__dyld_get_image_header",4096),("__dyld_get_image_name",path),
+                                ("__dyld_get_image_vmaddr_slide",0)] {
+            g.cpu.x[0] = 0
+            try g.dispatch(symbol)
+            XCTAssertEqual(g.cpu.x[0],result)
+            for invalid in [1,-1] {
+                g.cpu.x[0] = invalid
+                try g.dispatch(symbol)
+                XCTAssertEqual(g.cpu.x[0],0)
+            }
+        }
         g.cpu.x[0] = 4128
         try g.dispatch("_dladdr")
         XCTAssertEqual(g.cpu.x[0],0)

@@ -534,6 +534,21 @@ final class UIKitGuest {
     var layout: ConstraintLayout?
     var navigation = GuestNavigation()
     private var imagePathPointers = [Int:Int]()
+    private func guestImagePath(_ base:Int) throws -> Int {
+        if let pointer = imagePathPointers[base] { return pointer }
+        guard let executable = info["CFBundleExecutable"] as? String, !executable.isEmpty,
+              !executable.contains("/"), !executable.utf8.contains(0) else { return 0 }
+        let component:String
+        if base == image.base { component = executable }
+        else if let name = image.modules[base] { component = "Frameworks/" + name }
+        else { return 0 }
+        let bytes = ("/App/" + executable + ".app/" + component).utf8CString
+        guard bytes.count <= 4096 else { throw Stop("イメージのパス上限") }
+        let pointer = try cpu.reserve(bytes.count)
+        for (i,c) in bytes.enumerated() { try cpu.write(pointer+i,Int(c),1) }
+        imagePathPointers[base] = pointer
+        return pointer
+    }
     private var randSeed = 1
     var argv = 0, guestErrno = 0
     var descriptors = [Int:GuestDescriptor]()
@@ -2565,29 +2580,30 @@ final class UIKitGuest {
                 for (i,b) in buffer.enumerated() { try cpu.write(id &+ i,Int(b),1) }
             }
         case "_getpid": cpu.x[0] = 1 // One process within this guest.
+        case "__dyld_image_count":
+            cpu.x[0] = 1 + image.modules.count
+        case "__dyld_get_image_name","__dyld_get_image_header","__dyld_get_image_vmaddr_slide":
+            // The main executable uses its preferred address. Each guest
+            // framework starts at zero before its fixed slide is applied.
+            let index = id & 0xffffffff
+            guard index <= image.modules.count else { cpu.x[0] = 0; return }
+            let base = index == 0 ? image.base : image.modules.keys.sorted()[index-1]
+            if symbol == "__dyld_get_image_name" { cpu.x[0] = try guestImagePath(base) }
+            else if symbol == "__dyld_get_image_header" { cpu.x[0] = base }
+            else { cpu.x[0] = index == 0 ? 0 : base }
         case "_dladdr":
             // Only images mapped by the interpreter have a guest address.
             // Nearest-symbol information is unavailable for stripped images.
             let out = cpu.x[1]
-            guard out != 0, let offset = try? image.offset(id),
-                  let executable = info["CFBundleExecutable"] as? String,
-                  !executable.contains("/"), !executable.utf8.contains(0) else { cpu.x[0] = 0; return }
-            let base:Int, component:String
-            if offset < image.bytes.count {
-                base = image.base
-                component = executable
-            } else if let lib = image.modules.first(where:{ id >= $0.key && id-$0.key < 0x10000000 }) {
+            guard out != 0, let offset = try? image.offset(id) else { cpu.x[0] = 0; return }
+            let base:Int
+            if offset < image.bytes.count { base = image.base }
+            else if let lib = image.modules.first(where:{ id >= $0.key && id-$0.key < 0x10000000 }) {
                 base = lib.key
-                component = "Frameworks/" + lib.value
             } else { cpu.x[0] = 0; return }
-            if imagePathPointers[base] == nil {
-                let path = ("/App/" + executable + ".app/" + component).utf8CString
-                guard path.count <= 4096 else { throw Stop("イメージのパス上限") }
-                let ptr = try cpu.reserve(path.count)
-                for (i,c) in path.enumerated() { try cpu.write(ptr+i,Int(c),1) }
-                imagePathPointers[base] = ptr
-            }
-            try cpu.write(out,imagePathPointers[base]!,8)
+            let name = try guestImagePath(base)
+            guard name != 0 else { cpu.x[0] = 0; return }
+            try cpu.write(out,name,8)
             try cpu.write(out &+ 8,base,8)
             try cpu.write(out &+ 16,0,8)
             try cpu.write(out &+ 24,0,8)

@@ -57,6 +57,7 @@ extension UIKitGuest {
         var queryItems = [Int:URLQueryItem]()
         var extendedAttributes = [String:[String:Data]]()
         var attributeCount = 0, attributeBytes = 0
+        var excludedFromBackup = Set<String>()
         var directories:Set<String> = ["/App","/App/Library","/App/Documents","/App/Library/Caches","/App/tmp","/App/Library/Application Support"]
         var urlCache = 0
         var suites = [String:Int]()
@@ -116,6 +117,13 @@ extension UIKitGuest {
              "_NSReadOnlyPersistentStoreOption","_NSIgnorePersistentStoreVersioningOption",
              "_NSFileProtectionNone","_NSFileProtectionComplete","_NSFileProtectionCompleteUnlessOpen",
              "_NSFileProtectionCompleteUntilFirstUserAuthentication",
+             "_NSURLNameKey","_NSURLIsDirectoryKey","_NSURLIsRegularFileKey","_NSURLIsSymbolicLinkKey",
+             "_NSURLIsHiddenKey","_NSURLFileSizeKey","_NSURLTotalFileSizeKey","_NSURLFileResourceTypeKey",
+             "_NSURLFileResourceTypeRegular","_NSURLFileResourceTypeDirectory",
+             "_NSURLVolumeAvailableCapacityKey","_NSURLVolumeTotalCapacityKey",
+             "_NSURLContentModificationDateKey","_NSURLCreationDateKey","_NSURLAttributeModificationDateKey",
+             "_NSURLAddedToDirectoryDateKey","_NSURLTotalFileAllocatedSizeKey","_NSURLIsExcludedFromBackupKey",
+             "_NSURLContentTypeKey","_NSURLTypeIdentifierKey",
              "_NSFileSystemSize", "_NSFileSystemFreeSize", "_NSFileSystemNodes",
              "_NSFileSystemFreeNodes", "_NSFileSystemNumber": return String(symbol.dropFirst())
         default: return nil
@@ -148,6 +156,32 @@ extension UIKitGuest {
     }
     func guestDirectory(_ directory:Int) -> String? {
         [5:"/App/Library",9:"/App/Documents",13:"/App/Library/Caches",14:"/App/Library/Application Support"][directory]
+    }
+    // Traverse only directories recorded in the guest. A file with a missing
+    // parent (including a named SQLite database) cannot create that parent.
+    private func guestDirectoryEntries(_ root:String,recursive:Bool,hideDotFiles:Bool) throws -> [String] {
+        let prefix = root + "/"
+        let paths = collection.directories.union(collection.files.keys).union(sql.virtualPaths)
+        var children = [String:[String]]()
+        for path in paths where path.hasPrefix(prefix) {
+            guard path.utf8.count <= 4096, !path.utf8.contains(0),
+                  let slash = path.lastIndex(of:"/") else { throw Stop("ゲストの列挙パスが不正です") }
+            let name = path[path.index(after:slash)...]
+            if name.isEmpty || name == "." || name == ".." || (hideDotFiles && name.first == ".") { continue }
+            let parent = String(path[..<slash])
+            if recursive || parent == root { children[parent,default:[]].append(path) }
+        }
+        var result = [String]()
+        func visit(_ directory:String,_ depth:Int) throws {
+            guard depth <= 64 else { throw Stop("ディレクトリの階層上限") }
+            for path in (children[directory] ?? []).sorted() {
+                guard result.count < 4096 else { throw Stop("ディレクトリの列挙上限") }
+                result.append(path)
+                if recursive && collection.directories.contains(path) { try visit(path,depth+1) }
+            }
+        }
+        try visit(root,0)
+        return result
     }
     func numberValue(_ id:Int) throws -> Int? {
         if let number = collection.numbers[id] { return number }
@@ -604,11 +638,13 @@ extension UIKitGuest {
                 parent = candidate
             }
             cpu.x[0] = 1
-        case ("NSFileManager","contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:"):
-            // Shallow lookup only. Resource keys are optional prefetch hints.
-            // Never pass a URL or a path from the guest to host FileManager.
-            let options = cpu.x[4], error = cpu.x[5]
-            guard let raw = collection.filePaths[arg] else {
+        case ("NSFileManager","contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:"),
+             ("NSFileManager","enumeratorAtURL:includingPropertiesForKeys:options:errorHandler:"):
+            // Resource keys are prefetch hints. For the enumerator x5 is a
+            // block, never an NSError**. An unavailable root returns nil.
+            let enumerating = selector.hasPrefix("enumeratorAtURL")
+            let options = cpu.x[4], error = enumerating ? 0 : cpu.x[5]
+            guard let raw = collection.filePaths[arg], raw.hasPrefix("/"), raw.utf8.count <= 4096 else {
                 try reportFileSystemError(error,code:257)
                 return true
             }
@@ -622,16 +658,15 @@ extension UIKitGuest {
                 try reportFileSystemError(error,code:260)
                 return true
             }
-            let prefix = path+"/"
-            let paths = collection.directories.union(collection.files.keys).union(sql.virtualPaths)
-            let children = paths.filter { item in
-                guard item.hasPrefix(prefix) else { return false }
-                let child = item.dropFirst(prefix.count)
-                return !child.isEmpty && !child.contains("/") && (options & 4 == 0 || child.first != ".")
-            }
+            // Guest-created directories are ordinary directories. The guest
+            // filesystem has no package metadata or symbolic links.
+            guard !enumerating || options & ~7 == 0 else { throw Stop("未対応のディレクトリ列挙オプション") }
+            let children = try guestDirectoryEntries(path,recursive:enumerating && options & 1 == 0,
+                                                      hideDotFiles:options & 4 != 0)
             try charge(children.count)
-            let array = try make("NSArray")
-            collection.arrays[array] = try children.sorted().map(fileURL)
+            let array = try make(enumerating ? "NSDirectoryEnumerator" : "NSArray")
+            collection.arrays[array] = try children.map(fileURL)
+            if enumerating { attributes[array] = ["rootDepth":path.split(separator:"/").count] }
             cpu.x[0] = array
         case ("NSFileManager","attributesOfFileSystemForPath:error:"):
             let raw = try text(arg)
@@ -734,6 +769,67 @@ extension UIKitGuest {
             cpu.x[0] = try kind == "NSURL" ? fileURL(path) : property(path)
         case ("NSURL","fileURLWithPath:"), ("NSURL","fileURLWithPath:isDirectory:"):
             cpu.x[0] = try fileURL(text(arg))
+        case ("NSURL","resourceValuesForKeys:error:"), ("NSURL","setResourceValue:forKey:error:"),
+             ("NSURL","getResourceValue:forKey:error:"):
+            let setting = selector == "setResourceValue:forKey:error:"
+            let multiple = selector == "resourceValuesForKeys:error:"
+            let error = multiple ? second : cpu.x[4]
+            guard let path = collection.filePaths[object], path.hasPrefix("/"),
+                  path.utf8.count <= 4096, !path.utf8.contains(0) else {
+                try reportFileSystemError(error,code:257)
+                return true
+            }
+            let parts = path.split(separator:"/")
+            guard parts.first == "App", !parts.contains("..") else {
+                try reportFileSystemError(error,code:257)
+                return true
+            }
+            let normalized = "/" + parts.filter { $0 != "." }.joined(separator:"/")
+            let directory = collection.directories.contains(normalized)
+            let file = collection.files[normalized]
+            guard directory || file != nil || sql.contains(normalized) else {
+                try reportFileSystemError(error,code:260)
+                return true
+            }
+            if setting {
+                guard try text(second) == "NSURLIsExcludedFromBackupKey",
+                      let flag = try numberValue(arg), flag == 0 || flag == 1 else {
+                    try reportFileSystemError(error,code:3328)
+                    return true
+                }
+                // Session-local metadata only. Never modify a host URL.
+                if flag == 1 { collection.excludedFromBackup.insert(normalized) }
+                else { collection.excludedFromBackup.remove(normalized) }
+                cpu.x[0] = 1
+                return true
+            }
+            let name = normalized.split(separator:"/").last.map(String.init) ?? ""
+            var values = [String:Any]()
+            let keys = try multiple ? elements(arg) : [second]
+            guard keys.count <= 256 else { throw Stop("URL 属性の取得上限") }
+            for ref in keys {
+                let key = try text(ref)
+                switch key {
+                case "NSURLNameKey": values[key] = name
+                case "NSURLIsDirectoryKey": values[key] = directory
+                case "NSURLIsRegularFileKey": values[key] = !directory
+                case "NSURLIsSymbolicLinkKey": values[key] = false
+                case "NSURLIsExcludedFromBackupKey": values[key] = collection.excludedFromBackup.contains(normalized)
+                case "NSURLIsHiddenKey": values[key] = name.hasPrefix(".")
+                case "NSURLFileResourceTypeKey":
+                    values[key] = directory ? "NSURLFileResourceTypeDirectory" : "NSURLFileResourceTypeRegular"
+                case "NSURLFileSizeKey","NSURLTotalFileSizeKey":
+                    if let file { values[key] = file.count }
+                case "NSURLVolumeAvailableCapacityKey": values[key] = collection.freeFileBytes
+                case "NSURLVolumeTotalCapacityKey": values[key] = Collections.fileCapacity
+                default: break // No dates or other host filesystem attributes.
+                }
+            }
+            if multiple { cpu.x[0] = try property(values) }
+            else {
+                if arg != 0 { try cpu.write(arg,property(values[text(second)]),8) }
+                cpu.x[0] = 1
+            }
         case ("NSURL","checkResourceIsReachableAndReturnError:"):
             guard let path = collection.filePaths[object] else { throw Stop("ゲストのファイル URL がありません") }
             if collection.files[path] != nil || collection.directories.contains(path) || sql.contains(path) {
@@ -851,7 +947,23 @@ extension UIKitGuest {
             let iterator = try make("NSEnumerator")
             collection.arrays[iterator] = selector == "reverseObjectEnumerator" ? Array(items.reversed()) : items
             cpu.x[0] = iterator
-        case ("NSEnumerator","nextObject"), ("NSEnumerator","allObjects"):
+        case ("NSDirectoryEnumerator","level"), ("NSDirectoryEnumerator","skipDescendants"),
+             ("NSDirectoryEnumerator","skipDescendents"):
+            guard let depth = attributes[object]?["rootDepth"], let items = collection.arrays[object] else {
+                throw Stop("ディレクトリ列挙状態がありません")
+            }
+            let current = attributes[object]?["current"] ?? 0
+            guard let path = collection.filePaths[current] else { cpu.x[0] = 0; return true }
+            if selector == "level" {
+                cpu.x[0] = path.split(separator:"/").count-depth
+            } else if collection.directories.contains(path) {
+                var index = attributes[object]?["index"] ?? 0
+                let prefix = path + "/"
+                while index < items.count, collection.filePaths[items[index]]?.hasPrefix(prefix) == true { index += 1 }
+                attributes[object]?["index"] = index
+            }
+        case ("NSEnumerator","nextObject"), ("NSEnumerator","allObjects"),
+             ("NSDirectoryEnumerator","nextObject"), ("NSDirectoryEnumerator","allObjects"):
             let index = attributes[object]?["index"] ?? 0, values = collection.arrays[object] ?? []
             if selector == "nextObject" {
                 cpu.x[0] = index < values.count ? values[index] : 0
@@ -862,6 +974,7 @@ extension UIKitGuest {
                 attributes[object,default:[:]]["index"] = values.count
                 cpu.x[0] = list
             }
+            if kind == "NSDirectoryEnumerator" { attributes[object]?["current"] = selector == "nextObject" ? cpu.x[0] : 0 }
         case ("NSMapTable","count"): cpu.x[0] = collection.dictionaries[object]?.count ?? 0
         case ("NSURLCache","initWithMemoryCapacity:diskCapacity:diskPath:"),
              ("NSURLCache","initWithMemoryCapacity:diskCapacity:directoryURL:"):
@@ -2524,6 +2637,7 @@ extension UIKitGuest {
              ("NSSet","enumerateObjectsWithOptions:usingBlock:"), ("NSMutableSet","enumerateObjectsWithOptions:usingBlock:"),
              ("NSCountedSet","enumerateObjectsUsingBlock:"), ("NSCountedSet","enumerateObjectsWithOptions:usingBlock:"),
              ("NSEnumerator","countByEnumeratingWithState:objects:count:"),
+             ("NSDirectoryEnumerator","countByEnumeratingWithState:objects:count:"),
              ("NSMapTable","countByEnumeratingWithState:objects:count:"),
              ("NSDictionary","keysSortedByValueUsingSelector:"), ("NSMutableDictionary","keysSortedByValueUsingSelector:"),
              ("NSDictionary","allKeys"), ("NSMutableDictionary","allKeys"),
@@ -2621,11 +2735,15 @@ extension UIKitGuest {
                 }
                 return true
             }
-            let start = try kind == "NSEnumerator" ? attributes[object]?["index"] ?? 0 : cpu.read(arg,8)
+            let directory = kind == "NSDirectoryEnumerator"
+            let iterator = directory || kind == "NSEnumerator"
+            let start = try iterator ? attributes[object]?["index"] ?? 0 : cpu.read(arg,8)
             guard (0...items.count).contains(start), cpu.x[4] >= 0 else { throw Stop("不正な列挙状態") }
-            let count = min(cpu.x[4],items.count-start)
+            // Keep the current directory available for skipDescendants.
+            let count = min(directory ? min(cpu.x[4],1) : cpu.x[4],items.count-start)
             for i in 0..<count { try cpu.write(second &+ (8*i),items[start+i],8) }
-            if kind == "NSEnumerator" { attributes[object,default:[:]]["index"] = start+count }
+            if iterator { attributes[object,default:[:]]["index"] = start+count }
+            if directory { attributes[object]?["current"] = count == 1 ? items[start] : 0 }
             try cpu.write(arg,start+count,8)
             try cpu.write(arg &+ 8,second,8)
             try cpu.write(arg &+ 16,object &+ 128,8)

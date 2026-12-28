@@ -10,6 +10,7 @@ struct GuestNavigation {
     var modals = [Int:Int]()
     var presenters = [Int:Int]()
     var loaded = Set<Int>()
+    var loading = Set<Int>()
     var current = 0
     var depth = 0
 
@@ -61,6 +62,33 @@ struct GuestNavigation {
 }
 
 extension UIKitGuest {
+    // A controller's first view access may occur before it is in a window.
+    // Preserve the active guest stack while running the overridden methods.
+    func loadControllerView(_ id:Int) throws -> Int {
+        if navigation.loaded.contains(id), let view = attributes[id]?["view"] { return view }
+        if navigation.loading.contains(id) {
+            guard let view = attributes[id]?["view"] else { throw Stop("loadView がビュー設定前に再入しました") }
+            return view
+        }
+        navigation.loading.insert(id)
+        defer { navigation.loading.remove(id) }
+        let cls = classIDs[type(id)]
+        if attributes[id]?["view"] == nil {
+            if let cls, let entry = try inheritedMethod(cls,"loadView",isClass:false) {
+                _ = try runBlockHelper(entry,id,registerSelector("loadView"))
+            } else {
+                attributes[id,default:[:]]["view"] = try make("UIView")
+            }
+        }
+        guard attributes[id]?["view"] != nil else { throw Stop("loadView がビューを設定しませんでした") }
+        if let cls, let entry = try inheritedMethod(cls,"viewDidLoad",isClass:false) {
+            _ = try runBlockHelper(entry,id,registerSelector("viewDidLoad"))
+        }
+        guard let view = attributes[id]?["view"] else { throw Stop("viewDidLoad の後にビューがありません") }
+        navigation.loaded.insert(id)
+        return view
+    }
+
     func updateController() throws {
         guard let root = attributes[visible]?["setRootViewController:"] else { throw Stop("ルートビューがありません（\(cpu.steps) ステップ、ウィンドウ \(objects.values.filter { $0.hasSuffix("Window") }.count)、ルート設定 \(attributes.values.filter { $0["setRootViewController:"] != nil }.count)）") }
         for _ in 0..<16 {
@@ -68,10 +96,7 @@ extension UIKitGuest {
             let previous = navigation.current
             if previous == next { return }
             if previous != 0 { try invoke(previous,"viewWillDisappear:",1,optional:true) }
-            if navigation.loaded.insert(next).inserted {
-                if attributes[next]?["view"] == nil { attributes[next,default:[:]]["view"] = try make("UIView") }
-                try invoke(next,"viewDidLoad",0,optional:true)
-            }
+            _ = try loadControllerView(next)
             navigation.current = next
             try invoke(next,"viewWillAppear:",1,optional:true)
             if previous != 0 { try invoke(previous,"viewDidDisappear:",1,optional:true) }
@@ -250,6 +275,7 @@ extension UIKitGuest {
             if selector.hasPrefix("init") { cpu.x[0] = id }
         case "title": cpu.x[0] = attributes[id]?["title"] ?? 0
         case "navigationItem" where !bar && !item: cpu.x[0] = try navigationItem()
+        case "loadViewIfNeeded": _ = try loadControllerView(id)
         case "viewIfLoaded": cpu.x[0] = attributes[id]?["view"] ?? 0
         case "isViewLoaded": cpu.x[0] = (attributes[id]?["view"] ?? 0) == 0 ? 0 : 1
         case "setView:":

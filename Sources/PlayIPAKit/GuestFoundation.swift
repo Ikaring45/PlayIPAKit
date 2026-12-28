@@ -673,6 +673,13 @@ extension UIKitGuest {
             let ref = try make(kind)
             if selector == "mapTableWithKeyOptions:valueOptions:" { attributes[ref] = ["keys":arg,"values":second] }
             cpu.x[0] = ref
+        case ("NSMapTable","initWithKeyOptions:valueOptions:capacity:"):
+            // Capacity is a hint. Entries are charged on insertion, as for
+            // the class constructor, without preallocating guest-sized buffers.
+            guard (0...4096).contains(cpu.x[4]) else { throw Stop("NSMapTable の容量上限") }
+            attributes[object] = ["keys":arg,"values":second]
+            collection.dictionaries[object] = [:]
+            cpu.x[0] = object
         case ("NSMapTable","setObject:forKey:"):
             try charge(1)
             collection.dictionaries[object,default:[:]][String(second)] = arg

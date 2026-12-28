@@ -813,6 +813,36 @@ extension UIKitGuest {
 }
 
 extension UIKitGuest {
+    // Only the canonical empty storage and object arrays allocated by this
+    // interpreter have a known element stride. Keep a snapshot for NSArray.
+    func bridgeObjectArray(_ storage:Int) throws -> Int {
+        let empty = image.imports[storage] == "__swiftEmptyArrayStorage"
+        guard let capacity = empty ? 0 : ui.objectArrayCapacity[storage],
+              (0...4096).contains(capacity),
+              try cpu.read(storage &+ 24,8) == (capacity << 1 | 1) else {
+            throw Stop("未対応の Swift 配列ストレージ")
+        }
+        if !empty {
+            guard ui.arrayMetadata != 0, try cpu.read(storage,8) == ui.arrayMetadata else {
+                throw Stop("Swift 配列の要素型が不明です")
+            }
+        }
+        let count = try cpu.read(storage &+ 16,8)
+        guard (0...capacity).contains(count), collection.entries + count <= cpu.objectLimit*8 else {
+            throw Stop("Swift 配列の容量上限")
+        }
+        var elements = [Int]()
+        for i in 0..<count {
+            let ref = try cpu.read(storage &+ (32+i*8),8)
+            guard ref != 0, type(ref) != "?" else { throw Stop("不明な Swift 配列要素") }
+            elements.append(ref)
+        }
+        let array = try make("NSArray")
+        collection.arrays[array] = elements
+        collection.entries += count
+        return array
+    }
+
     // [AnyObject] specialization. Without host ARC for guest references,
     // copy on every mutation to preserve other owners' array values.
     func copyObjectArray(at address:Int,minimum:Int?) throws {

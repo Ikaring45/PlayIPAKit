@@ -1377,6 +1377,14 @@ final class UIKitGuest {
                     try storeViewFrame(object,kind:type(parent))
                     return
                 }
+                if selector == "loadView", type(parent).hasSuffix("Controller") {
+                    attributes[object,default:[:]]["view"] = try make("UIView")
+                    return
+                }
+                if selector == "view", type(parent).hasSuffix("Controller") {
+                    cpu.x[0] = try loadControllerView(object)
+                    return
+                }
                 if parent != 0, try foundation(selector,object,type(parent),arg) { return }
             }
             guard ["init","viewDidLoad","viewWillAppear:","viewDidAppear:","viewWillDisappear:","viewDidDisappear:"].contains(selector) else { throw Stop("未対応の super 呼び出し \(selector)") }
@@ -1385,6 +1393,8 @@ final class UIKitGuest {
             cpu.x[0] = try responds(id,cpu.x[1]) ? 1 : 0
         case "_objc_opt_isKindOfClass":
             cpu.x[0] = try matches(id,cpu.x[1]) ? 1 : 0
+        case "_$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF":
+            cpu.x[0] = try bridgeObjectArray(id)
         case "_swift_getObjCClassMetadata": cpu.x[0] = try importedClassMetadata(id)
         case "_swift_getObjCClassFromMetadata": cpu.x[0] = ui.importedClassForMetadata[id] ?? id
         case "_objc_opt_self", "_swift_bridgeObjectRetain",
@@ -2670,8 +2680,11 @@ final class UIKitGuest {
                 }
                 try storeViewFrame(id,kind:base)
             case "view":
-                if attributes[id]?["view"] == nil { attributes[id,default:[:]]["view"] = try make("UIView") }
-                cpu.x[0] = attributes[id]?["view"] ?? 0
+                if kind.hasSuffix("Controller") { cpu.x[0] = try loadControllerView(id) }
+                else {
+                    if attributes[id]?["view"] == nil { attributes[id,default:[:]]["view"] = try make("UIView") }
+                    cpu.x[0] = attributes[id]?["view"] ?? 0
+                }
             case "buttonWithType:": cpu.x[0] = try make("UIButton")
             case "setTitle:forState:":
                 if cpu.x[3] == 0 {

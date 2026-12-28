@@ -1181,6 +1181,72 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.viewFrames[view],[10,10,140,60])
     }
 
+    func testMapTableInitializationUsesReceiverAndBoundedStorage() throws {
+        let g = try guest(), table = try g.make("NSMapTable")
+        let key = try g.make("NSObject"), value = try g.make("UIView")
+        let selector = "initWithKeyOptions:valueOptions:capacity:"
+        g.cpu.x[3] = 0
+        g.cpu.x[4] = 12
+        XCTAssertTrue(try g.foundation(selector,table,"NSMapTable",5))
+        XCTAssertEqual(g.cpu.x[0],table)
+        XCTAssertEqual(g.attributes[table]?["keys"],5)
+        g.cpu.x[3] = key
+        XCTAssertTrue(try g.foundation("setObject:forKey:",table,"NSMapTable",value))
+        XCTAssertTrue(try g.foundation("objectForKey:",table,"NSMapTable",key))
+        XCTAssertEqual(g.cpu.x[0],value)
+        g.cpu.x[4] = Int.max
+        XCTAssertThrowsError(try g.foundation(selector,table,"NSMapTable",1))
+    }
+
+    func testControllerFirstViewAccessRunsGuestLoadBeforeDidLoadOnce() throws {
+        var data = Data(count:32+512)
+        let base = 4096
+        func store(_ offset:Int,_ value:Int,_ size:Int = 8) {
+            for i in 0..<size { data[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        store(0,base+64)
+        store(8,8192)
+        store(32,base+128)
+        store(64+32,base+448)
+        store(128+32,base+192)
+        store(192,24,4)
+        store(196,2,4)
+        store(200,base+256)
+        store(216,base+320)
+        store(224,base+272)
+        store(240,base+352)
+        for (i,c) in "loadView".utf8.enumerated() { store(256+i,Int(c),1) }
+        for (i,c) in "viewDidLoad".utf8.enumerated() { store(272+i,Int(c),1) }
+        store(320,0xaa1303e2,4) // mov x2, x19 (custom view)
+        store(324,0x14000013,4) // b setView:
+        store(352,0xf9400288,4) // ldr x8, [x20]
+        store(356,0x91000508,4) // add x8, x8, #1
+        store(360,0xf9000288,4) // str x8, [x20]
+        store(364,0xd65f03c0,4)
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        g.image.segments.append((base,32,512))
+        g.image.imports[8192] = "_OBJC_CLASS_$_UIViewController"
+        g.image.imports[base+400] = "_objc_msgSend$setView:"
+        g.classes[base] = "SampleViewController"
+        g.classIDs["SampleViewController"] = base
+        let controller = try g.make("SampleViewController"), view = try g.make("SampleView")
+        let calls = try cpu.reserve(8)
+        cpu.x[19] = view
+        cpu.x[20] = calls
+        let stack = cpu.x[31]
+        for _ in 0..<2 {
+            cpu.x[0] = controller
+            try g.dispatch("_objc_msgSend$view")
+            XCTAssertEqual(cpu.x[0],view)
+            XCTAssertEqual(cpu.x[31],stack)
+            XCTAssertEqual(try cpu.read(calls,8),1)
+        }
+        XCTAssertTrue(try g.navigationMessage("setView:",controller,"UIViewController",0))
+        XCTAssertEqual(try g.loadControllerView(controller),view)
+        XCTAssertEqual(try cpu.read(calls,8),2)
+        XCTAssertTrue(g.navigation.loading.isEmpty)
+    }
+
     func testCustomViewLayer() throws {
         var data = Data(count:32+1024)
         let base = 4096
@@ -1619,6 +1685,35 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(cpu.x[0],0)
         XCTAssertEqual(g.descriptors.count,0)
         XCTAssertThrowsError(try g.dispatch("_abort"))
+    }
+
+    func testBridgeSwiftObjectArraySnapshotsAndRejectsUnknownStorage() throws {
+        let g = try guest(), cpu = g.cpu
+        let empty = try cpu.reserve(32)
+        g.image.imports[empty] = "__swiftEmptyArrayStorage"
+        try cpu.write(empty+24,1,8)
+        cpu.x[0] = empty
+        try g.dispatch("_$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF")
+        XCTAssertEqual(g.type(cpu.x[0]),"NSArray")
+        XCTAssertEqual(g.collection.arrays[cpu.x[0]],[])
+        let owner = try cpu.reserve(8)
+        try cpu.write(owner,empty,8)
+        try g.copyObjectArray(at:owner,minimum:2)
+        let storage = try cpu.read(owner,8)
+        let first = try g.make("UIViewController"), second = try g.make("UIViewController")
+        try cpu.write(storage+16,2,8)
+        try cpu.write(storage+32,first,8)
+        try cpu.write(storage+40,second,8)
+        let array = try g.bridgeObjectArray(storage)
+        try cpu.write(storage+32,second,8)
+        XCTAssertEqual(g.collection.arrays[array],[first,second])
+        try cpu.write(storage+40,0,8)
+        XCTAssertThrowsError(try g.bridgeObjectArray(storage))
+        try cpu.write(storage+16,3,8)
+        XCTAssertThrowsError(try g.bridgeObjectArray(storage))
+        XCTAssertThrowsError(try g.bridgeObjectArray(owner))
+        try cpu.write(empty+16,1,8)
+        XCTAssertThrowsError(try g.bridgeObjectArray(empty))
     }
 
     func testReadOnlyGuestDescriptors() throws {

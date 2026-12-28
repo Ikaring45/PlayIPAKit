@@ -1207,6 +1207,32 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.viewFrames[view],[10,10,140,60])
     }
 
+    func testDefaultActorLifecycleKeepsItsOwnExecutorIdentity() throws {
+        let g = try guest(), cpu = g.cpu
+        try g.dispatch("_$sScM6sharedScMvgZ")
+        let main = cpu.x[0]
+        cpu.x[0] = 4096
+        cpu.x[1] = 128
+        try g.dispatch("_swift_allocObject")
+        let actor = cpu.x[0]
+        try cpu.write(actor+112,175,8)
+        try g.dispatch("_swift_defaultActor_initialize")
+        XCTAssertEqual(try cpu.read(actor+112,8),175)
+        XCTAssertThrowsError(try g.dispatch("_swift_defaultActor_initialize"))
+        cpu.x[20] = actor
+        try g.dispatch("_$sScA15unownedExecutorScevgTj")
+        XCTAssertEqual(cpu.x[0],actor)
+        XCTAssertNotEqual(actor,main)
+        try g.dispatch("_swift_task_isCurrentExecutor")
+        XCTAssertEqual(cpu.x[0],0)
+        cpu.x[0] = main
+        try g.dispatch("_swift_task_isCurrentExecutor")
+        XCTAssertEqual(cpu.x[0],1)
+        cpu.x[0] = actor
+        try g.dispatch("_swift_defaultActor_destroy")
+        XCTAssertThrowsError(try g.dispatch("_$sScA15unownedExecutorScevgTj"))
+    }
+
     func testDarwinCaseHelpersAndUTF16Formatting() throws {
         let g = try guest()
         for (symbol,input,expected) in [("___toupper",122,90),("___tolower",65,97),("___toupper",0x3042,0x3042),("___tolower",-1,0xffffffff)] {
@@ -2547,6 +2573,14 @@ final class GuestRuntimeTests: XCTestCase {
             if !classOnly { XCTAssertEqual(try g.cpu.read(dest+24,8),metadata) }
             XCTAssertEqual(try g.cpu.read(dest+size-8,8),base+416)
             XCTAssertEqual(try g.cpu.read(dest+size,8),42)
+            g.cpu.x[0] = dest
+            g.cpu.x[4] = 14
+            try g.dispatch("_swift_dynamicCast")
+            XCTAssertEqual(g.cpu.x[0],1)
+            XCTAssertEqual(try g.cpu.read(dest+size-8,8),base+416)
+            g.cpu.x[0] = dest
+            g.cpu.x[4] = 16
+            XCTAssertThrowsError(try g.dispatch("_swift_dynamicCast"))
         }
     }
 
@@ -2576,6 +2610,13 @@ final class GuestRuntimeTests: XCTestCase {
         try g.dispatch("_swift_conformsToProtocol2")
         XCTAssertEqual(g.cpu.x[0],base+400)
         XCTAssertEqual(try g.classWitness(metadata:metadata,protocolDescriptor:base+392),0)
+        put(300,1<<19)
+        let isolated = try UIKitGuest(MachImage(data))
+        isolated.image.segments.append((base,32,512))
+        isolated.image.sections["__swift5_proto"] = (base+256,4)
+        isolated.classes[base] = "Feature"
+        isolated.classIDs["Feature"] = base
+        XCTAssertEqual(try isolated.classWitness(metadata:base,protocolDescriptor:base+384,prohibitIsolation:true),0)
     }
 
     func testObjectArrayValueSemantics() throws {

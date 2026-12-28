@@ -49,6 +49,27 @@ final class GuestSQLiteTests: XCTestCase {
         return statement
     }
 
+    func testManagedStoreRowsVisibleToGuestSQLiteAndRetainedAfterClose() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let path = "/App/Documents/Shared.sqlite"
+        let hashes = ["Note":Data(repeating:8,count:32)]
+        try g.sql.attachModel(path,hashes:hashes,readOnly:false)
+        let payload = try PropertyListSerialization.data(fromPropertyList:["title":"テスト"],format:.binary,options:0)
+        let keys = try g.sql.saveModel(path,rows:[.init(id:0,entity:"Note",payload:payload)],deleted:[])
+        let db = try open(g,path)
+        let query = try prepare(g,db,"SELECT r.id,r.payload,length(m.versionHash) FROM PlayIPARows r JOIN PlayIPAModel m ON m.entity=r.entity")
+        XCTAssertEqual(try call(g,"step",query),100)
+        XCTAssertEqual(try call(g,"column_int64",query,0),keys[0])
+        XCTAssertEqual(try call(g,"column_int",query,2),32)
+        let ptr = try call(g,"column_blob",query,1)
+        XCTAssertEqual(try call(g,"column_bytes",query,1),payload.count)
+        for index in payload.indices { XCTAssertEqual(try g.cpu.read(ptr+index,1),Int(payload[index])) }
+        XCTAssertThrowsError(try g.sql.saveModel(path,rows:[],deleted:keys))
+        XCTAssertEqual(try call(g,"finalize",query),0)
+        XCTAssertEqual(try call(g,"close",db),0)
+        XCTAssertEqual(try g.sql.readModel(path,entity:"Note").first?.payload,payload)
+    }
+
     func testSQLiteBindAndReadValues() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let db = try open(g)

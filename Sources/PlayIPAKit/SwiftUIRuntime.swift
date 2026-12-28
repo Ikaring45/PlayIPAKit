@@ -35,6 +35,8 @@ final class SwiftUIRuntime {
     var referenceSets = [Int:GuestReferenceSet]()
     var mainDispatchQueue:Int?
     var mainActorType = 0, mainActor = 0
+    var defaultActors = Set<Int>()
+    var actorCandidates = Set<Int>()
     var conformance: Int?
     var objectArrayCapacity = [Int:Int]()
     var arrayMetadata = 0, anyArrayMetadata = 0
@@ -298,13 +300,24 @@ extension UIKitGuest {
         case "_$sScM6sharedScMvgZ":
             if ui.mainActor == 0 { ui.mainActor = try make("Swift.MainActor") }
             cpu.x[0] = ui.mainActor
+        case "_swift_defaultActor_initialize":
+            // The executor identity is the guest object. Keep runtime state
+            // outside its storage to leave the guest's own fields untouched.
+            guard objects[x[0]] != nil, (ui.nativeCounts[x[0]] ?? 0) > 0,
+                  ui.actorCandidates.remove(x[0]) != nil else { throw Stop("Actor の初期化対象が不正です") }
+            ui.defaultActors.insert(x[0])
+        case "_swift_defaultActor_destroy":
+            guard ui.defaultActors.remove(x[0]) != nil else { throw Stop("未初期化の Actor です") }
         case "_$sScA15unownedExecutorScevgTj":
-            guard ui.mainActor != 0, x[20] == ui.mainActor else { throw Stop("未対応の Swift Actor") }
-            cpu.x[0] = ui.mainActor
+            guard x[20] != 0, x[20] == ui.mainActor || ui.defaultActors.contains(x[20]) else { throw Stop("未対応の Swift Actor") }
+            cpu.x[0] = x[20]
             cpu.x[1] = 0
         case "_swift_task_isCurrentExecutor":
-            guard ui.mainActor != 0, x[0] == ui.mainActor, x[1] == 0 else { throw Stop("未対応の Swift Executor") }
-            cpu.x[0] = inBackgroundBlock ? 0 : 1
+            guard x[0] != 0, x[1] == 0, x[0] == ui.mainActor || ui.defaultActors.contains(x[0]) else {
+                throw Stop("未対応の Swift Executor")
+            }
+            // No default-actor job is running on the synchronous guest entry.
+            cpu.x[0] = x[0] == ui.mainActor && localThreadID == 1 ? 1 : 0
         case "_swift_getForeignTypeMetadata":
             cpu.x[0] = try foreignReferenceType(x[1])
             cpu.x[1] = 0
@@ -517,6 +530,7 @@ extension UIKitGuest {
             let obj = try make(classes[x[0]] ?? "Swift.Context")
             try cpu.write(obj,x[0],8)
             ui.nativeCounts[obj] = 1
+            if x[1] >= 16 && !ui.objectArrayTypes.contains(x[0]) { ui.actorCandidates.insert(obj) }
             if ui.objectArrayTypes.contains(x[0]) {
                 guard x[1] >= 32 else { throw Stop("Swift オブジェクト配列の領域が不足しています") }
                 ui.guestObjectArrays[obj] = (x[0],(x[1]-32)/8)

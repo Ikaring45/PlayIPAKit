@@ -1,4 +1,4 @@
-# PlayIPAKit 0.20
+# PlayIPAKit 0.21
 
 Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命令を解釈して、対応するアプリの画面を表示します。ボタンを押すとゲスト側の処理を実行します。外部ランチャーやゲスト専用の SDK は不要です。汎用の iOS 実行環境としては開発途中です。
 
@@ -11,7 +11,7 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.20.0 以降を選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.21.0 以降を選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 
@@ -24,6 +24,8 @@ MyApp.swift が ContentView() を呼んでいる場合は、ContentView.swift �
 
 | IPA | 使用する機能 | 期待する結果 |
 | --- | --- | --- |
+| Records | Core Data、SQLite、4つのコンテキスト | 保存・取得・更新・削除の確認後に「Records OK」を表示します |
+| Threads | pthread、共有メモリ、join | 子2本の結果を確認後に「Threads OK」を表示します |
 | Static | Swift、最適化された整数配列 | 配列の6番目の値を読み取り「Static OK」を表示します |
 | Title | Swift、属性キー、Any、NSDictionary | 青い太字の「Title OK」を表示します |
 | Paint | UIKit、UIGraphicsImageRenderer と UIImageView | 白地に、上半分が赤で下半分が青の長方形を表示します |
@@ -61,9 +63,19 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 
 ゲストの端末名とモデルは iPad 固定です。画面寸法は仮想的に390×844ポイント、3倍スケールとし、実機の寸法とは異なります。端末識別子は渡しません。ファイルと設定はセッション内で管理し、App Group は共有しません。Dispatch キューは逐次処理で、実際の並列動作や端末のメモリ状況は再現しません。ゲストのネットワーク通信は未対応です。動画は下記のローカル MP4 に限定しています。
 
+## 0.21 の Core Data と SQLite
+
+- [Records.m](Examples/Records.m) は [Records モデル](Examples/Records.xcdatamodeld) を使います。4つのコンテキストを作り、文字列と64ビット整数を保存、別のコンテキストで取得して更新、さらに別のコンテキストで確認して削除し、最後の取得が空なら「Records OK」を表示します。[Records ワークフロー](https://github.com/Ikaring45/PlayIPAKit/actions/workflows/records.yml) で iOS 向けにコンパイルしてゲスト内で動かします。
+- メインバンドル直下の .momd の現在のバージョンを選び、コンパイル済み .mom のエンティティ、クラス名、属性名、型、任意属性かどうかを読み取ります。ホスト側でアーカイブに指定されたクラスを生成する処理はありません。
+- [ストアの追加](https://developer.apple.com/documentation/coredata/nspersistentstorecoordinator/addpersistentstore%28oftype%3Aconfigurationname%3Aat%3Aoptions%3A%29) は SQLite と既定の構成を対象に、コーディネーターごとに1つのストアを扱います。ゲストの仮想 URL ごとに SQLite のメモリデータベースを作り、モデル情報とオブジェクトを専用の2表に格納します。同じ実行セッションなら、ストアを外して同じ URL に再接続するとデータが残ります。実行画面を閉じると消えます。Apple 製の既存 SQLite ファイルの読み込みと移行には対応していません。ゲスト指定の PRAGMA は実行しません。
+- [コンテキスト](https://developer.apple.com/documentation/CoreData/NSManagedObjectContext) ごとに別のオブジェクトを管理します。子の保存で親に反映し、最上位の保存で SQLite に書き込みます。追加・変更・削除は1つのトランザクションで処理します。読み取り専用のストアと保存失敗時の NSError にも対応しました。
+- NSFetchRequest はエンティティ名、単純な比較による絞り込み、並べ替え、取得開始位置、件数の指定に対応します。KVC で文字列、整数、真偽値、浮動小数点数、日時、バイナリデータ、UUID を扱います。リレーションシップの保存、属性の既定値、継承、任意の述語や競合の自動解決には未対応です。1ストアあたり最大4,096行、行のデータは1件512 KiB、合計4 MiBです。
+- Swift の標準 Actor の初期化と破棄、メイン Actor と各 Actor の実行先の識別を追加しました。動的キャストの [ProhibitIsolatedConformances](https://github.com/swiftlang/swift/blob/main/include/swift/ABI/MetadataValues.h) が指定されたとき、グローバル Actor に隔離された準拠は対象から外します。任意の Swift 非同期ジョブの実行は未対応です。
+- URL の構成要素ごとの許可文字集合と、コピーした文字集合からの除外を扱います。C ロケールの英字の大文字・小文字変換、UTF-16 コード単位の書式指定にも対応しました。
+
 ## 0.20 のゲストスレッドとコレクションビュー
 
-- メインバンドル直下の .momd は VersionInfo.plist に従って現在の .mom と照合し、NSManagedObjectModel から [entityVersionHashesByName](https://developer.apple.com/documentation/coredata/nsmanagedobjectmodel/entityversionhashesbyname) を取得できます。モデルのメタデータと、NSPersistentStoreCoordinator の初期化を対象にしています。ストアの追加、オブジェクトの保存、検索、マイグレーションには未対応です。
+- メインバンドル直下の .momd は VersionInfo.plist に従って現在の .mom と照合し、NSManagedObjectModel から [entityVersionHashesByName](https://developer.apple.com/documentation/coredata/nsmanagedobjectmodel/entityversionhashesbyname) を取得できます。0.20 ではモデルのメタデータと NSPersistentStoreCoordinator の初期化までを対象にしていました。
 - モーダル画面の表示・終了の処理中に isBeingPresented と isBeingDismissed を参照できます。複数のモーダル画面をまとめて閉じた場合は、それぞれの親子関係を解除します。accessibilityViewIsModal を指定すると、そのビューの表示中は兄弟ビューのラベルを読み上げ対象から外します。CALayer の shadowOffset はレイヤーごとに保持します。影の描画には未対応です。
 - [Threads.m](Examples/Threads.m) は子スレッドを2本起動します。親のスタック上に計算結果の39と84が書き込まれ、pthread_join がそれぞれの書き込み先のアドレスを受け取ると、画面に「Threads OK」と表示します。
 - pthread_attr_init でゲストのメモリ上に [Darwin の属性レコード](https://github.com/apple-oss-distributions/libpthread/blob/main/src/types_internal.h#L402-L432) を作成します。スタックサイズ、ガードサイズ、デタッチ状態、スコープの設定と取得、属性の破棄を扱います。[Apple の実装](https://github.com/apple-oss-distributions/libpthread/blob/main/src/pthread.c) を参照しています。

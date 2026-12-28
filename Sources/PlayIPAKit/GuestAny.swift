@@ -278,7 +278,7 @@ extension UIKitGuest {
 extension UIKitGuest {
     // Look up unconditional, non-resilient conformances in the main image.
     // The bridge's metadata is synthetic, so use the original class descriptor.
-    func classWitness(metadata:Int,protocolDescriptor:Int) throws -> Int {
+    func classWitness(metadata:Int,protocolDescriptor:Int,prohibitIsolation:Bool = false) throws -> Int {
         guard let cls = classIDs[type(metadata)], classes[cls] != nil,
               let table = image.sections["__swift5_proto"] else {
             throw Stop("Swift クラスの準拠情報がありません")
@@ -316,6 +316,9 @@ extension UIKitGuest {
                     default: throw Stop("未対応の Swift 型参照")
                     }
                     if !matches { continue }
+                    // Swift DynamicCastFlags.ProhibitIsolatedConformances.
+                    // An isolated conformance is ineligible, even if its table is static.
+                    if prohibitIsolation && flags & (1 << 19) != 0 { return 0 }
                     let witness = try relative(record &+ 8)
                     guard flags & ~0x78 == 0, witness != 0, try image.load(witness) == record else {
                         throw Stop("動的な Swift プロトコル準拠は未対応です")

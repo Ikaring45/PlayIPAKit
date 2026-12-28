@@ -1399,7 +1399,7 @@ final class UIKitGuest {
                 return
             }
             let dynamic = try image.imports[arg] == "_$sypN" ? cpu.read(source &+ 24,8) : arg
-            guard flags & ~7 == 0, dynamic != 0,
+            guard flags & ~15 == 0, dynamic != 0,
                   image.imports[dynamic] == "_$syXlN" || classes[dynamic] != nil ||
                   ui.bridgedClasses.values.contains(dynamic) || ui.existentialTypes.values.contains(dynamic) || ui.constrainedTypes[dynamic] != nil
             else { throw Stop("未対応の Swift キャスト元") }
@@ -1408,7 +1408,7 @@ final class UIKitGuest {
             let success:Bool
             if let proto = ui.swiftProtocols[target] {
                 let metadata = try guestObjectType(object)
-                let witness = try classWitness(metadata:metadata,protocolDescriptor:proto.descriptor)
+                let witness = try classWitness(metadata:metadata,protocolDescriptor:proto.descriptor,prohibitIsolation:flags & 8 != 0)
                 success = witness != 0
                 if success {
                     if proto.classOnly { try cpu.write(id &+ 8,witness,8) }

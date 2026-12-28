@@ -1997,6 +1997,8 @@ final class UIKitGuest {
             try sharedCountCall(symbol,id)
         case "___dynamic_cast":
             cpu.x[0] = try dynamicGuestCast(id,cpu.x[1],cpu.x[2])
+        case "_sigsetjmp","_siglongjmp","_setjmp","_longjmp","__setjmp","__longjmp":
+            try cpu.jumpCall(symbol)
         case "_posix_memalign":
             // Return the error directly and leave the caller's pointer
             // untouched on failure. ARM64 pointers are eight bytes wide.

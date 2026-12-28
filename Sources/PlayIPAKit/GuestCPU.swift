@@ -64,7 +64,44 @@ final class GuestCPU {
     }
     func releaseStack(_ base:Int) { parkedStacks.removeValue(forKey:base) }
 
+    // Non-local returns are confined to one interpreter frame. A worker's
+    // root frame survives a scheduling yield via exchange(_:). Nested Swift
+    // callbacks must unwind normally before their caller can jump again.
+    struct JumpPoint {
+        let token:Int, base:Int
+        let saved:[Int], doubles:[Int]
+    }
+    private var jumps = [Int:JumpPoint]()
+    private var jumpSerial = 0
+    func jumpCall(_ symbol:String) throws {
+        let buffer = x[0]
+        guard interpreterDepth > 0, buffer != 0 else { throw Stop("ゲストのジャンプバッファが不正です") }
+        if symbol == "_sigsetjmp" || symbol == "_setjmp" || symbol == "__setjmp" {
+            guard jumps.count < 128 || jumps[buffer] != nil,
+                  x[31] >= low, x[31] <= low+stack.count, image.containsInstruction(x[30]) else {
+                throw Stop("ゲストのジャンプ位置を保存できません")
+            }
+            // The guest has no signal delivery or mutable signal mask.
+            // Only an opaque marker is placed in the guest's buffer.
+            jumpSerial += 1
+            try write(buffer,jumpSerial,8)
+            jumps[buffer] = JumpPoint(token:jumpSerial,base:low,saved:Array(x[19...31]),doubles:Array(fp[8...15]))
+            x[0] = 0
+        } else {
+            guard let point = jumps[buffer], point.base == low, try read(buffer,8) == point.token,
+                  x[31] >= low, x[31] <= point.saved[12] else {
+                throw Stop("失効したジャンプ位置またはゲストの実行範囲外です")
+            }
+            let result = x[1] & 0xffffffff
+            x.replaceSubrange(19...31,with:point.saved)
+            fp.replaceSubrange(8...15,with:point.doubles)
+            reservation = nil
+            continuation = x[30]
+            x[0] = result == 0 ? 1 : result
+        }
+    }
     struct Registers {
+        var jumps = [Int:JumpPoint]()
         var x = [Int](repeating:0,count:32)
         var fp = [Int](repeating:0,count:32)
         var high = [Int](repeating:0,count:32)
@@ -77,6 +114,7 @@ final class GuestCPU {
         parkedStacks[low] = stack
         stack = next
         swap(&low,&state.base)
+        swap(&jumps,&state.jumps)
         swap(&x,&state.x)
         swap(&fp,&state.fp)
         swap(&fpHigh,&state.high)
@@ -326,7 +364,12 @@ final class GuestCPU {
     // Nested guest calls must return to the Swift helper that made them.
     func resume(worker:Bool,call:(String) throws -> Void) throws {
         interpreterDepth += 1
-        defer { interpreterDepth -= 1 }
+        var parentJumps = [Int:JumpPoint]()
+        if !worker { swap(&jumps,&parentJumps) }
+        defer {
+            if !worker { swap(&jumps,&parentJumps) }
+            interpreterDepth -= 1
+        }
         let previous = atWorkerRoot
         atWorkerRoot = worker
         defer { atWorkerRoot = previous }

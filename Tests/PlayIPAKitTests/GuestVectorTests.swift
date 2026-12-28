@@ -13,6 +13,39 @@ final class GuestVectorTests:XCTestCase {
         return g
     }
 
+    func testNonLocalReturnResumesAtSavedGuestInstruction() throws {
+        for result in [0,7] {
+            // bl sigsetjmp; cbnz w0,done; clobber x19; pass buffer and
+            // result to siglongjmp. Only a non-local return skips the trap.
+            let g = try example([0x94000400,0x350000c0,0xd2800013,0xaa1403e0,
+                                 0xaa1603e1,0x940003fd,0xd4200000,0xaa1503fe])
+            let cpu = g.cpu, buffer = try cpu.reserve(256)
+            g.image.sections["__text"] = (4096,36)
+            g.image.imports[8192] = "_sigsetjmp"
+            g.image.imports[8200] = "_siglongjmp"
+            cpu.x[0] = buffer
+            cpu.x[1] = 1
+            cpu.x[19] = 101
+            cpu.x[20] = buffer
+            cpu.x[22] = result
+            cpu.fp[8] = 99
+            let original = cpu.x[31]
+            try cpu.execute(4096) { symbol in
+                if symbol == "_siglongjmp" {
+                    cpu.fp[8] = 33
+                    cpu.x[31] -= 64
+                }
+                try g.dispatch(symbol)
+            }
+            XCTAssertEqual(cpu.x[0],result == 0 ? 1 : result)
+            XCTAssertEqual(cpu.x[19],101)
+            XCTAssertEqual(cpu.fp[8],99)
+            XCTAssertEqual(cpu.x[31],original)
+            cpu.x[0] = buffer
+            XCTAssertThrowsError(try cpu.execute(8200,call:g.dispatch))
+        }
+    }
+
     func testPrefetchHintsDoNotReplaceLivePointersOrReadOffBuffer() throws {
         let g = try example([0xf8882020,0xf89fd020,0xf9802020,0xf8a26820,0xd8000180])
         let cpu = g.cpu, base = try g.cpu.reserve(160)

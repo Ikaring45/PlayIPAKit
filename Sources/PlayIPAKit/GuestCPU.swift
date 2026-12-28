@@ -599,8 +599,12 @@ final class GuestCPU {
                     } else { try write(pos,simd ? fp[r] : (r == 31 ? 0 : x[r]),size) }
                 }
                 if mode == 1 || mode == 3 { x[n] &+= delta }
-            case _ where op & 0xffe00c00 == 0xf8a00800 || op & 0xffc00000 == 0xf9800000:
-                break // PRFM is a cache hint.
+            // PRFM (register, unsigned or literal) and PRFUM (unscaled)
+            // encode a cache hint in Rt, not a destination register. Decode
+            // them before general loads, even for an unmapped hint address.
+            case _ where op & 0xffe00c00 == 0xf8a00800 || op & 0xffc00000 == 0xf9800000 ||
+                         op & 0xff000000 == 0xd8000000 || op & 0xffe00c00 == 0xf8800000:
+                break
             case _ where op & 0x3ba04c00 == 0x38204800 || op & 0x3fa04c00 == 0x38a04800 || op & 0xffa04c00 == 0x3ca04800:
                 let simd = op & 0x4000000 != 0
                 let size = simd && op & 0x800000 != 0 ? 16 : 1 << (op>>30)

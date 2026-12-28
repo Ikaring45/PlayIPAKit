@@ -13,6 +13,19 @@ final class GuestVectorTests:XCTestCase {
         return g
     }
 
+    func testPrefetchHintsDoNotReplaceLivePointersOrReadOffBuffer() throws {
+        let g = try example([0xf8882020,0xf89fd020,0xf9802020,0xf8a26820,0xd8000180])
+        let cpu = g.cpu, base = try g.cpu.reserve(160)
+        try cpu.write(base+130,0x12345678,8)
+        cpu.x[0] = base+8
+        cpu.x[1] = base
+        cpu.x[2] = 4096
+        let before = Array(cpu.x.prefix(3))
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(Array(cpu.x.prefix(3)),before)
+        XCTAssertEqual(try cpu.read(base+130,8),0x12345678)
+    }
+
     func testSerializedMemoryBarriersPreservePendingValues() throws {
         // str x1,[x0] ; dmb ish ; dmb sy ; dsb sy ; isb ; ldr x2,[x0]
         let g = try example([0xf9000001,0xd5033bbf,0xd5033fbf,0xd5033f9f,0xd5033fdf,0xf9400002])

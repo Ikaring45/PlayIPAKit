@@ -85,6 +85,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - `pthread_mach_thread_np`、`pthread_from_mach_thread_np`、`mach_thread_self` はゲスト内だけで使えるスレッドIDとポート番号を扱います。ホストの Mach ポートは利用しません。
 - C++ の `__dynamic_cast` はゲスト内の型情報をたどり、基底クラスからの変換や兄弟クラス間の変換を行います。型情報が同じアドレスに解決される場合が対象です。継承関係の探索は深さ64、合計512ノードまでです。
 - `NSError` の `isEqual:` はゲストのドメイン、コード、ユーザー情報を比較します。
+- ARM64 の `PRFUM` とリテラル形式の `PRFM` をキャッシュの先読み指示として扱います。通常の読み込みとして処理してレジスターの値を書き換えてしまう不具合を修正しました。
 
 ## 0.24 の POST とセッション管理
 

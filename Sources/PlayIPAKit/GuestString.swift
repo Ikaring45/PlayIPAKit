@@ -99,6 +99,29 @@ extension UIKitGuest {
         }
     }
 
+    // stringbuf has no external sink. Its bytes are already in guest memory,
+    // so flush only validates that this is the supported in-memory buffer.
+    func guestOutput(_ owner:Int,byte:Int?) throws {
+        let saved = cpu.x
+        defer { cpu.x = saved }
+        let ios = owner &+ 112
+        guard try cpu.read(cpu.read(owner,8) &- 24,8) == 112,
+              try cpu.read(ios &+ 136,8) == 0, try cpu.read(ios &+ 48,8) == classicLocale() else {
+            throw Stop("未対応の C++ 出力ストリーム")
+        }
+        guard try cpu.read(ios &+ 32,4) == 0 else { return }
+        let buffer = try cpu.read(ios &+ 40,8)
+        guard buffer == owner &+ 8, try cpu.read(buffer &+ 96,4) == 16 else {
+            throw Stop("未対応の C++ 出力ストリーム同期")
+        }
+        if let byte {
+            let temporary = try cpu.reserve(1)
+            defer { try? cpu.release(temporary) }
+            try cpu.write(temporary,byte,1)
+            try streamPut(buffer,temporary,1)
+        }
+    }
+
     // Integer insertion for an untied ostringstream in the classic locale.
     func putGuestInteger(_ owner:Int,_ value:Int,_ code:Character) throws {
         let saved = cpu.x

@@ -1996,6 +1996,10 @@ final class UIKitGuest {
                 && op.count == "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEElsEi".count
                 && "ijlmxy".contains(op.last ?? " "):
             try putGuestInteger(id,cpu.x[1],op.last ?? " ")
+        case "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE3putEc":
+            try guestOutput(id,byte:cpu.x[1] & 255)
+        case "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE5flushEv":
+            try guestOutput(id,byte:nil)
         case "std::basic_stringbuf<char>::xsputn":
             try streamPut(id,cpu.x[1],arg)
         case "__ZNKSt3__16locale9use_facetERNS0_2idE":
@@ -2011,6 +2015,22 @@ final class UIKitGuest {
         case "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryD1Ev",
              "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryD2Ev":
             try streamSentry(id,0,ending:true)
+        case "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEED2Ev":
+            // The base destructor installs the construction vptr pair.
+            // The virtual basic_ios subobject is still alive at this point.
+            let pair = cpu.x[1]
+            let primary = try cpu.read(pair,8), secondary = try cpu.read(pair &+ 8,8)
+            guard try cpu.read(primary &- 24,8) == 112,
+                  try cpu.read(secondary &- 16,8) == -112 else { throw Stop("未対応の C++ 出力ストリーム破棄") }
+            try cpu.write(id,primary,8)
+            try cpu.write(id &+ 112,secondary,8)
+        case "__ZNSt3__19basic_iosIcNS_11char_traitsIcEEED1Ev",
+             "__ZNSt3__19basic_iosIcNS_11char_traitsIcEEED2Ev","__ZNSt3__18ios_baseD2Ev":
+            guard try cpu.read(id &+ 48,8) == classicLocale(),
+                  try cpu.read(id &+ 72,8) == 0, try cpu.read(id &+ 88,8) == 0,
+                  try cpu.read(id &+ 112,8) == 0 else { throw Stop("未対応の C++ ストリーム破棄") }
+            try cpu.write(id &+ 40,0,8)
+            try cpu.write(id &+ 48,0,8)
         case "__ZNSt3__18ios_base4initEPv":
             try initializeGuestStream(id,cpu.x[1])
         case "_vsnprintf","_snprintf":
@@ -2342,6 +2362,24 @@ final class UIKitGuest {
         case "_abort": throw Stop("ゲストが abort() を呼び出しました")
         case "_strerror_r":
             try guestErrorString(Int(Int32(truncatingIfNeeded:id)),cpu.x[1],arg)
+        case "_fputs","_fflush":
+            // The two guest FILE streams have the same discard-only behavior
+            // as writes to fd 1 and 2. Never pass guest FILE* values to libc.
+            let stream = symbol == "_fputs" ? cpu.x[1] : id
+            let name = image.imports[stream]
+            guard name == "___stderrp" || name == "___stdoutp" || (stream == 0 && symbol == "_fflush") else {
+                throw Stop("未対応の C ファイルストリーム")
+            }
+            if symbol == "_fputs" {
+                var n = 0
+                while true {
+                    guard n <= 1048576, cpu.remainingTransfer > 0 else { throw Stop("ゲスト出力上限") }
+                    cpu.remainingTransfer -= 1
+                    if try cpu.read(id &+ n,1) == 0 { break }
+                    n += 1
+                }
+            }
+            cpu.x[0] = 0
         case "_open_dprotected_np":
             // The virtual filesystem has no protected storage. Never downgrade
             // the request to an ordinary file or open a path on the host.

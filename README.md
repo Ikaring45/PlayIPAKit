@@ -73,6 +73,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - 仮想ファイルとディレクトリの拡張属性をセッション内で読み書きできます。上限は1件64 KiB、合計1 MiB、1,024件です。`uuid_generate` と `uuid_generate_random` で新しい UUID をゲストメモリに書き込みます。
 - `open_dprotected_np` が要求する iOS のファイル保護は実装していません。`ENOTSUP` を返し、保護のないファイルへの置き換えは行いません。
 - Darwin arm64 の libc++ の `std::ostringstream` で、構築時の仮想基底への位置計算、`ios_base` の初期状態、既定ロケールと1文字の変換、出力前の状態確認、整数の出力、出力専用 `basic_stringbuf` へのバイト列書き込みに対応しました。任意の仮想メソッドやロケールの機能全般は扱えません。
+- 出力専用の文字列ストリームの1文字出力、同期、破棄の一部に対応しました。`fputs` と `fflush` の標準出力・標準エラーはゲスト内で破棄し、端末には出力しません。
 - `localtime_r` と `gmtime_r` は UTC で1601年から9999年までの時刻を対象に、現地時刻または UTC の各フィールドをゲストの `struct tm` に書き込みます。
 - `CFStringGetBytes` は UTF-16 の範囲と変換後のバイト数を区別します。UTF-8、UTF-16、ASCII、ISO Latin 1 の一部を扱い、出力バッファが小さいときは入る範囲を返します。
 - ARM64 の `SQXTN` と `UQXTN` で符号付き・符号なしの整数の幅を縮め、格納可能な範囲に収めます。時間帯の次の夏時間切り替え日と、指定日の夏時間による時差も取得できます。

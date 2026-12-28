@@ -56,6 +56,30 @@ final class GuestStringBytesTests: XCTestCase {
         XCTAssertEqual(try compare(long,long+[1]),-1)
     }
 
+    func testFputsAndFlushOnlyAcceptVirtualStandardStreams() throws {
+        let image = try MachImage(Data(count:32))
+        image.imports[8] = "___stderrp"
+        image.imports[16] = "___stdoutp"
+        let g = UIKitGuest(image), cpu = g.cpu
+        let line = try g.registerSelector("a\nb")
+        for stream in [8,16] {
+            cpu.x[0] = line
+            cpu.x[1] = stream
+            let before = cpu.remainingTransfer
+            try g.dispatch("_fputs")
+            XCTAssertEqual(cpu.x[0],0)
+            XCTAssertEqual(cpu.remainingTransfer,before-4)
+            cpu.x[0] = stream
+            try g.dispatch("_fflush")
+            XCTAssertEqual(cpu.x[0],0)
+        }
+        try g.dispatch("_fflush")
+        cpu.x[0] = line
+        cpu.x[1] = 42
+        XCTAssertThrowsError(try g.dispatch("_fputs"))
+        XCTAssertTrue(g.collection.files.isEmpty)
+    }
+
     func testIntegerStreamInsertionHandlesSignWidthAndHex() throws {
         let image = try MachImage(Data(count:32))
         image.imports[16] = "__ZTVNSt3__119basic_ostringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE"
@@ -86,6 +110,13 @@ final class GuestStringBytesTests: XCTestCase {
         try g.putGuestInteger(owner,Int.min,"x")
         let target = try cpu.read(buffer+40,8)
         XCTAssertEqual(try g.runtimeName(target),"-00030XABC"+String(Int.min))
+        cpu.x[1] = 10
+        try g.dispatch("__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE3putEc")
+        XCTAssertEqual(cpu.x[0],owner)
+        try g.dispatch("__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE5flushEv")
+        XCTAssertEqual(try g.runtimeName(target),"-00030XABC"+String(Int.min)+"\n")
+        try cpu.write(buffer+96,0,4)
+        XCTAssertThrowsError(try g.guestOutput(owner,byte:nil))
     }
 
     func testOutputStreamBufferSelfAppendAndGrowth() throws {
@@ -207,6 +238,14 @@ final class GuestStringBytesTests: XCTestCase {
         XCTAssertEqual(try cpu.read(ios+32,4),1)
         try g.streamSentry(sentry,object,ending:false)
         XCTAssertEqual(try cpu.read(sentry,1),0)
+        cpu.x[0] = object
+        cpu.x[1] = pointers+8
+        try g.dispatch("__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEED2Ev")
+        XCTAssertEqual(try cpu.read(object,8),primary)
+        XCTAssertEqual(try cpu.read(ios,8),secondary)
+        cpu.x[0] = ios
+        try g.dispatch("__ZNSt3__19basic_iosIcNS_11char_traitsIcEEED2Ev")
+        XCTAssertEqual(try cpu.read(ios+48,8),0)
         let method = try cpu.read(primary,8)
         XCTAssertThrowsError(try cpu.execute(method,call:g.dispatch))
     }

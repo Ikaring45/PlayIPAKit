@@ -353,4 +353,52 @@ final class GuestAnyArrayTests: XCTestCase {
         g.collection.arrays[array] = Array(repeating:number,count:4097)
         XCTAssertThrowsError(try convert(g,array))
     }
+
+    func testGuestModelBundleRequiresCurrentModelAndReturnsEntityHashBytes() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)),info:["CFBundleExecutable":"Sample"])
+        let expected = Data(repeating:0x12,count:32)
+        let versions:[String:Any] = [
+            "NSManagedObjectModel_CurrentVersionName":"Demo1",
+            "NSManagedObjectModel_VersionHashes":["Demo1":["Example":expected]]
+        ]
+        g.collection.bundles["/Demo.momd/VersionInfo.plist"] =
+            try PropertyListSerialization.data(fromPropertyList:versions,format:.binary,options:0)
+        let name = try g.make("NSString"), ext = try g.make("NSString")
+        g.stringValues[name] = "Demo"
+        g.stringValues[ext] = "momd"
+        XCTAssertTrue(try g.foundation("mainBundle",0,"NSBundle",0))
+        let bundle = g.cpu.x[0]
+        func resource() throws -> Int {
+            g.cpu.x[3] = ext
+            XCTAssertTrue(try g.foundation("URLForResource:withExtension:",bundle,"NSBundle",name))
+            return g.cpu.x[0]
+        }
+        // The version index alone is not a usable model.
+        XCTAssertEqual(try resource(),0)
+        let objects:[Any] = ["$null",["NSEntities":2],["$classname":"NSManagedObjectModel"],
+                             ["$classname":"NSEntityDescription"],["NSEntityName":4],"Example"]
+        let archive:[String:Any] = ["$archiver":"NSKeyedArchiver","$top":["root":1],"$objects":objects]
+        g.collection.bundles["/Demo.momd/Demo1.mom"] =
+            try PropertyListSerialization.data(fromPropertyList:archive,format:.binary,options:0)
+        let url = try resource()
+        XCTAssertNotEqual(url,0)
+        let kind = "NSManagedObjectModel", receiver = try g.make(kind)
+        XCTAssertTrue(try g.foundation("initWithContentsOfURL:",receiver,kind,url))
+        let model = g.cpu.x[0]
+        XCTAssertNotEqual(model,0)
+        XCTAssertTrue(try g.foundation("entityVersionHashesByName",model,kind,0))
+        let hashes = g.cpu.x[0]
+        XCTAssertEqual(g.collection.dictionaries[hashes]?.count,1)
+        let hash = try XCTUnwrap(g.collection.dictionaries[hashes]?["sExample"])
+        XCTAssertEqual(g.collection.data[hash],expected)
+        let store = "NSPersistentStoreCoordinator", coordinator = try g.make(store)
+        XCTAssertTrue(try g.foundation("initWithManagedObjectModel:",coordinator,store,0))
+        XCTAssertEqual(g.cpu.x[0],0)
+        XCTAssertTrue(try g.foundation("initWithManagedObjectModel:",coordinator,store,model))
+        XCTAssertEqual(g.cpu.x[0],coordinator)
+        XCTAssertTrue(try g.foundation("managedObjectModel",coordinator,store,0))
+        XCTAssertEqual(g.cpu.x[0],model)
+        XCTAssertTrue(try g.foundation("persistentStores",coordinator,store,0))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[])
+    }
 }

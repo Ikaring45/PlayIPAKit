@@ -63,6 +63,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 
 ## 0.20 のゲストスレッドとコレクションビュー
 
+- メインバンドル直下の .momd は VersionInfo.plist に従って現在の .mom と照合し、NSManagedObjectModel から [entityVersionHashesByName](https://developer.apple.com/documentation/coredata/nsmanagedobjectmodel/entityversionhashesbyname) を取得できます。モデルのメタデータと、NSPersistentStoreCoordinator の初期化を対象にしています。ストアの追加、オブジェクトの保存、検索、マイグレーションには未対応です。
 - モーダル画面の表示・終了の処理中に isBeingPresented と isBeingDismissed を参照できます。複数のモーダル画面をまとめて閉じた場合は、それぞれの親子関係を解除します。accessibilityViewIsModal を指定すると、そのビューの表示中は兄弟ビューのラベルを読み上げ対象から外します。CALayer の shadowOffset はレイヤーごとに保持します。影の描画には未対応です。
 - [Threads.m](Examples/Threads.m) は子スレッドを2本起動します。親のスタック上に計算結果の39と84が書き込まれ、pthread_join がそれぞれの書き込み先のアドレスを受け取ると、画面に「Threads OK」と表示します。
 - pthread_attr_init でゲストのメモリ上に [Darwin の属性レコード](https://github.com/apple-oss-distributions/libpthread/blob/main/src/types_internal.h#L402-L432) を作成します。スタックサイズ、ガードサイズ、デタッチ状態、スコープの設定と取得、属性の破棄を扱います。[Apple の実装](https://github.com/apple-oss-distributions/libpthread/blob/main/src/pthread.c) を参照しています。

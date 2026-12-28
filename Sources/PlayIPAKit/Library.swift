@@ -141,20 +141,28 @@ struct Library: Sendable {
         var result = [String:Data](), selected = [String:Int]()
         var budget = 8 << 20
         var movies = 16 << 20, movieCount = 0
+        var modelBudget = 8 << 20, modelFiles = 0
         var pngBudget = 8 << 20, images = 0
         var catalogBudget = 32 << 20, catalogs = 0
         for entry in archive where entry.type == .file && entry.path.hasPrefix(folder) {
             let movie = entry.path.suffix(4).lowercased() == ".mp4"
             let png = entry.path.suffix(4).lowercased() == ".png"
             let catalog = entry.path.hasSuffix("/Assets.car")
-            guard png || movie || catalog || entry.path.hasSuffix(".strings") || entry.path.hasSuffix(".bundle/Info.plist") else { continue }
+            let model = entry.path.hasSuffix(".mom") || entry.path.hasSuffix(".momd/VersionInfo.plist")
+            guard png || movie || catalog || model || entry.path.hasSuffix(".strings") || entry.path.hasSuffix(".bundle/Info.plist") else { continue }
             let relative = entry.path.dropFirst(folder.count)
             guard relative.utf8.count <= 512, !relative.contains("\\") else { continue }
             var parts = relative.split(separator:"/",omittingEmptySubsequences:false).map(String.init)
             guard parts.allSatisfy({ !$0.isEmpty && $0 != ".." && $0 != "." }) else { continue }
             let bundle = parts.first?.hasSuffix(".bundle") == true ? parts.removeFirst() : ""
             let key:String, rank:Int, limit:Int
-            if catalog {
+            if model {
+                guard bundle.isEmpty, parts.count == 2, parts[0].hasSuffix(".momd"), modelFiles < 256,
+                      parts.allSatisfy({ !$0.contains("\0") && $0.utf8.count <= 255 }) else { continue }
+                key = "/" + parts.joined(separator:"/")
+                rank = 0
+                limit = min(parts[1] == "VersionInfo.plist" ? 524288 : 2 << 20,modelBudget)
+            } else if catalog {
                 guard parts == ["Assets.car"], catalogs < 64, entry.uncompressedSize >= 32 else { continue }
                 key = bundle+"/Assets.car"
                 rank = 0
@@ -183,7 +191,7 @@ struct Library: Sendable {
                 limit = 1 << 20
             }
             if let old = selected[key], old <= rank { continue }
-            guard result.count < 2048, entry.uncompressedSize <= UInt64(movie || png || catalog ? limit : min(limit,budget)) else { continue }
+            guard result.count < 2048, entry.uncompressedSize <= UInt64(movie || png || catalog || model ? limit : min(limit,budget)) else { continue }
             var bytes = Data()
             let crc = try archive.extract(entry) { data in
                 guard data.count <= Int(entry.uncompressedSize)-bytes.count else { throw Stop("バンドル情報の展開サイズ超過") }
@@ -192,7 +200,8 @@ struct Library: Sendable {
             guard crc == entry.checksum, bytes.count == Int(entry.uncompressedSize) else {
                 throw Stop("バンドル情報が破損しています")
             }
-            if catalog { catalogBudget -= bytes.count; catalogs += 1 }
+            if model { modelBudget -= bytes.count; modelFiles += 1 }
+            else if catalog { catalogBudget -= bytes.count; catalogs += 1 }
             else if png { pngBudget -= bytes.count; images += 1 }
             else if movie { movies -= bytes.count; movieCount += 1 }
             else { budget -= bytes.count }

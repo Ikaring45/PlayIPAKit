@@ -24,6 +24,8 @@ extension UIKitGuest {
         var observers = [(target:Int,action:Int,name:String?,sender:Int)]()
         var data = [Int:Data]()
         var files = [String:Data]()
+        var modelFiles = [String:GuestModel]()
+        var models = [Int:GuestModel]()
         // Virtual files, including materialized MP4s. SQLite has an independent budget.
         static let fileCapacity = 64 << 20
         static let fileCountLimit = 4096
@@ -817,15 +819,42 @@ extension UIKitGuest {
             }
             if mainBundle == 0 { mainBundle = try make(kind) }
             cpu.x[0] = mainBundle
+        case ("NSPersistentStoreCoordinator","initWithManagedObjectModel:"):
+            guard collection.models[arg] != nil else { cpu.x[0] = 0; return true }
+            attributes[object,default:[:]]["managedObjectModel"] = arg
+            cpu.x[0] = object
+        case ("NSPersistentStoreCoordinator","managedObjectModel"):
+            cpu.x[0] = attributes[object]?["managedObjectModel"] ?? 0
+        case ("NSPersistentStoreCoordinator","persistentStores"):
+            // A new coordinator has no stores. Adding one remains unsupported.
+            guard attributes[object]?["managedObjectModel"] != nil else { return false }
+            cpu.x[0] = try property([Int]())
+        case ("NSManagedObjectModel","initWithContentsOfURL:"):
+            guard let path = collection.filePaths[arg], let model = collection.modelFiles[path] else {
+                cpu.x[0] = 0
+                return true
+            }
+            collection.models[object] = model
+            cpu.x[0] = object
+        case ("NSManagedObjectModel","entityVersionHashesByName"):
+            guard let model = collection.models[object] else { return false }
+            cpu.x[0] = try property(model.hashes)
         case ("NSBundle","URLForResource:withExtension:"), ("NSBundle","pathForResource:ofType:"):
             let name = try text(arg), ext = try text(second)
             let file = ext.isEmpty ? name : name + "." + ext
-            guard object == mainBundle, file.lowercased().hasSuffix(".mp4"), !file.contains("/"),
+            guard object == mainBundle, !file.contains("/"),
                   !file.contains("\\"), !file.contains("\0"), file.utf8.count <= 255,
-                  let app = info["CFBundleExecutable"] as? String, !app.contains("/"),
-                  let bytes = collection.bundles["/"+file] else { cpu.x[0] = 0; return true }
+                  let app = info["CFBundleExecutable"] as? String, !app.contains("/") else { cpu.x[0] = 0; return true }
             let path = "/App/"+app+".app/"+file
-            guard collection.storeFile(bytes,at:path) else { cpu.x[0] = 0; return true }
+            if file.hasSuffix(".momd") {
+                if collection.modelFiles[path] == nil {
+                    guard let model = GuestModel(file,resources:collection.bundles) else { cpu.x[0] = 0; return true }
+                    collection.modelFiles[path] = model
+                }
+            } else {
+                guard file.lowercased().hasSuffix(".mp4"), let bytes = collection.bundles["/"+file],
+                      collection.storeFile(bytes,at:path) else { cpu.x[0] = 0; return true }
+            }
             cpu.x[0] = try selector.hasPrefix("URL") ? fileURL(path) : property(path)
         case ("NSBundle","mainBundle"):
             if mainBundle == 0 { mainBundle = try make(kind) }

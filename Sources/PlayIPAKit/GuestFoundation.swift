@@ -24,6 +24,7 @@ extension UIKitGuest {
         var observers = [(target:Int,action:Int,name:String?,sender:Int)]()
         var data = [Int:Data]()
         var files = [String:Data]()
+        var directoryModes = [String:Int]()
         var modelFiles = [String:GuestModel]()
         var models = [Int:GuestModel]()
         // Virtual files, including materialized MP4s. SQLite has an independent budget.
@@ -115,6 +116,9 @@ extension UIKitGuest {
              "_NSPersistentStoreRemoteChangeNotificationPostOptionKey","_NSPersistentHistoryTrackingKey",
              "_NSSQLitePragmasOption","_NSSQLiteAnalyzeOption","_NSSQLiteManualVacuumOption",
              "_NSReadOnlyPersistentStoreOption","_NSIgnorePersistentStoreVersioningOption",
+             "_NSFilePosixPermissions","_NSFileProtectionKey","_NSFileType","_NSFileSize",
+             "_NSFileTypeRegular","_NSFileTypeDirectory","_NSFileTypeSymbolicLink",
+             "_NSFileCreationDate","_NSFileModificationDate","_NSFileOwnerAccountID","_NSFileGroupOwnerAccountID",
              "_NSFileProtectionNone","_NSFileProtectionComplete","_NSFileProtectionCompleteUnlessOpen",
              "_NSFileProtectionCompleteUntilFirstUserAuthentication",
              "_NSURLNameKey","_NSURLIsDirectoryKey","_NSURLIsRegularFileKey","_NSURLIsSymbolicLinkKey",
@@ -626,6 +630,17 @@ extension UIKitGuest {
                   !path.split(separator:"/").contains("..") else { cpu.x[0] = 0; return true }
             let parts = path.split(separator:"/")
             guard parts.count <= 64, collection.directories.count + parts.count <= 4096 else { throw Stop("ディレクトリ上限") }
+            let options = cpu.x[4]
+            if type(options) == "NSConstantDictionary" { _ = try foundation("count",options,"NSConstantDictionary",0) }
+            let modeKey = collection.dictionaries[options]?["sNSFilePosixPermissions"]
+            var mode:Int?
+            if let modeKey {
+                guard let value = try numberValue(modeKey), (0...0o7777).contains(value) else {
+                    try reportFileSystemError(cpu.x[5],code:512)
+                    return true
+                }
+                mode = value
+            }
             var parent = ""
             for part in parts {
                 let candidate = parent + "/" + part
@@ -634,17 +649,20 @@ extension UIKitGuest {
                     cpu.x[0] = 0
                     return true
                 }
-                collection.directories.insert(candidate)
+                if collection.directories.insert(candidate).inserted, let mode { collection.directoryModes[candidate] = mode }
                 parent = candidate
             }
             cpu.x[0] = 1
-        case ("NSFileManager","contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:"),
+        case ("NSFileManager","contentsOfDirectoryAtPath:error:"),
+             ("NSFileManager","contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:"),
              ("NSFileManager","enumeratorAtURL:includingPropertiesForKeys:options:errorHandler:"):
             // Resource keys are prefetch hints. For the enumerator x5 is a
             // block, never an NSError**. An unavailable root returns nil.
             let enumerating = selector.hasPrefix("enumeratorAtURL")
-            let options = cpu.x[4], error = enumerating ? 0 : cpu.x[5]
-            guard let raw = collection.filePaths[arg], raw.hasPrefix("/"), raw.utf8.count <= 4096 else {
+            let names = selector == "contentsOfDirectoryAtPath:error:"
+            let options = names ? 0 : cpu.x[4], error = names ? second : (enumerating ? 0 : cpu.x[5])
+            let source:String? = try names ? text(arg) : collection.filePaths[arg]
+            guard let raw = source, raw.hasPrefix("/"), raw.utf8.count <= 4096 else {
                 try reportFileSystemError(error,code:257)
                 return true
             }
@@ -663,6 +681,10 @@ extension UIKitGuest {
             guard !enumerating || options & ~7 == 0 else { throw Stop("未対応のディレクトリ列挙オプション") }
             let children = try guestDirectoryEntries(path,recursive:enumerating && options & 1 == 0,
                                                       hideDotFiles:options & 4 != 0)
+            if names {
+                cpu.x[0] = try property(children.map { String($0.dropFirst(path.count+1)) })
+                return true
+            }
             try charge(children.count)
             let array = try make(enumerating ? "NSDirectoryEnumerator" : "NSArray")
             collection.arrays[array] = try children.map(fileURL)
@@ -692,6 +714,25 @@ extension UIKitGuest {
                                         max(0,4096 - collection.directories.count),
                 "NSFileSystemNumber":1
             ])
+        case ("NSFileManager","attributesOfItemAtPath:error:"):
+            let raw = try text(arg), parts = raw.split(separator:"/")
+            guard raw.hasPrefix("/"), raw.utf8.count <= 4096, !raw.utf8.contains(0),
+                  parts.first == "App", !parts.contains("..") else {
+                try reportFileSystemError(second,code:257)
+                return true
+            }
+            let path = "/" + parts.filter { $0 != "." }.joined(separator:"/")
+            let directory = collection.directories.contains(path)
+            guard directory || collection.files[path] != nil else {
+                try reportFileSystemError(second,code:260)
+                return true
+            }
+            let mode = directory ? (collection.directoryModes[path] ?? 0o555) : 0o444
+            let fields:[String:Any] = [
+                "NSFileType":directory ? "NSFileTypeDirectory" : "NSFileTypeRegular",
+                "NSFileSize":collection.files[path]?.count ?? 0, "NSFilePosixPermissions":mode
+            ]
+            cpu.x[0] = try property(fields)
         case ("NSFileManager","temporaryDirectory"): cpu.x[0] = try fileURL("/App/tmp")
         case ("NSFileManager","fileExistsAtPath:"), ("NSFileManager","fileExistsAtPath:isDirectory:"):
             let path = try text(arg)
@@ -2436,8 +2477,10 @@ extension UIKitGuest {
             }
         case ("NSOperationQueue","mainQueue"), ("NSOperationQueue","currentQueue"):
             if mainOperationQueue == 0 { mainOperationQueue = try make(kind) }
-            if selector == "mainQueue" || !inBackgroundBlock { cpu.x[0] = mainOperationQueue }
-            else { cpu.x[0] = type(currentQueue) == kind ? currentQueue : 0 }
+            if selector == "currentQueue" && type(currentQueue) == kind { cpu.x[0] = currentQueue }
+            else { cpu.x[0] = selector == "mainQueue" || !inBackgroundBlock ? mainOperationQueue : 0 }
+        case ("NSOperationQueue","setUnderlyingQueue:"): try configureOperationTarget(object,arg)
+        case ("NSOperationQueue","underlyingQueue"): cpu.x[0] = attributes[object]?["target"] ?? 0
         case ("NSOperationQueue","setName:"):
             queues[object] = try arg == 0 ? nil : text(arg)
             attributes[object,default:[:]]["name"] = arg
@@ -2450,6 +2493,7 @@ extension UIKitGuest {
         case ("NSOperationQueue","setQualityOfService:"):
             attributes[object,default:[:]]["qos"] = arg
         case ("NSOperationQueue","qualityOfService"): cpu.x[0] = attributes[object]?["qos"] ?? 17
+        case ("NSOperationQueue","operationCount"): cpu.x[0] = operationCount(object)
         case ("NSOperationQueue","addOperationWithBlock:"): try enqueueOperation(arg,queue:object)
         // The guest viewport is 390 by 844 points at a fixed 3x scale.
         case ("UIScreen","traitCollection"), ("UIWindowScene","traitCollection"),

@@ -26,6 +26,58 @@ final class GuestDirectoryTests: XCTestCase {
         }
     }
 
+    func testGuestPermissionsKeyAndModeStayInGuestStorage() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let manager = try g.make("NSFileManager"), key = 8192
+        g.image.imports[key] = "_NSFilePosixPermissions"
+        XCTAssertEqual(g.type(key),"NSString")
+        XCTAssertEqual(try g.text(key),"NSFilePosixPermissions")
+        let mask = try g.make("NSNumber")
+        g.collection.numbers[mask] = 0o750
+        g.cpu.x[3] = key
+        XCTAssertTrue(try g.foundation("dictionaryWithObject:forKey:",0,"NSDictionary",mask))
+        let attributes = g.cpu.x[0], name = try g.modelText(root)
+        g.cpu.x[3] = 1
+        g.cpu.x[4] = attributes
+        g.cpu.x[5] = 0
+        XCTAssertTrue(try g.foundation("createDirectoryAtPath:withIntermediateDirectories:attributes:error:",manager,"NSFileManager",name))
+        XCTAssertEqual(g.cpu.x[0],1)
+        g.cpu.x[3] = 0
+        XCTAssertTrue(try g.foundation("attributesOfItemAtPath:error:",manager,"NSFileManager",name))
+        let values = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("objectForKey:",values,"NSDictionary",key))
+        XCTAssertEqual(try g.numberValue(g.cpu.x[0]),0o750)
+        let out = try g.cpu.reserve(144)
+        g.cpu.x[1] = out
+        try g.descriptorCall("_stat",path:root)
+        XCTAssertEqual(try g.cpu.read(out+4,2),0o040750)
+        XCTAssertTrue(try g.foundation("attributesOfItemAtPath:error:",manager,"NSFileManager",g.modelText("/App/../outside")))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testPathListingReturnsImmediateNamesAndWritesErrors() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let manager = try g.make("NSFileManager"), error = try g.cpu.reserve(8)
+        let name = "contentsOfDirectoryAtPath:error:"
+        func list(_ path:String) throws -> [String]? {
+            g.cpu.x[3] = error
+            g.cpu.x[4] = 4 // Not an options argument for this selector.
+            g.cpu.x[5] = Int.max
+            XCTAssertTrue(try g.foundation(name,manager,"NSFileManager",g.modelText(path)))
+            guard let children = g.collection.arrays[g.cpu.x[0]] else { return nil }
+            return try children.map { try g.text($0) }
+        }
+        g.collection.directories.formUnion([root,root+"/sub"])
+        g.collection.files[root+"/.hidden"] = Data([1])
+        g.collection.files[root+"/sub/child"] = Data([2])
+        XCTAssertEqual(try list(root+"/"),[".hidden","sub"])
+        XCTAssertEqual(try g.cpu.read(error,8),0)
+        XCTAssertNil(try list(root+"/missing"))
+        XCTAssertEqual(g.attributes[try g.cpu.read(error,8)]?["code"],260)
+        XCTAssertNil(try list("/App/../private"))
+        XCTAssertEqual(g.attributes[try g.cpu.read(error,8)]?["code"],257)
+    }
+
     func testBackupExclusionIsSharedByGuestURLsForOnePath() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         g.collection.directories.insert(root)

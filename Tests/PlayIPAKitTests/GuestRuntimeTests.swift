@@ -608,6 +608,29 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(Array(cpu.x[3...8]),[0,0,0,0,0xffffffff,-1])
     }
 
+    func testAdvSIMDScalarFCVTZ() throws {
+        var data = Data(count:32)
+        for var word:UInt32 in [0x5ee1b920,0x7ee1b921,0x5ea1b942,0x7ea1b943,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        g.image.segments.append((4096,32,20))
+        func run(_ d:Double,_ s:Float) throws -> [Int] {
+            cpu.fp[9] = Int(truncatingIfNeeded:d.bitPattern)
+            cpu.fp[10] = Int(s.bitPattern) | (-1 << 32)
+            cpu.x[0] = 123
+            for i in 0..<4 { cpu.fpHigh[i] = -1 }
+            try cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(cpu.x[0],123)
+            XCTAssertEqual(Array(cpu.fpHigh.prefix(4)),[0,0,0,0])
+            return Array(cpu.fp.prefix(4))
+        }
+        XCTAssertEqual(try run(-42.95,-2.75),[-42,0,0xfffffffe,0])
+        XCTAssertEqual(try run(3.5,99.9),[3,3,99,99])
+        XCTAssertEqual(try run(.nan,.nan),[0,0,0,0])
+        XCTAssertEqual(try run(.infinity,.infinity),[Int.max,-1,0x7fffffff,0xffffffff])
+    }
+
     func testDigestBytes() throws {
         let g = try guest()
         let cpu = g.cpu

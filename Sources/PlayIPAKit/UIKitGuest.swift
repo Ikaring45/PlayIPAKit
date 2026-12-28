@@ -102,15 +102,35 @@ final class UIKitGuest {
     var dispatchMetadata = [String:Int]()
     var pressureSources = Set<Int>()
     var mainOperationQueue = 0
+    private var executingOperations = [Int:Int]()
+    func operationCount(_ queue:Int) -> Int {
+        pendingBlocks.reduce(executingOperations[queue] ?? 0) { $0 + ($1.queue == queue ? 1 : 0) }
+    }
+    func configureOperationTarget(_ queue:Int,_ target:Int) throws {
+        guard queue != mainOperationQueue, queue != currentQueue,
+              operationCount(queue) == 0,
+              target == 0 || type(target) == "OS_dispatch_queue" || image.imports[target] == "__dispatch_main_q"
+        else { throw Stop("操作キューの実行先を変更できません") }
+        attributes[queue,default:[:]]["target"] = target == 0 ? nil : target
+    }
+
+    private func operationRoute(_ queue:Int,_ fallback:String) -> (main:Bool,label:String) {
+        let target = attributes[queue]?["target"] ?? 0
+        let main = queue == mainOperationQueue || image.imports[target] == "__dispatch_main_q"
+        return (main,queues[target] ?? queues[queue] ?? (main ? "com.apple.main-thread" : fallback))
+    }
+
     func enqueueDataTask(_ task:Int,queue:Int) throws {
         if pendingBlocks.contains(where:{ $0.entry == 0 && $0.context == task }) { return }
         guard pendingBlocks.count < 256 else { throw Stop("データタスクの上限") }
-        pendingBlocks.append(.init(0,task,queue == mainOperationQueue,queues[queue] ?? "guest.url",nil,nil,queue))
+        let route = operationRoute(queue,"guest.url")
+        pendingBlocks.append(.init(0,task,route.main,route.label,nil,nil,queue))
     }
     func enqueueOperation(_ handler:Int,queue:Int) throws {
         guard pendingBlocks.count < 256 else { throw Stop("操作キューの上限") }
         let (entry,copy) = try copyGuestBlock(handler)
-        pendingBlocks.append(.init(entry,copy,queue == mainOperationQueue,queues[queue] ?? "guest.operation",nil,nil,queue))
+        let route = operationRoute(queue,"guest.operation")
+        pendingBlocks.append(.init(entry,copy,route.main,route.label,nil,nil,queue,releaseAfterCall:true))
     }
     var currentQueue = 0
     var queueSpecific = [Int:[Int:Int]]()
@@ -379,6 +399,9 @@ final class UIKitGuest {
             if let monitor = pathUpdates.removeValue(forKey:block.context),
                attributes[monitor]?["cancelled"] == 1 { continue }
             cpu.x[31] = argv
+            let operation = type(block.queue) == "NSOperationQueue"
+            if operation { executingOperations[block.queue,default:0] += 1 }
+            defer { if operation { executingOperations[block.queue,default:0] -= 1 } }
             currentQueue = block.queue
             currentQueueLabel = block.label
             inBackgroundBlock = !block.main
@@ -452,6 +475,9 @@ final class UIKitGuest {
             let item = pendingBlocks.remove(at:index)
             if let monitor = pathUpdates.removeValue(forKey:item.context),
                attributes[monitor]?["cancelled"] == 1 { continue }
+            let operation = type(queue) == "NSOperationQueue"
+            if operation { executingOperations[queue,default:0] += 1 }
+            defer { if operation { executingOperations[queue,default:0] -= 1 } }
             currentQueue = queue
             currentQueueLabel = item.label
             inBackgroundBlock = true

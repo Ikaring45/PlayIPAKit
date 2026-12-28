@@ -326,6 +326,37 @@ final class GuestDataTaskTests: XCTestCase {
         XCTAssertEqual(g.network.requests,0)
     }
 
+    func testOperationQueueUsesItsDispatchTargetAndKeepsIdentity() throws {
+        let g = try guest()
+        let queue = try g.make("NSOperationQueue")
+        g.cpu.x[0] = 17
+        g.cpu.x[1] = 0
+        try g.dispatch("_dispatch_get_global_queue")
+        let underlying = g.cpu.x[0]
+        try send(g,queue,"setUnderlyingQueue:",underlying)
+        XCTAssertEqual(try send(g,queue,"underlyingQueue"),underlying)
+        g.queueSpecific[underlying] = [88:42]
+        g.currentQueue = queue
+        g.inBackgroundBlock = true
+        XCTAssertEqual(try send(g,queue,"currentQueue"),queue)
+        g.cpu.x[0] = 88
+        try g.dispatch("_dispatch_get_specific")
+        XCTAssertEqual(g.cpu.x[0],42)
+        g.currentQueue = 0
+        g.inBackgroundBlock = false
+        let (block,result) = try completion(g)
+        XCTAssertEqual(try send(g,queue,"operationCount"),0)
+        try send(g,queue,"addOperationWithBlock:",block)
+        XCTAssertEqual(try send(g,queue,"operationCount"),1)
+        XCTAssertThrowsError(try send(g,queue,"setUnderlyingQueue:",0))
+        try g.drainBlocks()
+        XCTAssertEqual(try g.cpu.read(result+24,8),1)
+        XCTAssertEqual(try send(g,queue,"operationCount"),0)
+        try send(g,queue,"setUnderlyingQueue:",0)
+        XCTAssertEqual(try send(g,queue,"underlyingQueue"),0)
+        XCTAssertThrowsError(try send(g,queue,"setUnderlyingQueue:",queue))
+    }
+
     func testGuestOfflineAndCancelledRequests() throws {
         let g = try guest()
         let session = try send(g,sessionClass,"sessionWithConfiguration:",configuration(g))

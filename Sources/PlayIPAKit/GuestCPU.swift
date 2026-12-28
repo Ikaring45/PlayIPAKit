@@ -957,6 +957,13 @@ final class GuestCPU {
                 else { value = Double(UInt(bitPattern:a & mask)) }
                 fp[d] = Int(truncatingIfNeeded:value.bitPattern)
                 fpHigh[d] = 0
+            // AdvSIMD scalar FCVTZS / FCVTZU write S or D, not W or X.
+            case _ where op & 0xdfbffc00 == 0x5ea1b800:
+                let doubles = op & 0x400000 != 0
+                let value = doubles ? Double(bitPattern:UInt64(truncatingIfNeeded:fp[n])) :
+                    Double(Float(bitPattern:UInt32(truncatingIfNeeded:fp[n])))
+                fp[d] = saturatedInteger(value,wide:doubles,unsigned:op & 0x20000000 != 0) & (doubles ? -1 : 0xffffffff)
+                fpHigh[d] = 0
             // FCVTZS / FCVTZU without a fixed-point scale.
             case _ where op & 0x9fbffc00 == 0x0ea1b800:
                 let unsigned = op & 0x20000000 != 0, doubles = op & 0x400000 != 0

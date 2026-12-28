@@ -4,7 +4,7 @@ import Foundation
 // never passed to host file APIs, including the two virtual random devices.
 enum GuestDescriptor {
     case snapshot(Data,Int)
-    case directory
+    case directory(String)
     case random
 }
 
@@ -120,7 +120,7 @@ extension UIKitGuest {
             } else if path == "/dev/urandom" || path == "/dev/random" { item = .random }
             else if path == "/dev/null" { item = .snapshot(Data(),0) }
             else if path == "/App" || path.hasPrefix("/App/") {
-                if collection.directories.contains(path) { item = .directory }
+                if collection.directories.contains(path) { item = .directory(path) }
                 else if let bytes = collection.files[path] { item = .snapshot(bytes,0) }
                 else { return try fail(2) }
             } else { return try fail(2) }
@@ -163,7 +163,7 @@ extension UIKitGuest {
                 switch file {
                 case .snapshot(let bytes,_): size = bytes.count; mode = 0o100444
                 case .random: size = 0; mode = 0o020444
-                case .directory: size = 0; mode = 0o040555
+                case let .directory(path): size = 0; mode = 0o040000 | (collection.directoryModes[path] ?? 0o555)
                 }
             }
             for i in stride(from:0,to:144,by:8) { try cpu.write(x[1] &+ i,0,8) }

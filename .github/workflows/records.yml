@@ -5,7 +5,7 @@ on:
       runner:
         type: choice
         default: macos-15
-        options: [macos-15, macos-15-intel]
+        options: [macos-15, macos-15-intel, macos-26, macos-26-intel]
 permissions:
   contents: read
 jobs:
@@ -42,11 +42,11 @@ jobs:
           if-no-files-found: error
       - name: Verify the guest label after insert, update, delete and fetch
         run: RECORDS_IPA="$PWD/Records.ipa" swift test --filter GuestRecordsSampleTests
-      - name: Render the guest result on Apple silicon
-        if: runner.arch == 'ARM64'
+      - name: Render the guest result with SwiftUI
+        if: runner.arch == 'ARM64' || inputs.runner == 'macos-26-intel'
         run: RECORDS_IPA="$PWD/Records.ipa" RECORDS_SCREEN="$PWD/Records.png" swift test --skip-build --filter GuestRecordsSampleTests
       - uses: actions/upload-artifact@v4
-        if: runner.arch == 'ARM64'
+        if: runner.arch == 'ARM64' || inputs.runner == 'macos-26-intel'
         with:
           name: RecordsScreen
           path: Records.png

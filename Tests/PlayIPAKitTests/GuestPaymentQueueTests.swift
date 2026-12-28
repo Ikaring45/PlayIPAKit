@@ -13,6 +13,7 @@ final class GuestPaymentQueueTests: XCTestCase {
         XCTAssertNotEqual(queue,0)
         XCTAssertEqual(try ask("defaultQueue"),queue)
         XCTAssertEqual(try ask("canMakePayments"),0)
+        XCTAssertEqual(try ask("storefront"),0)
         let format = try g.make("NSString"), args = try g.cpu.reserve(8)
         g.stringValues[format] = "%@"
         try g.cpu.write(args,queue,8)

@@ -287,7 +287,7 @@ extension UIKitGuest {
             case "defaultQueue":
                 if paymentQueue == 0 { paymentQueue = try make(kind) }
                 cpu.x[0] = paymentQueue
-            case "canMakePayments": cpu.x[0] = 0
+            case "canMakePayments","storefront": cpu.x[0] = 0
             case "addTransactionObserver:":
                 guard arg != 0 else { throw Stop("購入キューの監視先がありません") }
                 if !transactionObservers.contains(arg) {

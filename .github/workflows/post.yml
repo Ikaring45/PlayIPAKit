@@ -1,0 +1,62 @@
+name: Post
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        default: macos-15-intel
+        options: [macos-15, macos-26, macos-15-intel, macos-26-intel]
+      buildOnly:
+        description: Build and sign the guest without running it
+        type: boolean
+        default: false
+      live:
+        description: Also send a fixed sample string by HTTPS POST to httpbin.org/post
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  post:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the UIKit post sample
+        run: |
+          set -euo pipefail
+          app=Payload/Post.app
+          mkdir -p "$app"
+          sed 's/Prism/Post/g;s/example.prism/example.post/g' Examples/Info.plist > "$app/Info.plist"
+          plutil -insert MinimumOSVersion -string 16.0 "$app/Info.plist"
+          plutil -insert CFBundleVersion -string 1 "$app/Info.plist"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O1 -fobjc-arc -fblocks \
+            Examples/Post.m -framework UIKit -framework Foundation -o "$app/Post"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          xcrun nm -u "$app/Post" > "$RUNNER_TEMP/post-imports.txt"
+          grep -F '_OBJC_CLASS_$_NSURLSession' "$RUNNER_TEMP/post-imports.txt"
+          grep -F '_OBJC_CLASS_$_NSMutableURLRequest' "$RUNNER_TEMP/post-imports.txt"
+          grep -F '_dispatch_async' "$RUNNER_TEMP/post-imports.txt"
+          zip -qr Post.ipa "$app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Post
+          path: Post.ipa
+          if-no-files-found: error
+      - name: Verify offline and read-only controls before the optional live POST
+        if: ${{ !inputs.buildOnly }}
+        env:
+          POST_LIVE: ${{ inputs.live && '1' || '0' }}
+          RENDER: ${{ runner.arch == 'ARM64' || inputs.runner == 'macos-26-intel' }}
+        run: |
+          set -euo pipefail
+          if [[ "$POST_LIVE" == "1" && "$RENDER" == "true" ]]; then
+            export POST_SCREEN="$PWD/Post.png"
+          fi
+          POST_IPA="$PWD/Post.ipa" swift test --filter GuestPostSampleTests
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.buildOnly && inputs.live && (runner.arch == 'ARM64' || inputs.runner == 'macos-26-intel') }}
+        with:
+          name: PostScreen
+          path: Post.png
+          if-no-files-found: error

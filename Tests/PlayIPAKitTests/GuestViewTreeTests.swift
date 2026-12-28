@@ -215,6 +215,14 @@ final class GuestViewTreeTests: XCTestCase {
         let second = try g.displayedLabels(in:root).first
         XCTAssertEqual(second?.accessibilityHidden,false)
         XCTAssertEqual(second?.accessibilityLabel,"Choose")
+        let modal = try g.make("UIView")
+        try g.attachView(modal,to:root)
+        try send(g,modal,"setAccessibilityViewIsModal:",1)
+        try send(g,modal,"accessibilityViewIsModal")
+        XCTAssertEqual(g.cpu.x[0],1)
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.accessibilityHidden,true)
+        try send(g,modal,"setHidden:",1)
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.accessibilityHidden,false)
     }
 
     func testStandaloneShapeLayerHierarchy() throws {
@@ -230,6 +238,16 @@ final class GuestViewTreeTests: XCTestCase {
         let parent = g.cpu.x[0]
         try send(g,4104,"layer")
         let middle = g.cpu.x[0]
+        try send(g,parent,"shadowOffset")
+        XCTAssertEqual(g.cpu.fp[1],Int(truncatingIfNeeded:Double(-3).bitPattern))
+        g.cpu.fp[0] = Int(truncatingIfNeeded:Double(-1.5).bitPattern)
+        g.cpu.fp[1] = Int(Double(4).bitPattern)
+        try send(g,parent,"setShadowOffset:")
+        try send(g,middle,"shadowOffset")
+        XCTAssertEqual(g.cpu.fp[0],0)
+        try send(g,parent,"shadowOffset")
+        XCTAssertEqual(g.cpu.fp[0],Int(truncatingIfNeeded:Double(-1.5).bitPattern))
+        XCTAssertEqual(g.cpu.fp[1],Int(Double(4).bitPattern))
         try send(g,parent,"addSublayer:",middle)
         try send(g,middle,"addSublayer:",shape)
         XCTAssertThrowsError(try send(g,shape,"addSublayer:",parent))

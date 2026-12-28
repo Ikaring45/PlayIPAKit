@@ -180,6 +180,7 @@ extension UIKitGuest {
             kind == "UITabBarController" || kind == "UINavigationItem" || kind == "UIBarButtonItem") {
             if try navigationMessage(selector,object,kind,arg) { return true }
         }
+        if kind == "NSLayoutConstraint", try constraintMessage(selector,object,arg) { return true }
         if Self.layoutSelectors.contains(selector), try layoutMessage(selector,object,kind,arg) { return true }
         if kind == "CAShapeLayer" || kind == "CALayer" {
             if try layerCall(selector,object,kind,arg) { return true }
@@ -2733,6 +2734,21 @@ extension UIKitGuest {
             try cpu.write(object &+ 128,collection.arrays[object]?.count ?? 0,8)
         case ("NSMutableSet","count"), ("NSSet","count"), ("NSArray","count"), ("NSMutableArray","count"):
             cpu.x[0] = collection.arrays[object]?.count ?? 0
+        case ("NSArray","subarrayWithRange:"), ("NSMutableArray","subarrayWithRange:"),
+             ("NSMutableArray","removeObjectsInRange:"):
+            let values = try elements(object)
+            guard arg >= 0, arg <= values.count, second >= 0, second <= values.count - arg else {
+                throw Stop("配列の範囲外")
+            }
+            let range = arg..<(arg + second)
+            if selector == "removeObjectsInRange:" {
+                collection.arrays[object]?.removeSubrange(range)
+            } else {
+                try charge(second)
+                let dest = try make("NSArray")
+                collection.arrays[dest] = Array(values[range])
+                cpu.x[0] = dest
+            }
         case ("NSArray","objectAtIndex:"), ("NSMutableArray","objectAtIndex:"),
              ("NSArray","objectAtIndexedSubscript:"), ("NSMutableArray","objectAtIndexedSubscript:"):
             guard let array = collection.arrays[object], array.indices.contains(arg) else { throw Stop("配列の範囲外") }

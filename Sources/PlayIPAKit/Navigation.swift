@@ -9,6 +9,7 @@ struct GuestNavigation {
     var moving = Set<Int>()
     var modals = [Int:Int]()
     var presenters = [Int:Int]()
+    var presenting = Set<Int>(), dismissing = Set<Int>()
     var loaded = Set<Int>()
     var loading = Set<Int>()
     var current = 0
@@ -34,14 +35,23 @@ struct GuestNavigation {
             parents.removeValue(forKey:popped)
             return popped
         case "presentViewController:animated:completion:":
-            guard receiver != target, modals[receiver] == nil else { throw Stop("画面を重複して表示できません") }
+            guard receiver != target, target != 0, presenters[target] == nil, modals[receiver] == nil else { throw Stop("画面を重複して表示できません") }
             modals[receiver] = target
             presenters[target] = receiver
+            dismissing.remove(target)
+            presenting.insert(target)
             return 0
         case "dismissViewControllerAnimated:completion:":
             let presenter = modals[receiver] == nil ? presenters[receiver] : receiver
-            if let presenter, let old = modals.removeValue(forKey:presenter) { presenters.removeValue(forKey:old) }
+            var currentPresenter = presenter
+            while let id = currentPresenter, let old = modals.removeValue(forKey:id) {
+                currentPresenter = old
+                presenters.removeValue(forKey:old)
+                if presenting.remove(old) == nil { dismissing.insert(old) }
+            }
             return 0
+        case "isBeingPresented": return presenting.contains(receiver) ? 1 : 0
+        case "isBeingDismissed": return dismissing.contains(receiver) ? 1 : 0
         case "presentedViewController": return modals[receiver] ?? 0
         case "presentingViewController": return presenters[receiver] ?? 0
         default: return nil
@@ -104,6 +114,13 @@ extension UIKitGuest {
         for _ in 0..<16 {
             let next = try navigation.front(root)
             let previous = navigation.current
+            let arriving = navigation.presenting, leaving = navigation.dismissing
+            // Retire only transitions that were pending before this pass.
+            // A lifecycle callback can start another presentation.
+            defer {
+                navigation.presenting.subtract(arriving)
+                navigation.dismissing.subtract(leaving)
+            }
             if previous == next { return }
             if previous != 0 { try invoke(previous,"viewWillDisappear:",1,optional:true) }
             _ = try loadControllerView(next)

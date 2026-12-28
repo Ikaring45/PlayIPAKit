@@ -50,7 +50,7 @@ extension UIKitGuest {
         try applyFrame(id,kind,rect,0,&remaining)
     }
 
-    private func applyFrame(_ id:Int,_ kind:String,_ rect:[Double],_ depth:Int,_ remaining:inout Int) throws {
+    func applyFrame(_ id:Int,_ kind:String,_ rect:[Double],_ depth:Int,_ remaining:inout Int) throws {
         guard depth <= 64, remaining > 0 else { throw Stop("自動サイズ変更の上限") }
         remaining -= 1
         guard rect.allSatisfy({ $0.isFinite && abs($0) < 100000 }) else { throw Stop("不正なフレーム") }
@@ -284,6 +284,13 @@ extension UIKitGuest {
     func detachView(_ child:Int) {
         guard let parent = attributes[child]?.removeValue(forKey:"superview") else { return }
         children[parent]?.removeAll(where:{ $0 == child })
+        if let group = constraints.groups[parent] {
+            constraints.groups[parent] = group.filter { id in
+                guard let rule = constraints.rules[id], rule.first == child || rule.second == child else { return true }
+                constraints.owner[id] = nil
+                return false
+            }
+        }
         attributes[parent,default:[:]]["layoutDirty"] = 1
     }
 
@@ -330,7 +337,11 @@ extension UIKitGuest {
             throw Stop("ビュー数超過")
         }
         // Re-adding an existing subview moves it to the front of the paint order.
-        detachView(child)
+        if attributes[child]?["superview"] == parent {
+            children[parent]?.removeAll { $0 == child }
+        } else {
+            detachView(child)
+        }
         children[parent,default:[]].append(child)
         attributes[parent,default:[:]]["layoutDirty"] = 1
         attributes[child,default:[:]]["superview"] = parent
@@ -420,8 +431,14 @@ extension UIKitGuest {
                     result.append(surface)
                 }
             }
-            for child in children[id] ?? [] {
-                try visit(child,left,top,depth+1,isHidden,canInteract,inherited,opacity * alpha,accessibilityHidden)
+            let siblings = children[id] ?? []
+            let modal = siblings.last { child in
+                attributes[child]?["setAccessibilityViewIsModal:"] == 1 && attributes[child]?["setHidden:"] != 1 &&
+                    (attributes[child]?["alpha"] ?? Int(1.0.bitPattern)) != 0
+            }
+            for child in siblings {
+                let hiddenFromReader = accessibilityHidden || (modal != nil && modal != child)
+                try visit(child,left,top,depth+1,isHidden,canInteract,inherited,opacity * alpha,hiddenFromReader)
             }
         }
         try visit(root,0,0,0,false,true,nil,1,false)

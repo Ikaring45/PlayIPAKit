@@ -7,12 +7,12 @@ extension UIKitGuest {
         "setOpaque:","isOpaque","setTranslatesAutoresizingMaskIntoConstraints:","translatesAutoresizingMaskIntoConstraints",
         "setContentMode:","contentMode","setTag:","tag","setTintAdjustmentMode:","tintAdjustmentMode",
         "setAccessibilityIdentifier:","accessibilityIdentifier","setAccessibilityLabel:","accessibilityLabel",
-        "setAccessibilityElementsHidden:","accessibilityElementsHidden",
+        "setAccessibilityElementsHidden:","accessibilityElementsHidden","setAccessibilityViewIsModal:","accessibilityViewIsModal",
         "setAccessibilityIgnoresInvertColors:","accessibilityIgnoresInvertColors",
         "setAccessibilityHint:","accessibilityHint","setAccessibilityValue:","accessibilityValue",
         "setIsAccessibilityElement:","isAccessibilityElement","setAccessibilityTraits:","accessibilityTraits",
         "setNeedsUpdateConstraints","needsUpdateConstraints","updateConstraintsIfNeeded","updateConstraints",
-        "invalidateIntrinsicContentSize",
+        "invalidateIntrinsicContentSize","addConstraint:","addConstraints:","removeConstraint:","removeConstraints:","constraints",
         "subviews","bringSubviewToFront:","sendSubviewToBack:","insertSubview:atIndex:",
         "insertSubview:aboveSubview:","insertSubview:belowSubview:"
     ]
@@ -22,6 +22,13 @@ extension UIKitGuest {
         guard layer || ["UIView","UIButton","UIControl","UILabel","UIScrollView","UIImageView","UIWindow",
                         "UICollectionView","UITableView","UICollectionViewCell","UITableViewCell"].contains(kind) else { return false }
         switch selector {
+        case "addConstraint:","addConstraints:","removeConstraint:","removeConstraints:":
+            guard !layer else { return false }
+            try installConstraints(arg,owner:id,array:selector.hasSuffix("s:"),active:selector.hasPrefix("add"))
+        case "constraints" where !layer:
+            let list = try make("NSArray")
+            collection.arrays[list] = constraints.groups[id] ?? []
+            cpu.x[0] = list
         case "setAlpha:" where !layer:
             let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
             guard value.isFinite else { throw Stop("不正なビューの透明度") }
@@ -33,7 +40,7 @@ extension UIKitGuest {
         // own preferences without manufacturing simultaneous touches.
         case "setExclusiveTouch:", "setMultipleTouchEnabled:", "setOpaque:",
              "setTranslatesAutoresizingMaskIntoConstraints:", "setIsAccessibilityElement:", "setAccessibilityElementsHidden:",
-             "setAccessibilityIgnoresInvertColors:":
+             "setAccessibilityIgnoresInvertColors:","setAccessibilityViewIsModal:":
             attributes[id,default:[:]][selector] = arg & 1
         case "isExclusiveTouch": cpu.x[0] = attributes[id]?["setExclusiveTouch:"] ?? 0
         case "isMultipleTouchEnabled": cpu.x[0] = attributes[id]?["setMultipleTouchEnabled:"] ?? 0
@@ -46,7 +53,7 @@ extension UIKitGuest {
              "setAccessibilityLabel:", "setAccessibilityTraits:", "setAccessibilityHint:", "setAccessibilityValue:":
             attributes[id,default:[:]][selector] = arg
         case "contentMode","tag","tintAdjustmentMode","accessibilityIdentifier","accessibilityLabel","accessibilityTraits",
-             "accessibilityElementsHidden","accessibilityHint","accessibilityValue","accessibilityIgnoresInvertColors":
+             "accessibilityElementsHidden","accessibilityHint","accessibilityValue","accessibilityIgnoresInvertColors","accessibilityViewIsModal":
             let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
             cpu.x[0] = attributes[id]?[key] ?? 0
         case "setNeedsLayout": attributes[id,default:[:]]["layoutDirty"] = 1
@@ -120,6 +127,7 @@ extension UIKitGuest {
             }
             if !constraintsOnly && attributes[id]?["layoutDirty"] == 1 {
                 attributes[id]?["layoutDirty"] = 0
+                if !isLayer { try solveGuestConstraints(id) }
                 try callback(id,isLayer ? "layoutSublayers" : "layoutSubviews")
             }
             if !isLayer, let backing = attributes[id]?["layer"], !constraintsOnly {

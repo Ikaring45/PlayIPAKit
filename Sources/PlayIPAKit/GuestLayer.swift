@@ -77,6 +77,19 @@ extension UIKitGuest {
                 attributes[id,default:[:]][key] = black
             }
             cpu.x[0] = attributes[id]?[key] ?? 0
+        case "setShadowOffset:":
+            for i in 0..<2 {
+                guard Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[i])).isFinite else {
+                    throw Stop("影の位置が不正です")
+                }
+            }
+            attributes[id,default:[:]]["shadowX"] = cpu.fp[0]
+            attributes[id,default:[:]]["shadowY"] = cpu.fp[1]
+        case "shadowOffset":
+            cpu.fp[0] = attributes[id]?["shadowX"] ?? 0
+            cpu.fp[1] = attributes[id]?["shadowY"] ?? Int(truncatingIfNeeded:Double(-3).bitPattern)
+            cpu.fpHigh[0] = 0
+            cpu.fpHigh[1] = 0
         case "setOpacity:", "setShadowOpacity:":
             let value = Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0]))
             guard value.isFinite else { throw Stop("不正なレイヤー不透明度") }

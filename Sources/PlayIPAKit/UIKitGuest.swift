@@ -491,6 +491,7 @@ final class UIKitGuest {
     var associations = [Int:[Int:Int]]()
     var attributes = [Int:[String:Int]]()
     var children = [Int:[Int]]()
+    var constraints = GuestConstraints()
     var gestures = [Int:[Int]]()
     var interactions = [Int:[Int]]()
     var gestureTargets = [Int:[(target:Int,action:String)]]()

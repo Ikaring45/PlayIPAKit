@@ -1207,6 +1207,63 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.viewFrames[view],[10,10,140,60])
     }
 
+    func testProgrammaticEqualEdgesFollowConstraintActivationAndConstantChanges() throws {
+        let g = try guest(), cpu = g.cpu
+        let parent = try g.make("UIView"), child = try g.make("UIView")
+        g.viewFrames[parent] = [0,0,300,180]
+        g.viewFrames[child] = [0,0,1,1]
+        try g.attachView(child,to:parent)
+        g.image.imports[4096] = "_OBJC_CLASS_$_NSLayoutConstraint"
+        @discardableResult
+        func send(_ receiver:Int,_ selector:String,_ argument:Int = 0) throws -> Int {
+            cpu.x[0] = receiver
+            cpu.x[2] = argument
+            try g.dispatch("_objc_msgSend$" + selector)
+            return cpu.x[0]
+        }
+        try send(child,"setTranslatesAutoresizingMaskIntoConstraints:",0)
+        func edge(_ attribute:Int,_ constant:Double) throws -> Int {
+            cpu.x[3] = attribute
+            cpu.x[4] = 0
+            cpu.x[5] = parent
+            cpu.x[6] = attribute
+            cpu.fp[0] = Int(truncatingIfNeeded:Double(1).bitPattern)
+            cpu.fp[1] = Int(truncatingIfNeeded:constant.bitPattern)
+            return try send(4096,"constraintWithItem:attribute:relatedBy:toItem:attribute:multiplier:constant:",child)
+        }
+        let left = try edge(1,12), right = try edge(2,-20)
+        let top = try edge(3,7), bottom = try edge(4,-11)
+        let list = try g.make("NSArray")
+        g.collection.arrays[list] = [left,right,top,bottom]
+        XCTAssertEqual(try send(left,"isActive"),0)
+        try send(parent,"addConstraints:",list)
+        try g.performLayout(parent)
+        XCTAssertEqual(try send(left,"isActive"),1)
+        XCTAssertEqual(g.viewFrames[child],[12,7,268,162])
+        cpu.fp[0] = Int(truncatingIfNeeded:Double(31).bitPattern)
+        try send(left,"setConstant:")
+        try g.performLayout(parent)
+        XCTAssertEqual(g.viewFrames[child],[31,7,249,162])
+        try send(parent,"removeConstraint:",left)
+        XCTAssertEqual(try send(left,"isActive"),0)
+        XCTAssertEqual(try send(right,"isActive"),1)
+        let restore = try g.make("NSArray")
+        g.collection.arrays[restore] = [left]
+        try send(parent,"addConstraints:",restore)
+        try g.performLayout(parent)
+        XCTAssertEqual(try send(left,"isActive"),1)
+        XCTAssertEqual(g.viewFrames[child],[31,7,249,162])
+        g.viewFrames[parent] = nil
+        try g.attachView(child,to:parent)
+        try g.performLayout(parent)
+        XCTAssertEqual(g.viewFrames[child],[31,7,339,826])
+        XCTAssertEqual(try send(left,"isActive"),1)
+        let other = try g.make("UIView")
+        try g.attachView(child,to:other)
+        try g.performLayout(parent)
+        for rule in [left,right,top,bottom] { XCTAssertEqual(try send(rule,"isActive"),0) }
+    }
+
     func testMapTableInitializationUsesReceiverAndBoundedStorage() throws {
         let g = try guest(), table = try g.make("NSMapTable")
         let key = try g.make("NSObject"), value = try g.make("UIView")
@@ -1418,6 +1475,40 @@ final class GuestRuntimeTests: XCTestCase {
         g.collection.arrays[array] = [a]
         XCTAssertTrue(try g.foundation("containsObject:",array,"NSArray",cls))
         XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testModalTransitionQueriesAreClearedAfterLifecycleDelivery() throws {
+        let g = try guest()
+        let window = try g.make("UIWindow"), a = try g.make("UIViewController"), b = try g.make("UIViewController")
+        g.visible = window
+        g.attributes[window] = ["setRootViewController:":a]
+        g.navigation.current = a
+        for id in [a,b] {
+            g.attributes[id] = ["view":try g.make("UIView")]
+            g.navigation.loaded.insert(id)
+        }
+        XCTAssertEqual(try g.navigation.route(b,"isBeingPresented",0),0)
+        _ = try g.navigation.route(a,"presentViewController:animated:completion:",b)
+        XCTAssertEqual(try g.navigation.route(b,"isBeingPresented",0),1)
+        try g.updateController()
+        XCTAssertEqual(g.navigation.current,b)
+        XCTAssertEqual(try g.navigation.route(b,"isBeingPresented",0),0)
+        _ = try g.navigation.route(b,"dismissViewControllerAnimated:completion:",0)
+        XCTAssertEqual(try g.navigation.route(b,"isBeingDismissed",0),1)
+        try g.updateController()
+        XCTAssertEqual(g.navigation.current,a)
+        XCTAssertEqual(try g.navigation.route(b,"isBeingDismissed",0),0)
+        let c = try g.make("UIViewController")
+        _ = try g.navigation.route(a,"presentViewController:animated:completion:",b)
+        _ = try g.navigation.route(b,"presentViewController:animated:completion:",c)
+        try g.updateController()
+        XCTAssertEqual(g.navigation.current,c)
+        _ = try g.navigation.route(a,"dismissViewControllerAnimated:completion:",0)
+        try g.updateController()
+        XCTAssertEqual(try g.navigation.route(c,"presentingViewController",0),0)
+        _ = try g.navigation.route(a,"presentViewController:animated:completion:",b)
+        try g.updateController()
+        XCTAssertEqual(g.navigation.current,b)
     }
 
     func testModalInPresentationIsPerController() throws {

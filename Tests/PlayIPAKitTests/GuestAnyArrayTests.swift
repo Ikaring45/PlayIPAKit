@@ -52,6 +52,31 @@ final class GuestAnyArrayTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],0)
     }
 
+    func testArrayRangeUsesBothRegistersAndBoundsBeforeAdding() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let source = try g.make("NSMutableArray")
+        let a = try g.make("NSObject"), b = try g.make("NSObject")
+        g.collection.arrays[source] = [a,b,a]
+        g.cpu.x[0] = source
+        g.cpu.x[2] = 1
+        g.cpu.x[3] = 2
+        try g.dispatch("_objc_msgSend$subarrayWithRange:")
+        let copy = g.cpu.x[0]
+        XCTAssertEqual(g.type(copy),"NSArray")
+        XCTAssertEqual(g.collection.arrays[copy],[b,a])
+        g.cpu.x[3] = 2
+        XCTAssertTrue(try g.foundation("removeObjectsInRange:",source,"NSMutableArray",1))
+        XCTAssertEqual(g.collection.arrays[source],[a])
+        XCTAssertEqual(g.collection.arrays[copy],[b,a])
+        g.cpu.x[3] = 0
+        XCTAssertTrue(try g.foundation("subarrayWithRange:",copy,"NSArray",2))
+        XCTAssertEqual(g.collection.arrays[g.cpu.x[0]],[])
+        for (index,length) in [(1,Int.max),(Int.max,1),(-1,0),(0,-1),(3,0)] {
+            g.cpu.x[3] = length
+            XCTAssertThrowsError(try g.foundation("subarrayWithRange:",copy,"NSArray",index))
+        }
+    }
+
     func testArrayAndDictionaryCopyItemsKeepOrCopyImmediateChildren() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let child = try g.make("NSMutableArray"), leaf = try g.make("NSString")

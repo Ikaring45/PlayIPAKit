@@ -42,3 +42,12 @@ jobs:
           if-no-files-found: error
       - name: Verify the guest label after insert, update, delete and fetch
         run: RECORDS_IPA="$PWD/Records.ipa" swift test --filter GuestRecordsSampleTests
+      - name: Render the guest result on Apple silicon
+        if: runner.arch == 'ARM64'
+        run: RECORDS_IPA="$PWD/Records.ipa" RECORDS_SCREEN="$PWD/Records.png" swift test --skip-build --filter GuestRecordsSampleTests
+      - uses: actions/upload-artifact@v4
+        if: runner.arch == 'ARM64'
+        with:
+          name: RecordsScreen
+          path: Records.png
+          if-no-files-found: error

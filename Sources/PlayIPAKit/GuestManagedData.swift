@@ -15,6 +15,9 @@ final class GuestManagedData {
     final class Record {
         let entity:String
         let context:Int
+        // Zero until insertion is saved. Root contexts use positive SQLite IDs.
+        // Child contexts use a negative parent object reference, even before
+        // the parent has assigned a permanent ID.
         var row:Int
         var values = [String:Int]()
         var original = [String:Int]()

@@ -158,6 +158,36 @@ extension UIKitGuest {
         return try image.load(id+16)
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind == "NSCharacterSet" || kind == "NSMutableCharacterSet" {
+            let standard:CharacterSet?
+            switch selector {
+            case "URLQueryAllowedCharacterSet": standard = .urlQueryAllowed
+            case "URLPathAllowedCharacterSet": standard = .urlPathAllowed
+            case "URLFragmentAllowedCharacterSet": standard = .urlFragmentAllowed
+            case "URLHostAllowedCharacterSet": standard = .urlHostAllowed
+            case "URLUserAllowedCharacterSet": standard = .urlUserAllowed
+            case "URLPasswordAllowedCharacterSet": standard = .urlPasswordAllowed
+            case "whitespaceAndNewlineCharacterSet": standard = .whitespacesAndNewlines
+            case "whitespaceCharacterSet": standard = .whitespaces
+            case "newlineCharacterSet": standard = .newlines
+            case "decimalDigitCharacterSet": standard = .decimalDigits
+            case "letterCharacterSet": standard = .letters
+            case "characterIsMember:","longCharacterIsMember:":
+                guard let value = UInt32(exactly:arg), let scalar = Unicode.Scalar(value) else {
+                    cpu.x[0] = 0
+                    return true
+                }
+                cpu.x[0] = collection.characterSets[object]?.contains(scalar) == true ? 1 : 0
+                return true
+            default: standard = nil
+            }
+            if let standard {
+                let id = try make(kind)
+                collection.characterSets[id] = standard
+                cpu.x[0] = id
+                return true
+            }
+        }
         if kind.hasPrefix("NSManaged") || kind.hasPrefix("NSPersistent") || kind == "NSFetchRequest" || kind == "NSEntityDescription" {
             if try managedMessage(selector,object,kind,arg) { return true }
         }
@@ -1130,6 +1160,7 @@ extension UIKitGuest {
                     let string = raw == 0 ? "(null)" : String(decoding:bytes,as:UTF8.self)
                     value += String(repeating:" ",count:max(0,width-string.utf8.count)) + string
                 case "c": value.unicodeScalars.append(UnicodeScalar(UInt8(truncatingIfNeeded:raw)))
+                case "C": value += String(decoding:[UInt16(truncatingIfNeeded:raw)],as:UTF16.self)
                 case "p": value += "0x" + String(UInt(bitPattern:raw),radix:16)
                 case "f","g","e":
                     let number = Double(bitPattern:UInt64(truncatingIfNeeded:raw))
@@ -2003,6 +2034,9 @@ extension UIKitGuest {
             let id = try make(selector == "copy" ? "NSCharacterSet" : "NSMutableCharacterSet")
             collection.characterSets[id] = collection.characterSets[object]
             cpu.x[0] = id
+        case ("NSMutableCharacterSet","removeCharactersInString:"):
+            let string = try text(arg)
+            collection.characterSets[object,default:CharacterSet()].remove(charactersIn:string)
         case ("NSMutableCharacterSet","addCharactersInString:"):
             let string = try text(arg)
             collection.characterSets[object,default:CharacterSet()].insert(charactersIn:string)

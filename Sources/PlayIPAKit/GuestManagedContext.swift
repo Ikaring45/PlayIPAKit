@@ -55,7 +55,7 @@ extension UIKitGuest {
                 switch selector {
                 case "insertedObjects": return record.row == 0 && !record.deleted
                 case "deletedObjects": return record.deleted
-                case "updatedObjects": return record.row > 0 && record.changed && !record.deleted
+                case "updatedObjects": return record.row != 0 && record.changed && !record.deleted
                 default: return true
                 }
             }
@@ -106,7 +106,7 @@ extension UIKitGuest {
         case "managedObjectContext": cpu.x[0] = record.context
         case "isDeleted": cpu.x[0] = record.deleted ? 1 : 0
         case "isInserted": cpu.x[0] = record.row == 0 && !record.deleted ? 1 : 0
-        case "isUpdated": cpu.x[0] = record.row > 0 && record.changed && !record.deleted ? 1 : 0
+        case "isUpdated": cpu.x[0] = record.row != 0 && record.changed && !record.deleted ? 1 : 0
         case "hasChanges": cpu.x[0] = record.changed ? 1 : 0
         case "isFault": cpu.x[0] = 0
         case "valueForKey:","primitiveValueForKey:": cpu.x[0] = try managedField(record,text(arg))
@@ -149,11 +149,55 @@ extension UIKitGuest {
         throw Stop("Core Data の属性型が不一致または未対応です")
     }
 
+    // Changes in a child are staged on separate parent objects. Resolve all
+    // peers before mutating the parent so an allocation failure stays atomic.
+    private func saveIntoParent(_ parent:Int,changed:[Int],state:GuestManagedData.Context) throws {
+        guard let destination = managed.contexts[parent] else { throw Stop("親コンテキストがありません") }
+        var peers = [Int:Int](), allocated = [Int]()
+        do {
+            for ref in changed {
+                guard let record = managed.records[ref] else { throw Stop("管理対象がありません") }
+                if record.row == 0 {
+                    if !record.deleted {
+                        let peer = try registerRecord(record.entity,parent)
+                        allocated.append(peer)
+                        peers[ref] = peer
+                    }
+                } else {
+                    let peer = -record.row
+                    guard destination.members.contains(peer), let target = managed.records[peer],
+                          !target.deleted, target.values == record.original else { throw Stop("親の変更と競合しました") }
+                    peers[ref] = peer
+                }
+            }
+        } catch {
+            for peer in allocated {
+                destination.members.remove(peer)
+                managed.records[peer] = nil
+            }
+            throw error
+        }
+        for ref in changed {
+            guard let record = managed.records[ref] else { continue }
+            if let peer = peers[ref], let target = managed.records[peer] {
+                target.values = record.values
+                target.deleted = record.deleted
+                record.original = record.values
+                record.row = -peer
+            }
+            if record.deleted {
+                state.byRow[record.row] = nil
+                state.members.remove(ref)
+                managed.records[ref] = nil
+            } else { state.byRow[record.row] = ref }
+        }
+    }
+
     private func saveContext(_ id:Int,_ state:GuestManagedData.Context) throws {
         let changed = state.members.sorted().filter { managed.records[$0]?.changed == true }
         guard !changed.isEmpty else { return }
         let store = try managedStore(id)
-        guard !store.readOnly, attributes[id]?["parentContext"] == nil else { throw Stop("書き込みできないコンテキストです") }
+        guard !store.readOnly else { throw Stop("書き込みできないコンテキストです") }
         let schema = try managedSchema(id).1
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
@@ -185,6 +229,10 @@ extension UIKitGuest {
             guard payload.count <= 524288, size <= 4 << 20 else { throw Stop("モデルの保存サイズ上限") }
             rows.append(.init(id:record.row,entity:record.entity,payload:payload))
             saved.append(record)
+        }
+        if let parent = attributes[id]?["parentContext"] {
+            try saveIntoParent(parent,changed:changed,state:state)
+            return
         }
         let ids = try sql.saveModel(store.path,rows:rows,deleted:deleted)
         for (record,row) in zip(saved,ids) {

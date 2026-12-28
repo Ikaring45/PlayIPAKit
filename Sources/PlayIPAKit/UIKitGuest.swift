@@ -2228,14 +2228,14 @@ final class UIKitGuest {
             else if (97...102).contains(c | 32) { cpu.x[0] = (c | 32)-87 }
             else { cpu.x[0] = 0 }
         case "_isalpha","_isalnum","_isupper","_islower","_isdigit","_isxdigit","_isspace","_isblank",
-             "_isgraph","_isprint","_iscntrl","_ispunct","_isascii","_toupper","_tolower":
+             "_isgraph","_isprint","_iscntrl","_ispunct","_isascii","_toupper","_tolower","___toupper","___tolower":
             // The guest's initial C locale classifies ASCII bytes.
             let c = id & 0xffffffff
             let upper = (65...90).contains(c), lower = (97...122).contains(c), digit = (48...57).contains(c)
             let match:Bool
             switch symbol {
-            case "_toupper": cpu.x[0] = lower ? c-32 : c; return
-            case "_tolower": cpu.x[0] = upper ? c+32 : c; return
+            case "_toupper","___toupper": cpu.x[0] = lower ? c-32 : c; return
+            case "_tolower","___tolower": cpu.x[0] = upper ? c+32 : c; return
             case "_isascii": match = c < 128
             case "_isalpha": match = upper || lower
             case "_isalnum": match = upper || lower || digit

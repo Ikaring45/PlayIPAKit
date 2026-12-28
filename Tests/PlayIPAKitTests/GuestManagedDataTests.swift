@@ -173,4 +173,48 @@ final class GuestManagedDataTests: XCTestCase {
         try send(g,query,"setFetchOffset:",3)
         XCTAssertEqual(try fetch(g,reader,query),[])
     }
+
+    func testChildContextChangesReachIndependentReadersOnlyAfterParentSave() throws {
+        let (g,coordinator,_) = try setupStore()
+        let parent = try context(g,coordinator), query = try request(g)
+        let child = try send(g,g.make("NSManagedObjectContext"),"initWithConcurrencyType:",1)
+        try send(g,child,"setParentContext:",parent)
+        func storedTitles() throws -> [String] {
+            let reader = try context(g,coordinator)
+            return try fetch(g,reader,query).map { try g.text(send(g,$0,"title")) }
+        }
+
+        let note = try insert(g,child,"draft",42)
+        XCTAssertEqual(try fetch(g,parent,query),[])
+        XCTAssertEqual(try send(g,child,"save:",0),1)
+        XCTAssertEqual(try send(g,child,"hasChanges"),0)
+        XCTAssertEqual(try send(g,parent,"hasChanges"),1)
+        let pending = try fetch(g,parent,query)
+        XCTAssertEqual(pending.count,1)
+        let parentNote = try XCTUnwrap(pending.first)
+        XCTAssertNotEqual(parentNote,note)
+        XCTAssertEqual(try send(g,parentNote,"managedObjectContext"),parent)
+        XCTAssertEqual(try g.text(send(g,parentNote,"title")),"draft")
+        XCTAssertEqual(try send(g,send(g,parentNote,"rank"),"longLongValue"),42)
+        XCTAssertEqual(try storedTitles(),[])
+        XCTAssertEqual(try send(g,parent,"save:",0),1)
+        XCTAssertEqual(try storedTitles(),["draft"])
+
+        // Reuse the original child object after the parent acquired a store row.
+        try send(g,note,"setTitle:",g.modelText("revised"))
+        XCTAssertEqual(try g.text(send(g,parentNote,"title")),"draft")
+        XCTAssertEqual(try send(g,child,"save:",0),1)
+        XCTAssertEqual(try fetch(g,parent,query),[parentNote])
+        XCTAssertEqual(try g.text(send(g,parentNote,"title")),"revised")
+        XCTAssertEqual(try storedTitles(),["draft"])
+        XCTAssertEqual(try send(g,parent,"save:",0),1)
+        XCTAssertEqual(try storedTitles(),["revised"])
+
+        try send(g,child,"deleteObject:",note)
+        XCTAssertEqual(try send(g,child,"save:",0),1)
+        XCTAssertEqual(try fetch(g,parent,query),[])
+        XCTAssertEqual(try storedTitles(),["revised"])
+        XCTAssertEqual(try send(g,parent,"save:",0),1)
+        XCTAssertEqual(try storedTitles(),[])
+    }
 }

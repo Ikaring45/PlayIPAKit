@@ -1207,6 +1207,37 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.viewFrames[view],[10,10,140,60])
     }
 
+    func testDarwinCaseHelpersAndUTF16Formatting() throws {
+        let g = try guest()
+        for (symbol,input,expected) in [("___toupper",122,90),("___tolower",65,97),("___toupper",0x3042,0x3042),("___tolower",-1,0xffffffff)] {
+            g.cpu.x[0] = input
+            try g.dispatch(symbol)
+            XCTAssertEqual(g.cpu.x[0],expected)
+        }
+        let format = try g.modelText("%C%c")
+        try g.cpu.write(g.cpu.x[31],0x3042,8)
+        try g.cpu.write(g.cpu.x[31]+8,65,8)
+        XCTAssertTrue(try g.foundation("stringWithFormat:",0,"NSString",format))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"あA")
+    }
+
+    func testGuestURLCharacterSetCopyCanExcludeQuerySeparators() throws {
+        let g = try guest()
+        XCTAssertTrue(try g.foundation("URLQueryAllowedCharacterSet",0,"NSCharacterSet",0))
+        let base = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("mutableCopy",base,"NSCharacterSet",0))
+        let copy = g.cpu.x[0]
+        let excluded = try g.modelText("&=+")
+        XCTAssertTrue(try g.foundation("removeCharactersInString:",copy,"NSMutableCharacterSet",excluded))
+        let value = try g.modelText("a+b&c=1 あ")
+        XCTAssertTrue(try g.foundation("stringByAddingPercentEncodingWithAllowedCharacters:",value,"NSString",copy))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"a%2Bb%26c%3D1%20%E3%81%82")
+        XCTAssertTrue(try g.foundation("characterIsMember:",base,"NSCharacterSet",38))
+        XCTAssertEqual(g.cpu.x[0],1)
+        XCTAssertTrue(try g.foundation("characterIsMember:",copy,"NSMutableCharacterSet",38))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
     func testProgrammaticEqualEdgesFollowConstraintActivationAndConstantChanges() throws {
         let g = try guest(), cpu = g.cpu
         let parent = try g.make("UIView"), child = try g.make("UIView")

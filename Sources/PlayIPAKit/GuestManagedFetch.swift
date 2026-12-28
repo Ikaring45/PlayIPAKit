@@ -70,6 +70,31 @@ extension UIKitGuest {
     func fetchManaged(_ id:Int,_ state:GuestManagedData.Context,_ request:GuestManagedData.Request) throws -> [Int] {
         let name = request.name
         guard let entity = try managedSchema(id).1[name] else { throw Stop("未登録のフェッチ対象です") }
+        var results = [Int]()
+        if let parent = attributes[id]?["parentContext"], let source = managed.contexts[parent] {
+            let peers = try fetchManaged(parent,source,.init(name:name))
+            for peer in peers {
+                if let ref = state.byRow[-peer] {
+                    if managed.records[ref]?.deleted == false { results.append(ref) }
+                } else if let values = managed.records[peer]?.values {
+                    let ref = try registerRecord(name,id,row:-peer)
+                    managed.records[ref]?.values = values
+                    managed.records[ref]?.original = values
+                    results.append(ref)
+                }
+            }
+        } else {
+            results = try readManagedRows(id,state,name,entity)
+        }
+        for ref in state.members.sorted() {
+            if let record = managed.records[ref], record.entity == name, record.row == 0, !record.deleted {
+                results.append(ref)
+            }
+        }
+        return try applyRequest(request,entity,results)
+    }
+
+    private func readManagedRows(_ id:Int,_ state:GuestManagedData.Context,_ name:String,_ entity:GuestModel.Entity) throws -> [Int] {
         let store = try managedStore(id)
         let rows = try sql.readModel(store.path,entity:name)
         var results = [Int]()
@@ -88,11 +113,11 @@ extension UIKitGuest {
             managed.records[ref]?.original = values
             results.append(ref)
         }
-        for ref in state.members.sorted() {
-            if let record = managed.records[ref], record.entity == name, record.row == 0, !record.deleted {
-                results.append(ref)
-            }
-        }
+        return results
+    }
+
+    private func applyRequest(_ request:GuestManagedData.Request,_ entity:GuestModel.Entity,_ source:[Int]) throws -> [Int] {
+        var results = source
         if request.predicate != 0 {
             guard let comparison = collection.predicates[request.predicate] else { throw Stop("未対応のフェッチ条件") }
             results = try results.filter { try compareGuest($0,comparison) }

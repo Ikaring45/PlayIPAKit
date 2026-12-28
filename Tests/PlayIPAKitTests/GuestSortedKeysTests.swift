@@ -3,6 +3,42 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestSortedKeysTests: XCTestCase {
+    func testDirectoryURLsListOnlyDirectChildrenAndRespectHiddenOption() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let folder = "/App/Library/Cache", sibling = folder + "Old"
+        let file = folder + "/direct", hidden = folder + "/.hidden", child = folder + "/child"
+        let database = folder + "/Records.sqlite"
+        try g.sql.attachModel(database,hashes:["Record":Data(repeating:1,count:32)],readOnly:false)
+        g.collection.directories.formUnion([folder,child,sibling])
+        for path in [file,hidden,child + "/inner",sibling + "/outside"] {
+            g.collection.files[path] = Data([1])
+        }
+        let manager = try g.make("NSFileManager"), slot = try g.cpu.reserve(8)
+        func list(_ path:String,_ options:Int) throws -> Int {
+            XCTAssertTrue(try g.foundation("fileURLWithPath:",0,"NSURL",g.modelText(path)))
+            let url = g.cpu.x[0]
+            try g.cpu.write(slot,0,8)
+            g.cpu.x[3] = 0
+            g.cpu.x[4] = options
+            g.cpu.x[5] = slot
+            let selector = "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:"
+            XCTAssertTrue(try g.foundation(selector,manager,"NSFileManager",url))
+            return g.cpu.x[0]
+        }
+        for options in [0,4] {
+            let result = try list(folder,options)
+            XCTAssertEqual(try g.cpu.read(slot,8),0)
+            let urls = try XCTUnwrap(g.collection.arrays[result])
+            let paths = try urls.map { try XCTUnwrap(g.collection.filePaths[$0]) }
+            let expected = options == 4 ? [file,child,database] : [file,child,hidden,database]
+            XCTAssertEqual(paths.sorted(),expected.sorted())
+        }
+        XCTAssertEqual(try list(folder + "/missing",0),0)
+        let error = try g.cpu.read(slot,8)
+        XCTAssertEqual(g.type(error),"NSError")
+        XCTAssertEqual(g.attributes[error]?["code"],260)
+    }
+
     func testExtensionAndDataReadsRemainInGuestDirectory() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let path = try g.modelText("/App/Library/Cache/name"), ext = try g.modelText("plist")

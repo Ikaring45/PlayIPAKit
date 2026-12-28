@@ -604,6 +604,35 @@ extension UIKitGuest {
                 parent = candidate
             }
             cpu.x[0] = 1
+        case ("NSFileManager","contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:"):
+            // Shallow lookup only. Resource keys are optional prefetch hints.
+            // Never pass a URL or a path from the guest to host FileManager.
+            let options = cpu.x[4], error = cpu.x[5]
+            guard let raw = collection.filePaths[arg] else {
+                try reportFileSystemError(error,code:257)
+                return true
+            }
+            let parts = raw.split(separator:"/")
+            guard parts.first == "App", !parts.contains(".."), !raw.utf8.contains(0) else {
+                try reportFileSystemError(error,code:257)
+                return true
+            }
+            let path = "/" + parts.filter { $0 != "." }.joined(separator:"/")
+            guard collection.directories.contains(path) else {
+                try reportFileSystemError(error,code:260)
+                return true
+            }
+            let prefix = path+"/"
+            let paths = collection.directories.union(collection.files.keys).union(sql.virtualPaths)
+            let children = paths.filter { item in
+                guard item.hasPrefix(prefix) else { return false }
+                let child = item.dropFirst(prefix.count)
+                return !child.isEmpty && !child.contains("/") && (options & 4 == 0 || child.first != ".")
+            }
+            try charge(children.count)
+            let array = try make("NSArray")
+            collection.arrays[array] = try children.sorted().map(fileURL)
+            cpu.x[0] = array
         case ("NSFileManager","attributesOfFileSystemForPath:error:"):
             let raw = try text(arg)
             guard raw.hasPrefix("/"), raw.utf8.count <= 4096, !raw.contains("\0") else {

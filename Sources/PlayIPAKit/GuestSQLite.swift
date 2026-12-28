@@ -92,6 +92,7 @@ final class GuestSQLite {
     }
 
     func contains(_ path:String) -> Bool { named[path] != nil }
+    var virtualPaths:[String] { Array(named.keys) }
 
     private func open(_ cpu:GuestCPU,_ path:String,slot:Int,flags:Int32) throws -> Int32 {
         try cpu.write(slot,0,8)

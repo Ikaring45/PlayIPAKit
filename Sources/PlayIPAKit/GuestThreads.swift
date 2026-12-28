@@ -175,6 +175,7 @@ extension UIKitGuest {
             if thread.result != nil {
                 if thread.joining { scheduler.needsPoll = true }
                 tls[handle] = nil
+                guestTask.endThread(handle)
                 cpu.releaseStack(thread.base)
                 scheduler.stackBytes -= thread.size
                 thread.specific.removeAll()
@@ -458,6 +459,14 @@ extension UIKitGuest {
                 scheduler.policies[id] = (policy,priority)
             }
             cpu.x[0] = 0
+        case "_pthread_mach_thread_np":
+            guard id == threadID || id == 1 || scheduler.workers[id].map({ $0.result == nil }) == true else {
+                cpu.x[0] = 0
+                return true
+            }
+            cpu.x[0] = guestTask.threadPort(id,retaining:false)
+        case "_pthread_from_mach_thread_np":
+            cpu.x[0] = guestTask.ports[id & 0xffffffff]?.thread ?? 0
         case "_pthread_threadid_np":
             let ref = id == 0 ? threadID : id
             guard let number = ref == 1 ? 1 : scheduler.workers[ref]?.number else { cpu.x[0] = 3; return true }

@@ -28,9 +28,30 @@ struct GuestTask {
         var receives = true
         var sends = 0
         var semaphore:UIKitGuest.GuestSemaphore?
+        var thread:Int?
     }
     var ports = [Int:Port]()
     private var nextName = 0x201
+
+    // pthread_mach_thread_np borrows the thread's name. mach_thread_self
+    // additionally transfers one send reference to its caller.
+    mutating func threadPort(_ handle:Int,retaining:Bool) -> Int {
+        if let (key,entry) = ports.first(where:{ $0.value.thread == handle }) {
+            if retaining {
+                guard entry.sends < 65534 else { return 0 }
+                ports[key]?.sends += 1
+            }
+            return key
+        }
+        guard ports.count < 1024, nextName < 0x7fffffff else { return 0 }
+        ports[nextName] = Port(receives:false,sends:retaining ? 2 : 1,thread:handle)
+        defer { nextName += 0x100 }
+        return nextName
+    }
+
+    mutating func endThread(_ handle:Int) {
+        if let key = ports.first(where:{ $0.value.thread == handle })?.key { ports[key] = nil }
+    }
 
     // The guest task owns the semaphore. The caller holds a send right,
     // not a receive right or a host kernel handle.

@@ -1995,6 +1995,8 @@ final class UIKitGuest {
         case "_CFRelease", "_CFRetain": break
         case _ where symbol.hasPrefix("__ZNSt3__119__shared_weak_count"):
             try sharedCountCall(symbol,id)
+        case "___dynamic_cast":
+            cpu.x[0] = try dynamicGuestCast(id,cpu.x[1],cpu.x[2])
         case "_posix_memalign":
             // Return the error directly and leave the caller's pointer
             // untouched on failure. ARM64 pointers are eight bytes wide.
@@ -3019,6 +3021,7 @@ final class UIKitGuest {
             cpu.x[0] = scheduler.now
         case "_vm_region_64","_mach_vm_region": try guestRegion()
         case "_mach_task_self": cpu.x[0] = guestTask.name
+        case "_mach_thread_self": cpu.x[0] = guestTask.threadPort(threadID,retaining:true)
         case "_mach_port_allocate","_mach_port_insert_right","_mach_port_deallocate",
              "_mach_port_mod_refs","_mach_port_destroy","_mach_port_type":
             try guestTask.portCall(symbol,cpu)

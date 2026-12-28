@@ -452,6 +452,7 @@ extension UIKitGuest {
                   x[21] == 0 else { throw Stop("Swift タスクの終了状態が不正です") }
             try finishFuture(job)
             job.completed = true
+            guestTask.endThread(job.handle)
             cpu.continuation = 0
         case "_swift_task_getCurrent":
             cpu.x[0] = swiftTasks.active?.handle ?? 0

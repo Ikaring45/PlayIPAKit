@@ -3825,6 +3825,73 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(try advise(p,page,8),-1)
     }
 
+    func testErrorEqualityUsesDomainCodeAndUserInfo() throws {
+        let g = try guest()
+        func error(_ domain:String,_ code:Int,_ info:Int = 0) throws -> Int {
+            let name = try g.make("NSString")
+            g.stringValues[name] = domain
+            g.cpu.x[3] = code
+            g.cpu.x[4] = info
+            XCTAssertTrue(try g.foundation("errorWithDomain:code:userInfo:",0,"NSError",name))
+            return g.cpu.x[0]
+        }
+        func equal(_ lhs:Int,_ rhs:Int) throws -> Bool {
+            XCTAssertTrue(try g.foundation("isEqual:",lhs,"NSError",rhs))
+            return g.cpu.x[0] == 1
+        }
+        let a = try error("NSURLErrorDomain",-1008)
+        let dict = try g.make("NSDictionary")
+        let b = try error("NSURLErrorDomain",-1008,dict)
+        XCTAssertTrue(try equal(a,b))
+        XCTAssertFalse(try equal(a,error("NSCocoaErrorDomain",-1008)))
+        XCTAssertFalse(try equal(a,error("NSURLErrorDomain",-1009)))
+        XCTAssertFalse(try equal(a,0))
+        XCTAssertFalse(try equal(a,dict))
+        g.collection.dictionaries[dict] = ["detail":try g.modelText("offline")]
+        XCTAssertFalse(try equal(a,b))
+        let other = try g.make("NSDictionary")
+        g.collection.dictionaries[other] = ["detail":try g.modelText("offline")]
+        XCTAssertTrue(try equal(b,error("NSURLErrorDomain",-1008,other)))
+    }
+
+    func testThreadPortRoundTripAndSendReferences() throws {
+        let g = try guest(), cpu = g.cpu
+        func lookup(_ handle:Int) throws -> Int {
+            cpu.x[0] = handle
+            try g.dispatch("_pthread_mach_thread_np")
+            return cpu.x[0]
+        }
+        XCTAssertEqual(try lookup(0),0)
+        XCTAssertEqual(try lookup(123),0)
+        try g.dispatch("_pthread_self")
+        let main = try lookup(cpu.x[0])
+        XCTAssertNotEqual(main,0)
+        XCTAssertNotEqual(main,g.guestTask.name)
+        XCTAssertEqual(try lookup(1),main)
+        XCTAssertEqual(g.guestTask.ports[main]?.sends,1)
+        try g.dispatch("_mach_thread_self")
+        XCTAssertEqual(cpu.x[0],main)
+        XCTAssertEqual(g.guestTask.ports[main]?.sends,2)
+        cpu.x[0] = g.guestTask.name
+        cpu.x[1] = main
+        try g.dispatch("_mach_port_deallocate")
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertEqual(g.guestTask.ports[main]?.sends,1)
+        let worker = GuestThread(44,2,16384,false)
+        g.scheduler.workers[44] = worker
+        let port = try lookup(44)
+        XCTAssertNotEqual(port,main)
+        XCTAssertNotEqual(port,0)
+        try g.dispatch("_pthread_from_mach_thread_np")
+        XCTAssertEqual(cpu.x[0],44)
+        worker.result = 0
+        g.guestTask.endThread(44)
+        XCTAssertEqual(try lookup(44),0)
+        cpu.x[0] = port
+        try g.dispatch("_pthread_from_mach_thread_np")
+        XCTAssertEqual(cpu.x[0],0)
+    }
+
     func testSharedMutexReadAndWriteOwnership() throws {
         let g = try guest(), cpu = g.cpu, pointer = try cpu.reserve(256)
         let second = GuestThread(22,2,16384,false), third = GuestThread(33,3,16384,false)

@@ -432,6 +432,19 @@ extension UIKitGuest {
             if left == "NSString", right == "NSString" { return try text(a) == text(b) }
             if let number = try numberValue(a) { return try numberValue(b) == number }
             let dict = ["NSDictionary","NSMutableDictionary","NSConstantDictionary"]
+            if left == "NSError", right == "NSError" {
+                guard let first = attributes[a], let second = attributes[b],
+                      let code = first["code"], code == second["code"],
+                      let da = first["domain"], let db = second["domain"], try equal(da,db,depth+1) else { return false }
+                let x = first["userInfo"] ?? 0, y = second["userInfo"] ?? 0
+                if x == y { return true }
+                if x == 0 || y == 0 {
+                    let info = x == 0 ? y : x
+                    guard dict.contains(type(info)) else { return false }
+                    return try values(info).isEmpty
+                }
+                return try equal(x,y,depth+1)
+            }
             if dict.contains(left), dict.contains(right) {
                 let first = try values(a), second = try values(b)
                 guard first.count == second.count else { return false }
@@ -3351,7 +3364,7 @@ extension UIKitGuest {
              ("NSDictionary","isEqual:"), ("NSMutableDictionary","isEqual:"),
              ("NSArray","isEqualToArray:"), ("NSMutableArray","isEqualToArray:"),
              ("NSArray","isEqual:"), ("NSMutableArray","isEqual:"),
-             ("NSNumber","isEqual:"), ("NSNumber","isEqualToNumber:"):
+             ("NSError","isEqual:"), ("NSNumber","isEqual:"), ("NSNumber","isEqualToNumber:"):
             cpu.x[0] = try equal(object,arg) ? 1 : 0
         case ("NSDictionary","count"), ("NSMutableDictionary","count"):
             cpu.x[0] = collection.dictionaries[object]?.count ?? 0

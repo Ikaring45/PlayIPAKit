@@ -1420,6 +1420,39 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],0)
     }
 
+    func testModalInPresentationIsPerController() throws {
+        let g = try guest()
+        let a = try g.make("UIViewController"), b = try g.make("UIViewController")
+        func call(_ id:Int,_ action:String,_ value:Int = 0) throws -> Int {
+            g.cpu.x[0] = id
+            g.cpu.x[2] = value
+            try g.dispatch("_objc_msgSend$"+action)
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try call(a,"isModalInPresentation"),0)
+        _ = try call(a,"setModalInPresentation:",1)
+        XCTAssertEqual(try call(a,"isModalInPresentation"),1)
+        XCTAssertEqual(try call(b,"isModalInPresentation"),0)
+        _ = try call(a,"setModalInPresentation:",0)
+        XCTAssertEqual(try call(a,"isModalInPresentation"),0)
+    }
+
+    func testLiteralGuestPredicateChecksKeysAndBooleanValues() throws {
+        let g = try guest()
+        let format = try g.make("NSString"), row = try g.make("NSDictionary"), enabled = try g.make("NSNumber")
+        g.collection.numbers[enabled] = 1
+        g.collection.dictionaries[row] = ["senabled":enabled]
+        for (source,expected) in [("enabled == YES",true),("enabled=NO",false),("enabled != 0",true),("enabled < 1",false)] {
+            g.stringValues[format] = source
+            let comparison = try g.parseGuestPredicate(format)
+            XCTAssertEqual(try g.compareGuest(row,comparison),expected)
+        }
+        for source in ["enabled..value == 1","enabled == YES OR SELF == nil","@count == 1","enabled === NO"] {
+            g.stringValues[format] = source
+            XCTAssertThrowsError(try g.parseGuestPredicate(format))
+        }
+    }
+
     func testSimpleGuestComparison() throws {
         let g = try guest()
         let format = try g.make("NSString"), key = try g.make("NSString")
@@ -3135,6 +3168,25 @@ final class GuestRuntimeTests: XCTestCase {
         cpu.x[0] = 0
         cpu.x[2] = 7
         XCTAssertThrowsError(try runtime.dispatch("_mmap"))
+    }
+
+    func testLocalizedErrorUsesTheImportedFoundationDescriptionKey() throws {
+        let g = try guest()
+        g.image.imports[4096] = "_NSLocalizedDescriptionKey"
+        g.image.imports[4104] = "_NSLocalizedFailureReasonErrorKey"
+        XCTAssertEqual(try g.text(4096),"NSLocalizedDescription")
+        XCTAssertEqual(try g.text(4104),"NSLocalizedFailureReason")
+        let value = try g.make("NSString"), domain = try g.make("NSString")
+        g.stringValues[value] = "Local error"
+        g.stringValues[domain] = "Tests"
+        g.cpu.x[3] = 4096
+        XCTAssertTrue(try g.foundation("dictionaryWithObject:forKey:",0,"NSDictionary",value))
+        g.cpu.x[4] = g.cpu.x[0]
+        g.cpu.x[3] = 7
+        XCTAssertTrue(try g.foundation("errorWithDomain:code:userInfo:",0,"NSError",domain))
+        let error = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("localizedDescription",error,"NSError",0))
+        XCTAssertEqual(try g.text(g.cpu.x[0]),"Local error")
     }
 
     func testGuestKeychainIsUnavailableAndClearsOnlyResultSlots() throws {

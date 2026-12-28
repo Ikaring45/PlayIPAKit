@@ -72,6 +72,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - UICollectionViewLayout のカテゴリを派生クラスから呼び出せます。NSDate の now、直接のクラスを調べる isMemberOfClass:、重複の回数を保持する [NSCountedSet](https://developer.apple.com/documentation/foundation/nscountedset) の基本操作にも対応しました。NSLog と NSLogv はゲスト内で書式を処理し、ログ本文を破棄します。
 - NSArray を単一の Objective-C プロトコル型の Swift 配列に変換する際に、ゲストのプロトコル表と各要素の準拠を確認します。Swift 固有のプロトコルや複数プロトコルの合成は対象外です。
 - SQLite の[名前付きメモリデータベース](https://www.sqlite.org/inmemorydb.html)の共有を起動後の初回の重複接続時にテストします。共有できる環境では、同じ名前のデータを複数の接続から操作できます。接続の合計上限は16です。ゲストが指定したパスはセッション内の検索に使い、SQLite に渡す識別子はコンテナー内で生成します。共有できない環境では重複した接続に SQLITE_BUSY を返します。接続を開けなかった後の、NULL に対する [sqlite3_errcode とエラー文の取得](https://github.com/sqlite/sqlite/blob/master/src/main.c) にも対応しました。
+- Foundation のエラー説明用のキーを解決し、単純な述語でゲストのプロパティを整数や真偽値と比較できます。複合条件は未対応です。
 - ゲストには Keychain を提供しません。照会や更新は [errSecNotAvailable](https://github.com/apple-oss-distributions/Security/blob/main/base/SecBase.h) を返し、端末の保存データにアクセスしません。
 
 ## 0.19 の Swift 辞書とビューの読み込み

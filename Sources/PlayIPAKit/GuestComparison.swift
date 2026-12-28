@@ -10,9 +10,14 @@ struct GuestComparison {
 
 extension UIKitGuest {
     func parseGuestPredicate(_ format:Int) throws -> GuestComparison {
-        let words = try text(format).split(whereSeparator:{ $0.isWhitespace }).map(String.init)
-        guard words.count == 3, ["%K","SELF"].contains(words[0]),
-              ["=","==","!=","<>","<","<=",">",">="].contains(words[1]) else {
+        let expression = try text(format)
+        guard expression.utf8.count <= 1024, let start = expression.firstIndex(where:{ "=<>!".contains($0) }) else {
+            throw Stop("未対応の述語の形式")
+        }
+        let op = String(expression[start...].prefix(while:{ "=<>!".contains($0) }))
+        let field = expression[..<start].trimmingCharacters(in:.whitespacesAndNewlines)
+        let argument = expression[start...].dropFirst(op.count).trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !field.isEmpty, !argument.isEmpty, ["=","==","!=","<>","<","<=",">",">="].contains(op) else {
             throw Stop("未対応の述語の形式")
         }
         var cursor = cpu.x[31]
@@ -22,8 +27,15 @@ extension UIKitGuest {
             return item
         }
         var key:String?
-        if words[0] == "%K" {
-            let value = try text(next())
+        if field.uppercased() != "SELF" {
+            let value:String
+            if field == "%K" { value = try text(next()) }
+            else {
+                guard field.utf8.allSatisfy({ b in
+                    b == 95 || b == 46 || (65...90).contains(b) || (97...122).contains(b) || (48...57).contains(b)
+                }) else { throw Stop("未対応の述語キー") }
+                value = field
+            }
             guard (1...255).contains(value.utf8.count) else { throw Stop("未対応の述語キー") }
             let path = value.split(separator:".",omittingEmptySubsequences:false)
             guard path.count <= 8, path.allSatisfy({
@@ -32,20 +44,30 @@ extension UIKitGuest {
             key = value
         }
         let ref:Int
-        switch words[2] {
+        switch argument {
         case "%@": ref = try next()
         case "nil","NIL","NULL": ref = 0
         case "%d","%i","%ld","%lld","%u":
             let raw = try next()
             ref = try make("NSNumber")
-            switch words[2] {
+            switch argument {
             case "%d","%i": collection.numbers[ref] = Int(Int32(truncatingIfNeeded:raw))
             case "%u": collection.numbers[ref] = raw & 0xffffffff
             default: collection.numbers[ref] = raw
             }
-        default: throw Stop("未対応の述語引数")
+        default:
+            let number:Int
+            switch argument.uppercased() {
+            case "YES","TRUE": number = 1
+            case "NO","FALSE": number = 0
+            default:
+                guard let n = Int(argument) else { throw Stop("未対応の述語引数") }
+                number = n
+            }
+            ref = try make("NSNumber")
+            collection.numbers[ref] = number
         }
-        return GuestComparison(key:key,operation:words[1],reference:ref)
+        return GuestComparison(key:key,operation:op,reference:ref)
     }
 
     func compareGuest(_ item:Int,_ comparison:GuestComparison) throws -> Bool {

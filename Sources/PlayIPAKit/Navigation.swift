@@ -293,7 +293,8 @@ extension UIKitGuest {
             if arg == 0 { navigation.loaded.remove(id) }
         case "setEdgesForExtendedLayout:": attributes[id,default:[:]]["edgesForExtendedLayout"] = arg & 15
         case "edgesForExtendedLayout": cpu.x[0] = attributes[id]?["edgesForExtendedLayout"] ?? 15
-        case "setExtendedLayoutIncludesOpaqueBars:", "setAutomaticallyAdjustsScrollViewInsets:",
+        case "isModalInPresentation": cpu.x[0] = attributes[id]?["setModalInPresentation:"] ?? 0
+        case "setModalInPresentation:", "setExtendedLayoutIncludesOpaqueBars:", "setAutomaticallyAdjustsScrollViewInsets:",
              "setHidesBottomBarWhenPushed:", "setDefinesPresentationContext:", "setProvidesPresentationContextTransitionStyle:",
              "setHidesBackButton:", "setHidesBackButton:animated:", "setLeftItemsSupplementBackButton:":
             let key = String(selector.prefix(while:{ $0 != ":" })) + ":"

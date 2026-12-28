@@ -89,6 +89,17 @@ extension UIKitGuest {
         }
     }
 
+    static func errorConstant(_ symbol:String) -> String? {
+        switch symbol {
+        case "_NSLocalizedDescriptionKey","_NSUnderlyingErrorKey": return String(symbol.dropFirst().dropLast(3))
+        case "_NSLocalizedFailureReasonErrorKey","_NSLocalizedRecoverySuggestionErrorKey",
+             "_NSLocalizedRecoveryOptionsErrorKey","_NSRecoveryAttempterErrorKey",
+             "_NSDebugDescriptionErrorKey","_NSHelpAnchorErrorKey","_NSFilePathErrorKey","_NSURLErrorKey":
+            return String(symbol.dropFirst().dropLast(8))
+        case "_NSStringEncodingErrorKey": return "NSStringEncodingErrorKey"
+        default: return nil
+        }
+    }
     static func fileSystemConstant(_ symbol:String) -> String? {
         switch symbol {
         case "_NSFileSystemSize", "_NSFileSystemFreeSize", "_NSFileSystemNodes",
@@ -103,7 +114,7 @@ extension UIKitGuest {
         let domain = try fields["domain"].map { try text($0) } ?? "NSError"
         var summary = "Error Domain=" + domain + " Code=" + String(code)
         if let info = fields["userInfo"], let values = collection.dictionaries[info],
-           let item = values["NSLocalizedDescription"] ?? values["NSLocalizedDescriptionKey"],
+           let item = values["sNSLocalizedDescription"] ?? values["NSLocalizedDescription"] ?? values["NSLocalizedDescriptionKey"],
            type(item) == "NSString" || type(item) == "NSMutableString" {
             let reason = try text(item)
             if localized { return reason }

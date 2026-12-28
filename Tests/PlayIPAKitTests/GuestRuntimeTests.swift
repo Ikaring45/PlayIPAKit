@@ -1715,6 +1715,29 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertTrue(try !g.compareGuest(format,check))
     }
 
+    func testSetEnumerationPassesStopImmediatelyAfterObject() throws {
+        var data = Data(count:32)
+        // Store the object, then signal stop via x2. Unordered sets have no index.
+        for var op:UInt32 in [0xf9001001,0x52800028,0x39000048,0xd65f03c0] {
+            withUnsafeBytes(of:&op) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        g.image.segments.append((4096,32,16))
+        let block = try cpu.reserve(40)
+        try cpu.write(block+16,4096,8)
+        for kind in ["NSSet","NSMutableSet","NSCountedSet"] {
+            let set = try g.make(kind)
+            g.collection.arrays[set] = [41,42,43]
+            try cpu.write(block+32,0,8)
+            XCTAssertTrue(try g.foundation("enumerateObjectsUsingBlock:",set,kind,block))
+            XCTAssertEqual(try cpu.read(block+32,8),41)
+            try cpu.write(block+32,0,8)
+            cpu.x[3] = block
+            XCTAssertTrue(try g.foundation("enumerateObjectsWithOptions:usingBlock:",set,kind,2))
+            XCTAssertEqual(try cpu.read(block+32,8),41)
+        }
+    }
+
     func testGuestCollectionBlockEnumeration() throws {
         var data = Data(count:32)
         // Save the first key/value pair then set the inout stop byte.

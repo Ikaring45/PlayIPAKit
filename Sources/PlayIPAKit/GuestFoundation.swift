@@ -2520,6 +2520,9 @@ extension UIKitGuest {
              ("NSArray","enumerateObjectsUsingBlock:"), ("NSMutableArray","enumerateObjectsUsingBlock:"),
              ("NSArray","enumerateObjectsWithOptions:usingBlock:"), ("NSMutableArray","enumerateObjectsWithOptions:usingBlock:"),
              ("NSOrderedSet","enumerateObjectsUsingBlock:"), ("NSMutableOrderedSet","enumerateObjectsUsingBlock:"),
+             ("NSSet","enumerateObjectsUsingBlock:"), ("NSMutableSet","enumerateObjectsUsingBlock:"),
+             ("NSSet","enumerateObjectsWithOptions:usingBlock:"), ("NSMutableSet","enumerateObjectsWithOptions:usingBlock:"),
+             ("NSCountedSet","enumerateObjectsUsingBlock:"), ("NSCountedSet","enumerateObjectsWithOptions:usingBlock:"),
              ("NSEnumerator","countByEnumeratingWithState:objects:count:"),
              ("NSMapTable","countByEnumeratingWithState:objects:count:"),
              ("NSDictionary","keysSortedByValueUsingSelector:"), ("NSMutableDictionary","keysSortedByValueUsingSelector:"),
@@ -2603,15 +2606,17 @@ extension UIKitGuest {
                 let entry = try cpu.read(block &+ 16,8), stop = try cpu.reserve(1)
                 try cpu.write(stop,0,1)
                 let dict = collection.dictionaries[object]
+                let unordered = kind == "NSSet" || kind == "NSMutableSet" || kind == "NSCountedSet"
                 for i in items.indices {
-                    let index = options & 2 != 0 ? items.count-1-i : i
+                    let index = !unordered && options & 2 != 0 ? items.count-1-i : i
                     let item = items[index]
                     var value = index
                     if kind.hasSuffix("Dictionary") {
                         guard let objectValue = try dict?[key(item)] else { throw Stop("辞書要素の不整合") }
                         value = objectValue
                     }
-                    try runBlockHelper(entry,block,item,value,stop)
+                    if unordered { try runBlockHelper(entry,block,item,stop) }
+                    else { try runBlockHelper(entry,block,item,value,stop) }
                     if try cpu.read(stop,1) != 0 { break }
                 }
                 return true

@@ -5,6 +5,7 @@ extension UIKitGuest {
     struct Collections {
         var rgba = [Int:[Double]]()
         var expressions = [Int:NSRegularExpression]()
+        var matches = [Int:[NSRange]]()
         var indexSets = [Int:IndexSet]()
         var characterSets = [Int:CharacterSet]()
         var timeZones = [Int:TimeZone]()
@@ -672,7 +673,17 @@ extension UIKitGuest {
             }
         case ("NSRegularExpression","pattern"): cpu.x[0] = try property(collection.expressions[object]?.pattern)
         case ("NSRegularExpression","copy"), ("NSRegularExpression","copyWithZone:"): cpu.x[0] = object
-        case ("NSRegularExpression","numberOfMatchesInString:options:range:"),
+        case ("NSTextCheckingResult","numberOfRanges"), ("NSTextCheckingResult","range"),
+             ("NSTextCheckingResult","rangeAtIndex:"):
+            guard let ranges = collection.matches[object] else { throw Stop("一致結果がありません") }
+            if selector == "numberOfRanges" { cpu.x[0] = ranges.count; return true }
+            let index = selector == "range" ? 0 : arg
+            guard ranges.indices.contains(index) else { throw Stop("キャプチャの範囲外") }
+            cpu.x[0] = ranges[index].location
+            cpu.x[1] = ranges[index].length
+        case ("NSRegularExpression","matchesInString:options:range:"),
+             ("NSRegularExpression","firstMatchInString:options:range:"),
+             ("NSRegularExpression","numberOfMatchesInString:options:range:"),
              ("NSRegularExpression","rangeOfFirstMatchInString:options:range:"):
             let value = try text(arg)
             let r = NSRange(location:cpu.x[4],length:cpu.x[5])
@@ -680,17 +691,43 @@ extension UIKitGuest {
                   r.length <= 4096, r.location <= value.utf16.count-r.length, (0...31).contains(second) else { throw Stop("検索範囲外") }
             let deadline = ProcessInfo.processInfo.systemUptime + 0.05
             var expired = false, first = NSRange(location:NSNotFound,length:0), count = 0
-            let onlyFirst = selector.hasPrefix("range")
+            let single = selector.hasPrefix("first")
+            let onlyFirst = single || selector.hasPrefix("range")
+            let collect = single || selector.hasPrefix("matches")
+            var captures = [[NSRange]](), rangeCount = 0, overLimit = false
             expression.enumerateMatches(in:value,options:.init(rawValue:UInt(second)|1),range:r) { result,_,stop in
                 if ProcessInfo.processInfo.systemUptime > deadline { expired = true; stop.pointee = true; return }
                 guard let result else { return }
                 if count == 0 { first = result.range }
+                if collect {
+                    guard count < 1024, result.numberOfRanges <= 4096 - rangeCount else {
+                        overLimit = true; stop.pointee = true; return
+                    }
+                    rangeCount += result.numberOfRanges
+                    captures.append((0..<result.numberOfRanges).map { result.range(at:$0) })
+                }
                 count += 1
                 if onlyFirst { stop.pointee = true }
             }
             guard !expired else { throw Stop("正規表現の時間上限") }
-            cpu.x[0] = onlyFirst ? first.location : count
-            if onlyFirst { cpu.x[1] = first.length }
+            if collect {
+                guard !overLimit else { throw Stop("正規表現の一致結果の上限") }
+                try charge(rangeCount + captures.count)
+                let results = try captures.map { ranges -> Int in
+                    let ref = try make("NSTextCheckingResult")
+                    collection.matches[ref] = ranges
+                    return ref
+                }
+                if single { cpu.x[0] = results.first ?? 0 }
+                else {
+                    let array = try make("NSArray")
+                    collection.arrays[array] = results
+                    cpu.x[0] = array
+                }
+            } else {
+                cpu.x[0] = onlyFirst ? first.location : count
+                if onlyFirst { cpu.x[1] = first.length }
+            }
         case ("NSError","description"), ("NSError","localizedDescription"):
             cpu.x[0] = try property(guestErrorDescription(object,localized:selector == "localizedDescription"))
         case ("NSError","code"):
@@ -2690,6 +2727,7 @@ extension UIKitGuest {
             cpu.x[0] = processInfo
         // A virtual single-core device without power or thermal throttling.
         case ("NSProcessInfo","thermalState"), ("NSProcessInfo","isLowPowerModeEnabled"): cpu.x[0] = 0
+        case ("NSProcessInfo","processIdentifier"): try dispatch("_getpid")
         case ("NSProcessInfo","physicalMemory"): cpu.x[0] = cpu.heapLimit
         case ("NSProcessInfo","processorCount"), ("NSProcessInfo","activeProcessorCount"): cpu.x[0] = 1
         case ("NSProcessInfo","operatingSystemVersion"):

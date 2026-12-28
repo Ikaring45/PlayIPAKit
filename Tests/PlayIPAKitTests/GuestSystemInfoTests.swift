@@ -3,6 +3,17 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestSystemInfoTests: XCTestCase {
+    func testProcessInfoReturnsTheSameVirtualIdentifierAsGetpid() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        try g.dispatch("_getpid")
+        let pid = g.cpu.x[0]
+        XCTAssertEqual(pid,1)
+        XCTAssertTrue(try g.foundation("processInfo",0,"NSProcessInfo",0))
+        let info = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("processIdentifier",info,"NSProcessInfo",0))
+        XCTAssertEqual(g.cpu.x[0],pid)
+    }
+
     func testGuestDirectoryCreationAndStat() throws {
         let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
         let output = try cpu.reserve(152)

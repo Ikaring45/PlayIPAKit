@@ -11,7 +11,7 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.24.0 以降を選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.24.1 以降を選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 
@@ -76,9 +76,14 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 - `performSelector:onThread:withObject:waitUntilDone:` はゲストのメインスレッドと共通バックグラウンドスレッドへの転送に対応します。個々の pthread への非同期転送には対応していません。
 - `SKPaymentQueue` はゲスト内の空の取引一覧と監視登録だけを扱います。購入機能は無効です。
 
+### 0.24.1 の追加対応
+
+- 正規表現で全件または最初の一致を検索し、NSTextCheckingResult からグループごとの UTF-16 範囲を取得できます。一致結果の数、保存する範囲の数、処理時間に上限があります。
+- NSProcessInfo が返すプロセス番号はゲストの getpid と同じです。ホストのプロセス番号は渡しません。
+
 ### POST の動作確認
 
-[Post.ipa](https://github.com/Ikaring45/PlayIPAKit/releases/download/0.24.0/Post.ipa) を取り込み、地球儀ボタンで `httpbin.org` だけを指定します。[サンプル](Examples/Post.m) は固定の15バイト `PlayIPAKit echo` を HTTPS で送信し、返された JSON に同じ値があるかを調べます。実行には外部サービスを使用します。
+[Post.ipa](https://github.com/Ikaring45/PlayIPAKit/releases/download/0.24.1/Post.ipa) を取り込み、地球儀ボタンで `httpbin.org` だけを指定します。[サンプル](Examples/Post.m) は固定の15バイト `PlayIPAKit echo` を HTTPS で送信し、返された JSON に同じ値があるかを調べます。実行には外部サービスを使用します。
 
 | 起動方法 | サンプルの表示 |
 | --- | --- |
@@ -88,7 +93,7 @@ Prism 以外は Examples 内の UIKit または SwiftUI アプリを iPhoneOS SD
 
 ## 外部通信と音声形式
 
-1. [Network.ipa](https://github.com/Ikaring45/PlayIPAKit/releases/download/0.24.0/Network.ipa) を追加し、まず「実行」を押します。通信は既定で無効です。画面に「HTTPS offline」「HTTP offline」と表示されます。
+1. [Network.ipa](https://github.com/Ikaring45/PlayIPAKit/releases/download/0.24.1/Network.ipa) を追加し、まず「実行」を押します。通信は既定で無効です。画面に「HTTPS offline」「HTTP offline」と表示されます。
 2. 画面を閉じ、同じアプリの地球儀ボタンを押します。許可先に `example.com` と入力し「許可して実行」を押してください。許可はその画面のセッションだけに適用されます。次の通常起動はオフラインに戻ります。
 3. [自作サンプル](Examples/Network.m) は HTTPS と HTTP でそれぞれページを要求します。ステータスが200で本文に指定のタイトルがあるときだけ、ゲストの完了ブロックが「Example Domain」と実際の受信バイト数を表示します。サイトの応答は変わることがあります。リダイレクト、通信エラー、[ATS](https://developer.apple.com/documentation/security/preventing-insecure-network-connections) による iOS の平文 HTTP 拒否は別々に表示します。
 

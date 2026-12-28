@@ -40,6 +40,7 @@ final class SwiftUIRuntime {
     var conformance: Int?
     var objectArrayCapacity = [Int:Int]()
     var arrayMetadata = 0, anyArrayMetadata = 0
+    var stringArrayType = 0, stringArrayStorage = 0
     var objectArrayTypes = Set<Int>()
     var guestObjectArrays = [Int:(metadata:Int,limit:Int)]()
     var foreignTypes = [Int:Int]()
@@ -349,6 +350,16 @@ extension UIKitGuest {
             }
             if let shape = try? weakShape(x[0],length:x[1]) {
                 cpu.x[0] = try weakMetadata(shape)
+                return true
+            }
+            if x[1] == 6, (try? image.string(image.offset(x[0]),limit:6)) == "SaySSG" {
+                if ui.stringArrayType == 0 {
+                    let storage = try make("Swift.Array<String>.Type")
+                    try installWitnesses(storage,optional:false)
+                    try cpu.write(storage+8,0x200,8)
+                    ui.stringArrayType = storage+8
+                }
+                cpu.x[0] = ui.stringArrayType
                 return true
             }
             // Guest-only storage for opaque values during WindowGroup construction.
@@ -1051,6 +1062,34 @@ extension UIKitGuest {
         try cpu.write(p+16,elements.count,8)
         try cpu.write(p+24,elements.count << 1,8)
         for (i,object) in elements.enumerated() { try bridgeObject(object,into:p+32+i*32) }
+        return p
+    }
+
+    // A [String] buffer contains two words per element. Only publish the
+    // result after all Objective-C elements have passed the conditional cast.
+    func importStringArray(_ source:Int) throws -> Int? {
+        let kind = type(source)
+        guard ["NSArray","NSMutableArray","NSConstantArray"].contains(kind) else { return nil }
+        if kind == "NSConstantArray", collection.arrays[source] == nil {
+            _ = try foundation("count",source,kind,0)
+        }
+        let elements = collection.arrays[source] ?? []
+        guard elements.count <= 4096 else { throw Stop("Swift 配列の要素数の上限") }
+        guard elements.allSatisfy({ ["NSString","NSMutableString","NSConstantString"].contains(type($0)) }) else { return nil }
+        if elements.isEmpty, let empty = image.imports.first(where:{
+            $0.value == "__swiftEmptyArrayStorage" && $0.key >= cpu.heapBase
+        })?.key { return empty }
+        if ui.stringArrayStorage == 0 { ui.stringArrayStorage = try make("Swift.StringArray.Storage") }
+        let p = try cpu.reserve(32+elements.count*16)
+        try cpu.write(p,ui.stringArrayStorage,8)
+        try cpu.write(p+8,3,8)
+        try cpu.write(p+16,elements.count,8)
+        try cpu.write(p+24,elements.count << 1,8)
+        for (i,ref) in elements.enumerated() {
+            let (lo,hi) = try encodeString(text(ref))
+            try cpu.write(p+32+16*i,lo,8)
+            try cpu.write(p+40+16*i,hi,8)
+        }
         return p
     }
 

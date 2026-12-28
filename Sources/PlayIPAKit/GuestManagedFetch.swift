@@ -111,6 +111,7 @@ extension UIKitGuest {
             let ref = try registerRecord(name,id,row:row.id)
             managed.records[ref]?.values = values
             managed.records[ref]?.original = values
+            managed.records[ref]?.storedPayload = row.payload
             results.append(ref)
         }
         return results

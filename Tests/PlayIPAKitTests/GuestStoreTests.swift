@@ -34,6 +34,57 @@ final class GuestStoreTests: XCTestCase {
         XCTAssertThrowsError(try db.saveModel(path,rows:[],deleted:[id]))
     }
 
+    func testRootContextsRejectStaleUpdatesAndDeletesWithoutLosingEdits() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        try g.sql.attachModel(path,hashes:hashes,readOnly:false)
+        let coordinator = try g.make("NSPersistentStoreCoordinator")
+        let store = try g.make("NSPersistentStore"), model = try g.make("NSManagedObjectModel")
+        g.managed.stores[store] = .init(path:path,coordinator:coordinator,readOnly:false)
+        g.managed.coordinators[coordinator] = store
+        g.attributes[coordinator] = ["managedObjectModel":model]
+        g.managed.schemas[model] = ["Record":.init(className:"NSManagedObject",fields:[
+            "title":.init(type:700,optional:false)
+        ])]
+        func context() throws -> Int {
+            let ref = try g.make("NSManagedObjectContext")
+            g.managed.contexts[ref] = .init()
+            g.attributes[ref] = ["persistentStoreCoordinator":coordinator]
+            return ref
+        }
+        func fetch(_ id:Int) throws -> Int {
+            let state = try XCTUnwrap(g.managed.contexts[id])
+            let refs = try g.fetchManaged(id,state,.init(name:"Record"))
+            return try XCTUnwrap(refs.first)
+        }
+        func save(_ id:Int,_ expected:Int) throws {
+            let slot = try g.cpu.reserve(8)
+            XCTAssertTrue(try g.contextMessage("save:",id,slot))
+            XCTAssertEqual(g.cpu.x[0],expected)
+            if expected == 0 { XCTAssertEqual(g.type(try g.cpu.read(slot,8)),"NSError") }
+        }
+        let writer = try context(), editor = try context()
+        let first = try g.registerRecord("Record",writer)
+        g.managed.records[first]?.values["title"] = try g.modelText("first")
+        try save(writer,1)
+        let stale = try fetch(editor)
+        g.managed.records[stale]?.values["title"] = try g.modelText("pending")
+        for title in ["second","third"] {
+            g.managed.records[first]?.values["title"] = try g.modelText(title)
+            try save(writer,1)
+        }
+        XCTAssertEqual(try fetch(editor),stale)
+        try save(editor,0)
+        let local = try XCTUnwrap(g.managed.records[stale])
+        XCTAssertTrue(local.changed)
+        XCTAssertEqual(try g.text(XCTUnwrap(local.values["title"])),"pending")
+        XCTAssertTrue(try g.contextMessage("deleteObject:",editor,stale))
+        try save(editor,0)
+        XCTAssertTrue(local.deleted)
+        XCTAssertTrue(try g.contextMessage("reset",editor,0))
+        let current = try fetch(editor)
+        XCTAssertEqual(try g.text(XCTUnwrap(g.managed.records[current]?.values["title"])),"third")
+    }
+
     func testStoreReattachmentChecksVersionAndIsolatesSessions() throws {
         let db = GuestSQLite(), other = GuestSQLite()
         let saved = try row(0,"Original",7)

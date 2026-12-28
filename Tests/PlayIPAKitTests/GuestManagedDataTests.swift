@@ -4,7 +4,7 @@ import XCTest
 
 final class GuestManagedDataTests: XCTestCase {
     // Integer references stand in for UIDs in this synthetic keyed archive.
-    private func resources() throws -> [String:Data] {
+    private func resources(rankType:Int = 300) throws -> [String:Data] {
         let index:[String:Any] = [
             "NSManagedObjectModel_CurrentVersionName":"Demo1",
             "NSManagedObjectModel_VersionHashes":["Demo1":["Note":Data(repeating:17,count:32)]]
@@ -14,7 +14,7 @@ final class GuestManagedDataTests: XCTestCase {
             ["NSEntityName":3,"NSClassNameForEntity":5,"NSProperties":6],"Sample.Note",
             ["NS.keys":[7,8],"NS.objects":[9,10]],"title","rank",
             ["NSPropertyName":7,"NSAttributeType":700,"NSIsOptional":true] as [String:Any],
-            ["NSPropertyName":8,"NSAttributeType":300,"NSIsOptional":true] as [String:Any],
+            ["NSPropertyName":8,"NSAttributeType":rankType,"NSIsOptional":true] as [String:Any],
             ["$classname":"NSManagedObjectModel"],["$classname":"NSEntityDescription"]
         ]
         let model:[String:Any] = ["$archiver":"NSKeyedArchiver","$top":["root":1],"$objects":objects]
@@ -46,9 +46,9 @@ final class GuestManagedDataTests: XCTestCase {
         return cpu.x[0]
     }
 
-    private func setupStore() throws -> (UIKitGuest,Int,Int) {
+    private func setupStore(rankType:Int = 300) throws -> (UIKitGuest,Int,Int) {
         let g = try UIKitGuest(MachImage(Data(count:32)),info:["CFBundleExecutable":"Sample"])
-        g.collection.bundles = try resources()
+        g.collection.bundles = try resources(rankType:rankType)
         let bundle = try send(g,0,"mainBundle",kind:"NSBundle")
         let url = try send(g,bundle,"URLForResource:withExtension:",g.modelText("Demo"),g.modelText("momd"))
         let model = try send(g,g.make("NSManagedObjectModel"),"initWithContentsOfURL:",url)
@@ -172,6 +172,61 @@ final class GuestManagedDataTests: XCTestCase {
         XCTAssertEqual(try page.map { try g.text(send(g,$0,"title")) },["row-3"])
         try send(g,query,"setFetchOffset:",3)
         XCTAssertEqual(try fetch(g,reader,query),[])
+    }
+
+    private func real(_ g:UIKitGuest,_ value:Double) throws -> Int {
+        g.cpu.fp[0] = Int(truncatingIfNeeded:value.bitPattern)
+        return try send(g,0,"numberWithDouble:",kind:"NSNumber")
+    }
+
+    func testManagedFetchPreservesFractionalSortAndPredicateAfterSave() throws {
+        let (g,coordinator,_) = try setupStore(rankType:500)
+        let writer = try context(g,coordinator)
+        for (title,rank) in [("high",1.8),("low",1.2)] {
+            let row = try insert(g,writer,title,0)
+            try send(g,row,"setRank:",real(g,rank))
+        }
+        XCTAssertEqual(try send(g,writer,"save:",0),1)
+        let reader = try context(g,coordinator), query = try request(g)
+        let sort = try send(g,0,"sortDescriptorWithKey:ascending:",g.modelText("rank"),1,kind:"NSSortDescriptor")
+        try send(g,query,"setSortDescriptors:",g.modelList([sort]))
+        let ordered = try fetch(g,reader,query)
+        XCTAssertEqual(try ordered.map { try g.text(send(g,$0,"title")) },["low","high"])
+        let predicate = try g.make("NSPredicate")
+        g.collection.predicates[predicate] = .init(key:"rank",operation:">",reference:try real(g,1.5))
+        try send(g,query,"setPredicate:",predicate)
+        let filtered = try fetch(g,reader,query)
+        XCTAssertEqual(try filtered.map { try g.text(send(g,$0,"title")) },["high"])
+    }
+
+    func testMixedRealAndIntegerComparisonsPreservePrecisionAndSign() throws {
+        let (g,_,_) = try setupStore()
+        let boundary = 1 << 53
+        let a = try send(g,0,"numberWithLongLong:",boundary,kind:"NSNumber")
+        let b = try send(g,0,"numberWithLongLong:",boundary+1,kind:"NSNumber")
+        let x = try real(g,Double(boundary))
+        XCTAssertTrue(try g.compareGuest(a,.init(key:nil,operation:"<",reference:b)))
+        XCTAssertTrue(try g.compareGuest(a,.init(key:nil,operation:"==",reference:x)))
+        XCTAssertTrue(try g.compareGuest(b,.init(key:nil,operation:">",reference:x)))
+        XCTAssertTrue(try g.compareGuest(x,.init(key:nil,operation:"<",reference:b)))
+        let negative = try send(g,0,"numberWithLongLong:",-1,kind:"NSNumber")
+        XCTAssertTrue(try g.compareGuest(real(g,-1.25),.init(key:nil,operation:"<",reference:negative)))
+        let maximum = try send(g,0,"numberWithLongLong:",Int.max,kind:"NSNumber")
+        XCTAssertTrue(try g.compareGuest(real(g,Double(Int.max)),.init(key:nil,operation:">",reference:maximum)))
+    }
+
+    func testNonfiniteManagedValuesCannotFallBackToIntegerProjection() throws {
+        let (g,coordinator,_) = try setupStore(rankType:500)
+        let writer = try context(g,coordinator)
+        let row = try insert(g,writer,"invalid",0)
+        let value = try real(g,1.5)
+        try send(g,row,"setRank:",value)
+        for invalid in [Double.nan,Double.infinity,-Double.infinity] {
+            g.collection.floating[value] = invalid
+            XCTAssertEqual(try send(g,writer,"save:",0),0)
+            XCTAssertThrowsError(try g.compareGuest(value,.init(key:nil,operation:"==",reference:value)))
+        }
+        XCTAssertEqual(try fetch(g,context(g,coordinator),request(g)),[])
     }
 
     func testChildContextChangesReachIndependentReadersOnlyAfterParentSave() throws {

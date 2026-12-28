@@ -3,6 +3,43 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestAnyArrayTests: XCTestCase {
+    func testConditionalStringArrayCastValidatesEveryElementAndWritesPairs() throws {
+        let bytes = Data(count:32)+Data("SaySSG".utf8)+Data(count:24)
+        let g = try UIKitGuest(MachImage(bytes))
+        g.image.segments.append((4096,32,32))
+        g.image.imports[5000] = "_$sypN"
+        g.cpu.x[0] = 4096
+        g.cpu.x[1] = 6
+        try g.dispatch("_swift_getTypeByMangledNameInContext2")
+        let target = g.cpu.x[0], src = try g.cpu.reserve(32), dst = try g.cpu.reserve(8)
+        let array = try g.make("NSArray"), a = try g.make("NSString"), b = try g.make("NSString")
+        g.stringValues[a] = "short"
+        g.stringValues[b] = "長い文字列の確認"
+        try g.bridgeObject(array,into:src)
+        func cast(_ flags:Int = 6) throws -> Int {
+            g.cpu.x[0] = dst
+            g.cpu.x[1] = src
+            g.cpu.x[2] = 5000
+            g.cpu.x[3] = target
+            g.cpu.x[4] = flags
+            try g.dispatch("_swift_dynamicCast")
+            return g.cpu.x[0]
+        }
+        g.collection.arrays[array] = [a,b]
+        XCTAssertEqual(try cast(),1)
+        let buffer = try g.cpu.read(dst,8)
+        XCTAssertEqual(try g.cpu.read(buffer+16,8),2)
+        XCTAssertEqual(try g.swiftString(g.cpu.read(buffer+32,8),g.cpu.read(buffer+40,8)),"short")
+        XCTAssertEqual(try g.swiftString(g.cpu.read(buffer+48,8),g.cpu.read(buffer+56,8)),"長い文字列の確認")
+        g.collection.arrays[array] = [a,try g.make("NSNumber")]
+        XCTAssertEqual(try cast(),0)
+        XCTAssertEqual(try g.cpu.read(dst,8),buffer)
+        XCTAssertThrowsError(try cast(7))
+        g.collection.arrays[array] = []
+        XCTAssertEqual(try cast(),1)
+        XCTAssertEqual(try g.cpu.read(g.cpu.read(dst,8)+16,8),0)
+    }
+
     func testCountedSetEnumeratesDistinctObjectsAndTracksRepeatedAdds() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let array = try g.make("NSArray")

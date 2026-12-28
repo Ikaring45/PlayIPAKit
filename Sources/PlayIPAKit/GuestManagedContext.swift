@@ -127,6 +127,7 @@ extension UIKitGuest {
     }
 
     private func persistedValue(_ ref:Int,_ typeCode:Int) throws -> GuestManagedData.Value {
+        guard collection.floating[ref]?.isFinite != false else { throw Stop("モデルの数値が不正です") }
         switch typeCode {
         case 100,200,300,800:
             if let n = try numberValue(ref) {
@@ -134,7 +135,7 @@ extension UIKitGuest {
                 return .integer(typeCode == 800 ? (n == 0 ? 0 : 1) : n)
             }
         case 400,500,600:
-            if let n = collection.floating[ref], n.isFinite { return .real(n) }
+            if let n = collection.floating[ref] { return .real(n) }
             if let n = try numberValue(ref) { return .real(Double(n)) }
         case 700:
             if type(ref).hasSuffix("String") { return .string(try text(ref)) }
@@ -202,9 +203,14 @@ extension UIKitGuest {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         var rows = [GuestSQLite.ModelRow](), saved = [GuestManagedData.Record]()
+        var originals = [Int:GuestSQLite.ModelRow]()
         var deleted = [Int](), size = 0
         for ref in changed {
             guard let record = managed.records[ref], let entity = schema[record.entity] else { throw Stop("エンティティが不正です") }
+            if record.row > 0 {
+                guard let payload = record.storedPayload else { throw Stop("保存済みの行情報がありません") }
+                originals[record.row] = .init(id:record.row,entity:record.entity,payload:payload)
+            }
             if record.deleted {
                 if record.row != 0 { deleted.append(record.row) }
                 continue
@@ -234,9 +240,10 @@ extension UIKitGuest {
             try saveIntoParent(parent,changed:changed,state:state)
             return
         }
-        let ids = try sql.saveModel(store.path,rows:rows,deleted:deleted)
-        for (record,row) in zip(saved,ids) {
-            record.row = row
+        let ids = try sql.saveModel(store.path,rows:rows,deleted:deleted,originals:originals)
+        for (i,record) in saved.enumerated() {
+            record.row = ids[i]
+            record.storedPayload = rows[i].payload
             record.original = record.values
         }
         for ref in changed {

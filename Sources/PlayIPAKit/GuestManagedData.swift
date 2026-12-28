@@ -21,6 +21,9 @@ final class GuestManagedData {
         var row:Int
         var values = [String:Int]()
         var original = [String:Int]()
+        // Keep the exact bytes from the last root fetch or successful save.
+        // Re-encoding a dictionary need not reproduce the same plist bytes.
+        var storedPayload:Data?
         var deleted = false
         var changed:Bool { row == 0 || deleted || original != values }
         init(_ entity:String,_ context:Int,row:Int = 0) {

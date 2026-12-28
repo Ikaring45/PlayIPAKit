@@ -3,6 +3,31 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestSortedKeysTests: XCTestCase {
+    func testExtensionAndDataReadsRemainInGuestDirectory() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let path = try g.modelText("/App/Library/Cache/name"), ext = try g.modelText("plist")
+        XCTAssertTrue(try g.foundation("fileURLWithPath:",0,"NSURL",path))
+        let base = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("URLByAppendingPathExtension:",base,"NSURL",ext))
+        let url = g.cpu.x[0], name = "/App/Library/Cache/name.plist"
+        XCTAssertEqual(g.collection.filePaths[url],name)
+        XCTAssertEqual(g.collection.filePaths[base],"/App/Library/Cache/name")
+        XCTAssertTrue(try g.foundation("URLByAppendingPathExtension:",base,"NSURL",g.modelText("../invalid")))
+        XCTAssertEqual(g.cpu.x[0],0)
+        let slot = try g.cpu.reserve(8)
+        g.cpu.x[3] = 1
+        g.cpu.x[4] = slot
+        let read = "dataWithContentsOfURL:options:error:"
+        XCTAssertTrue(try g.foundation(read,0,"NSData",url))
+        XCTAssertEqual(g.cpu.x[0],0)
+        XCTAssertEqual(g.attributes[try g.cpu.read(slot,8)]?["code"],260)
+        try g.cpu.write(slot,0,8)
+        g.collection.files[name] = Data([0,10,255])
+        XCTAssertTrue(try g.foundation(read,0,"NSData",url))
+        XCTAssertEqual(g.collection.data[g.cpu.x[0]],Data([0,10,255]))
+        XCTAssertEqual(try g.cpu.read(slot,8),0)
+    }
+
     func testNowReturnsCurrentDateIndependentOfFloatingPointArguments() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let before = Date().timeIntervalSinceReferenceDate

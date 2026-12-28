@@ -100,6 +100,19 @@ extension UIKitGuest {
         if left == 0 || right == 0 {
             return ["=","==","!=","<>"].contains(comparison.operation) && test(left,right)
         }
+        // NSNumber stores both a real value and an integer projection. Compare
+        // the real first, keeping mixed comparisons exact even beyond 2^53.
+        func realOrder(_ real:Double,_ integer:Int) -> Int {
+            guard let whole = Int(exactly:real.rounded(.towardZero)) else { return real < 0 ? -1 : 1 }
+            if whole != integer { return whole < integer ? -1 : 1 }
+            if real.rounded(.towardZero) == real { return 0 }
+            return real < 0 ? -1 : 1
+        }
+        let x = collection.floating[left], y = collection.floating[right]
+        guard x?.isFinite != false, y?.isFinite != false else { throw Stop("比較する数値が不正です") }
+        if let x, let y { return test(x,y) }
+        if let x, let b = try numberValue(right) { return test(realOrder(x,b),0) }
+        if let y, let a = try numberValue(left) { return test(0,realOrder(y,a)) }
         if let a = try numberValue(left), let b = try numberValue(right) { return test(a,b) }
         if type(left).hasSuffix("String"), type(right).hasSuffix("String") { return try test(text(left),text(right)) }
         if let a = collection.dates[left], let b = collection.dates[right] { return test(a,b) }

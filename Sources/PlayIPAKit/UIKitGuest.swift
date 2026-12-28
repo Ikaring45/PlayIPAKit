@@ -1405,6 +1405,14 @@ final class UIKitGuest {
             else { throw Stop("未対応の Swift キャスト元") }
             let object = try cpu.read(source,8)
             guard object != 0, type(object) != "?" || isStableBlock(object) else { throw Stop("Swift キャスト元が無効です") }
+            if target != 0, target == ui.stringArrayType {
+                if let buffer = try importStringArray(object) {
+                    try cpu.write(id,buffer,8)
+                    cpu.x[0] = 1
+                } else if flags & 1 != 0 { throw Stop("Swift の強制キャストに失敗しました") }
+                else { cpu.x[0] = 0 }
+                return
+            }
             let success:Bool
             if let proto = ui.swiftProtocols[target] {
                 let metadata = try guestObjectType(object)
@@ -1532,6 +1540,9 @@ final class UIKitGuest {
                 guard let empty = image.imports.first(where:{ $0.value == "__swiftEmptyDictionarySingleton" && $0.key >= cpu.heapBase })?.key
                 else { throw Stop("空の Swift 辞書がありません") }
                 cpu.x[0] = empty
+            } else if image.imports[cpu.x[1]] == "_$sSSN", image.imports[arg] == "_$sypN",
+                      ui.dictionarySources[id].flatMap({ ui.dictionaries[$0]?.layout }) != .stringAny {
+                cpu.x[0] = try importStringDictionary(id)
             } else {
                 guard let source = ui.dictionarySources[id], let info = ui.dictionaries[source],
                       image.imports[arg] == "_$sypN",

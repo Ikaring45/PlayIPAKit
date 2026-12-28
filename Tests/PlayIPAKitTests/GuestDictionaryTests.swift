@@ -40,6 +40,69 @@ final class GuestDictionaryTests: XCTestCase {
         }
     }
 
+    private func imported(_ g:UIKitGuest,_ id:Int) throws -> Int {
+        g.image.imports[9000] = "_$sypN"
+        g.cpu.x[0] = id
+        g.cpu.x[1] = stringType
+        g.cpu.x[2] = 9000
+        try g.dispatch("_$sSD10FoundationE36_unconditionallyBridgeFromObjectiveCySDyxq_GSo12NSDictionaryCSgFZ")
+        return g.cpu.x[0]
+    }
+
+    func testFoundationDictionarySupportsSeededSwiftLookupAndCopiesValues() throws {
+        let g = try guest(), d = try g.make("NSMutableDictionary")
+        g.ui.dictionaryLayouts[strings] = nil
+        let kinds = ["NSNumber","NSString","NSArray","NSDictionary"]
+        var pairs = [String:Int]()
+        for i in 0..<95 {
+            let key = i == 0 ? "" : (i % 2 == 0 ? "設定の長いキー\(i)" : "key\(i)")
+            pairs["s"+key] = try g.make(kinds[i % kinds.count])
+        }
+        g.collection.dictionaries[d] = pairs
+        let p = try imported(g,d), (info,count) = try g.checkedDictionary(p)
+        g.collection.dictionaries[d] = [:]
+        XCTAssertEqual(info.layout,.stringAny)
+        XCTAssertEqual(count,pairs.count)
+        let storage = try g.cpu.reserve(96)
+        for (name,ref) in pairs {
+            let key = String(name.dropFirst()), pair = try g.encodeString(key)
+            g.cpu.x[0] = try g.cpu.read(p+40,8)
+            g.cpu.x[8] = storage
+            try g.dispatch("_$ss6HasherV5_seedABSi_tcfC")
+            g.cpu.x[0] = storage
+            g.cpu.x[1] = pair.0
+            g.cpu.x[2] = pair.1
+            try g.dispatch("_$sSS4hash4intoys6HasherVz_tF")
+            g.cpu.x[20] = storage
+            try g.dispatch("_$ss6HasherV8finalizeSiyF")
+            var found = 0
+            for delta in 0..<info.buckets {
+                let i = (g.cpu.x[0] &+ delta) & (info.buckets-1)
+                if try g.cpu.read(p+64+(i>>3),1) & (1 << (i&7)) == 0 { break }
+                let k = info.keys+16*i
+                if try g.swiftString(g.cpu.read(k,8),g.cpu.read(k+8,8)) == key {
+                    let v = info.values+32*i
+                    found = try g.objectiveCValue(at:v,metadata:g.cpu.read(v+24,8))
+                    break
+                }
+            }
+            XCTAssertEqual(found,ref)
+        }
+        let roundTrip = try bridge(g,p)
+        XCTAssertEqual(g.collection.dictionaries[roundTrip],pairs)
+        XCTAssertEqual(try imported(g,roundTrip),p)
+    }
+
+    func testFoundationDictionaryRejectsInvalidKeysNilValuesAndOverflow() throws {
+        let g = try guest(), d = try g.make("NSDictionary"), value = try g.make("NSNumber")
+        g.collection.dictionaries[d] = ["p123":value]
+        XCTAssertThrowsError(try imported(g,d))
+        g.collection.dictionaries[d] = ["skey":0]
+        XCTAssertThrowsError(try imported(g,d))
+        g.collection.dictionaries[d] = Dictionary(uniqueKeysWithValues:(0...4096).map { ("s"+String($0),value) })
+        XCTAssertThrowsError(try imported(g,d))
+    }
+
     func testNamedColorKeepsRenderingNameAndUsesUIColorMetadata() throws {
         let g = try guest()
         g.image.imports[9024] = "_OBJC_CLASS_$_UIColor"

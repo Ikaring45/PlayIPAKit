@@ -411,10 +411,20 @@ extension UIKitGuest {
             collection.dictionaries[ref] = values
             cpu.x[0] = ref
         case ("NSData","initWithContentsOfFile:"), ("NSData","dataWithContentsOfFile:"),
-             ("NSData","initWithContentsOfURL:"), ("NSData","dataWithContentsOfURL:"):
-            let path = try selector.hasSuffix("URL:") ? collection.filePaths[arg] : text(arg)
-            guard let path, path.hasPrefix("/App/") else { throw Stop("ゲスト領域外の読み込み") }
-            guard let bytes = collection.files[path] else { cpu.x[0] = 0; return true }
+             ("NSData","initWithContentsOfURL:"), ("NSData","dataWithContentsOfURL:"),
+             ("NSData","initWithContentsOfURL:options:error:"), ("NSData","dataWithContentsOfURL:options:error:"),
+             ("NSData","initWithContentsOfFile:options:error:"), ("NSData","dataWithContentsOfFile:options:error:"):
+            let withOptions = selector.hasSuffix("options:error:")
+            let path = try selector.contains("URL:") ? collection.filePaths[arg] : text(arg)
+            guard let path, path.hasPrefix("/App/"), !path.split(separator:"/").contains("..") else {
+                throw Stop("ゲスト領域外の読み込み")
+            }
+            // The guest already owns the bytes. Never map a host file.
+            if withOptions && second & ~3 != 0 { try reportFileSystemError(cpu.x[4],code:3328); return true }
+            guard let bytes = collection.files[path] else {
+                try reportFileSystemError(withOptions ? cpu.x[4] : 0,code:260)
+                return true
+            }
             let result = try selector.hasPrefix("init") ? object : make("NSData")
             collection.data[result] = bytes
             cpu.x[0] = result
@@ -701,6 +711,15 @@ extension UIKitGuest {
             cpu.x[0] = try property((path as NSString).lastPathComponent)
         case ("NSURL","path"):
             cpu.x[0] = try property(collection.filePaths[object] ?? collection.urls[object]?.path)
+        case ("NSURL","URLByAppendingPathExtension:"):
+            guard let path = collection.filePaths[object] else { throw Stop("ゲストのファイル URL がありません") }
+            let suffix = try text(arg)
+            guard !suffix.contains("/"), !suffix.contains("\\"), !suffix.utf8.contains(0),
+                  let result = (path as NSString).appendingPathExtension(suffix) else {
+                cpu.x[0] = 0
+                return true
+            }
+            cpu.x[0] = try fileURL(result)
         case ("NSURL","URLByAppendingPathComponent:"), ("NSURL","URLByAppendingPathComponent:isDirectory:"):
             guard let base = collection.filePaths[object] else { throw Stop("ゲストのファイル URL がありません") }
             cpu.x[0] = try fileURL(base + "/" + text(arg))

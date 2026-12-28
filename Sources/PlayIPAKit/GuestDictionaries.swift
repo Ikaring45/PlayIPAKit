@@ -175,6 +175,47 @@ extension UIKitGuest {
         } else { return value }
     }
 
+    // Materialize a new table when the source belongs to Foundation. Guest
+    // specialized lookups use Hasher.init(_seed:), String.hash(into:) and
+    // linear probing. Use the same seed convention as SwiftUIRuntime.
+    func importStringDictionary(_ id:Int) throws -> Int {
+        guard let entries = collection.dictionaries[id], (1...4096).contains(entries.count),
+              entries.allSatisfy({ $0.key.first == "s" && $0.value != 0 }) else {
+            throw Stop("Swift 辞書に変換できないキーまたは値です")
+        }
+        let metadata:Int
+        if let existing = ui.dictionaryLayouts.first(where:{ $0.value == .stringAny }) {
+            metadata = existing.key
+        } else {
+            let storage = try make("Swift._DictionaryStorage<String, Any>")
+            metadata = storage+8
+            try installWitnesses(storage,optional:false)
+            try cpu.write(metadata,metadata,8)
+            ui.dictionaryLayouts[metadata] = .stringAny
+        }
+        let p = try allocateDictionary(metadata,capacity:entries.count)
+        let (info,_) = try checkedDictionary(p)
+        let seed = try cpu.read(p+40,8), mask = info.buckets-1
+        for (name,object) in entries {
+            let key = String(name.dropFirst())
+            var hasher = Hasher()
+            if seed != 0 { hasher.combine(seed) }
+            key.hash(into:&hasher)
+            var bucket = hasher.finalize() & mask
+            while try cpu.read(p+64+(bucket>>3),1) & (1 << (bucket&7)) != 0 {
+                bucket = (bucket+1) & mask
+            }
+            let (lo,hi) = try encodeString(key)
+            try cpu.write(info.keys+bucket*16,lo,8)
+            try cpu.write(info.keys+bucket*16+8,hi,8)
+            try bridgeObject(object,into:info.values+bucket*32)
+            let byte = p+64+(bucket>>3)
+            try cpu.write(byte,cpu.read(byte,1) | (1 << (bucket&7)),1)
+        }
+        try cpu.write(p+16,entries.count,8)
+        return p
+    }
+
     func bridgeDictionary(_ p:Int) throws -> Int {
         var entries = [String:Int](), keys = [String:Int]()
         if image.imports[p] == "__swiftEmptyDictionarySingleton" {

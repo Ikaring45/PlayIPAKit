@@ -475,7 +475,7 @@ extension GuestSQLite {
         return rows
     }
 
-    func saveModel(_ path:String,rows:[ModelRow],deleted:[Int]) throws -> [Int] {
+    func saveModel(_ path:String,rows:[ModelRow],deleted:[Int],originals:[Int:ModelRow]? = nil) throws -> [Int] {
         let db = try modelDatabase(path)
         guard let hashes = db.modelHashes, rows.count <= 4096, deleted.count <= 4096-rows.count,
               deleted.allSatisfy({ $0 > 0 }), Set(deleted).count == deleted.count else {
@@ -492,6 +492,21 @@ extension GuestSQLite {
         }
         var ids = rows.map { $0.id }
         try modelTransaction(db) {
+            // BEGIN IMMEDIATE keeps these snapshots valid until COMMIT.
+            // Only managed contexts supply them. Never refresh an existing
+            // object's snapshot on refetch while its local edits are pending.
+            if let originals {
+                for id in seen {
+                    guard let old = originals[id], old.id == id, old.entity.utf8.count <= 512,
+                          hashes[old.entity] != nil, (1...524288).contains(old.payload.count) else {
+                        throw Stop("保存済みの行情報が不正です")
+                    }
+                    var matches = false
+                    try modelSQL(db,"SELECT 1 FROM main.PlayIPARows WHERE id=?1 AND entity=?2 AND payload=?3",
+                                 [.id(id),.text(old.entity),.blob(old.payload)]) { _ in matches = true }
+                    guard matches else { throw Stop("別のコンテキストで行が変更されました") }
+                }
+            }
             for id in deleted {
                 try modelSQL(db,"DELETE FROM main.PlayIPARows WHERE id=?1",[.id(id)])
                 guard sqlite3_changes(db.db) == 1 else { throw Stop("モデルの削除対象がありません") }

@@ -106,4 +106,54 @@ final class GuestSemaphoreTests: XCTestCase {
         XCTAssertEqual(try invoke(g,"wait",semaphore),0)
         XCTAssertNotEqual(try invoke(g,"wait",semaphore),0)
     }
+
+    private func mach(_ g:UIKitGuest,_ symbol:String,_ args:Int...) throws -> Int {
+        for (index,value) in args.enumerated() { g.cpu.x[index] = value }
+        try g.dispatch(symbol)
+        return g.cpu.x[0]
+    }
+
+    func testMachSemaphoreUsesSendRightAndConsumesPermits() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), task = g.guestTask.name
+        let slot = try g.cpu.reserve(8)
+        try g.cpu.write(slot,-1,8)
+        XCTAssertEqual(try mach(g,"_semaphore_create",task,slot,0,1),0)
+        let port = try g.cpu.read(slot,4)
+        XCTAssertTrue(port != 0 && port != 0xffffffff)
+        XCTAssertEqual(try g.cpu.read(slot+4,4),0xffffffff)
+        XCTAssertEqual(try mach(g,"_mach_port_type",task,port,slot),0)
+        XCTAssertEqual(try g.cpu.read(slot,4),0x10000)
+        XCTAssertEqual(try mach(g,"_semaphore_wait",port),0)
+        XCTAssertEqual(try mach(g,"_semaphore_timedwait",port,0),49)
+        XCTAssertEqual(try mach(g,"_semaphore_signal",port),0)
+        XCTAssertEqual(try mach(g,"_semaphore_timedwait",port,0),0)
+        XCTAssertEqual(try mach(g,"_semaphore_timedwait",port,0),49)
+        XCTAssertEqual(try mach(g,"_semaphore_destroy",task,port),0)
+        XCTAssertEqual(try mach(g,"_semaphore_signal",port),4)
+    }
+
+    func testMachSemaphoreRejectsInvalidTaskPolicyAndSignedCount() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), task = g.guestTask.name
+        let slot = try g.cpu.reserve(8)
+        try g.cpu.write(slot,0x12345678,8)
+        for (owner,policy,count) in [(0,0,1),(task,1,1),(task,0,-1),(task,0,0xffffffff)] {
+            XCTAssertEqual(try mach(g,"_semaphore_create",owner,slot,policy,count),4)
+            XCTAssertEqual(try g.cpu.read(slot,8),0x12345678)
+        }
+    }
+
+    func testMachSemaphoreDeallocationDoesNotAffectDispatchSemaphore() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), task = g.guestTask.name
+        let slot = try g.cpu.reserve(8)
+        let dispatch = try invoke(g,"create",1)
+        XCTAssertEqual(try mach(g,"_semaphore_create",task,slot,0,0),0)
+        let port = try g.cpu.read(slot,4)
+        XCTAssertEqual(try mach(g,"_semaphore_timedwait",port,0),49)
+        XCTAssertThrowsError(try invoke(g,"signal",port))
+        XCTAssertEqual(try mach(g,"_mach_port_deallocate",task,port),0)
+        XCTAssertEqual(try mach(g,"_semaphore_signal",port),4)
+        XCTAssertEqual(try mach(g,"_semaphore_timedwait",port,0),4)
+        XCTAssertEqual(try invoke(g,"wait",dispatch),0)
+        XCTAssertTrue(try invoke(g,"wait",dispatch) != 0)
+    }
 }

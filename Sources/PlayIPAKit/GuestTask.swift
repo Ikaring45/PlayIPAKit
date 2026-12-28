@@ -7,9 +7,27 @@ struct GuestTask {
     struct Port {
         var receives = true
         var sends = 0
+        var semaphore:UIKitGuest.GuestSemaphore?
     }
     var ports = [Int:Port]()
     private var nextName = 0x201
+
+    // The guest task owns the semaphore. The caller holds a send right,
+    // not a receive right or a host kernel handle.
+    mutating func createSemaphore(_ cpu:GuestCPU) throws {
+        let x = cpu.x, policy = x[2] & 0xffffffff, permits = Int(Int32(truncatingIfNeeded:x[3]))
+        guard x[0] & 0xffffffff == name, x[1] != 0, permits >= 0, policy & ~6 == 0 else {
+            cpu.x[0] = 4
+            return
+        }
+        guard ports.count < 1024, nextName < 0x7fffffff else { cpu.x[0] = 3; return }
+        try cpu.write(x[1],nextName,4)
+        let sync = UIKitGuest.GuestSemaphore(permits)
+        sync.reversed = policy & 2 != 0
+        ports[nextName] = Port(receives:false,sends:1,semaphore:sync)
+        nextName += 0x100
+        cpu.x[0] = 0
+    }
 
     // A receive right and any send references share a single guest name.
     // There is no mapping between these names and OS ports on the host.
@@ -26,6 +44,25 @@ struct GuestTask {
             return
         }
         guard var entry = ports[port] else { cpu.x[0] = 15; return }
+        if let sync = entry.semaphore {
+            switch symbol {
+            case "_mach_port_type":
+                guard x[2] != 0 else { cpu.x[0] = 4; return }
+                try cpu.write(x[2],0x10000,4)
+            case "_mach_port_deallocate": entry.sends -= 1
+            case "_mach_port_mod_refs":
+                guard x[2] & 0xffffffff == 0 else { cpu.x[0] = 17; return }
+                entry.sends += Int(Int32(truncatingIfNeeded:x[3]))
+                guard entry.sends >= 0 else { cpu.x[0] = 18; return }
+                guard entry.sends <= 65534 else { cpu.x[0] = 19; return }
+            case "_mach_port_destroy": entry.sends = 0
+            default: cpu.x[0] = 17; return
+            }
+            if entry.sends == 0 { sync.terminated = true }
+            ports[port] = entry.sends == 0 ? nil : entry
+            cpu.x[0] = 0
+            return
+        }
         switch symbol {
         case "_mach_port_insert_right":
             guard x[2] & 0xffffffff == port else { cpu.x[0] = 4; return }

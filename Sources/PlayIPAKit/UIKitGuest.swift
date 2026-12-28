@@ -1933,6 +1933,8 @@ final class UIKitGuest {
                 if symbol == "_os_unfair_lock_trylock" { cpu.x[0] = acquired ? 1 : 0 }
                 else if !acquired { throw Stop("再入ロックは未対応です") }
             }
+        case "_semaphore_create","_semaphore_signal","_semaphore_wait","_semaphore_timedwait","_semaphore_destroy":
+            try machSemaphoreCall(symbol)
         case "_dispatch_semaphore_create","_dispatch_semaphore_signal","_dispatch_semaphore_wait":
             try semaphoreCall(symbol,id,cpu.x[1])
         case "_dispatch_group_create":

@@ -6,6 +6,7 @@ extension UIKitGuest {
     final class GuestSemaphore {
         final class Waiter { var ready = false }
         var permits:Int
+        var reversed = false, terminated = false
         var waiters = [Waiter]()
         init(_ permits:Int) { self.permits = permits }
     }
@@ -19,9 +20,42 @@ extension UIKitGuest {
             return
         }
         guard let semaphore = semaphores[value] else { throw Stop("不明なセマフォ") }
-        if symbol == "_dispatch_semaphore_signal" {
+        try semaphoreOperation(semaphore,signal:symbol == "_dispatch_semaphore_signal",deadline:deadline)
+    }
+
+    func machSemaphoreCall(_ symbol:String) throws {
+        let x = cpu.x
+        if symbol == "_semaphore_create" { try guestTask.createSemaphore(cpu); return }
+        let destroy = symbol == "_semaphore_destroy"
+        let port = x[destroy ? 1 : 0] & 0xffffffff
+        guard let sync = guestTask.ports[port]?.semaphore else { cpu.x[0] = 4; return }
+        if destroy {
+            guard x[0] & 0xffffffff == guestTask.name else { cpu.x[0] = 4; return }
+            sync.terminated = true
+            guestTask.ports[port] = nil
+            cpu.x[0] = 0
+            return
+        }
+        let signal = symbol == "_semaphore_signal"
+        var deadline = -1
+        if symbol == "_semaphore_timedwait" {
+            // mach_timespec_t is an 8-byte aggregate in one ARM64 register.
+            let sec = x[1] & 0xffffffff, nsec = (x[1] >> 32) & 0xffffffff
+            guard nsec < 1_000_000_000 else { cpu.x[0] = 18; return }
+            let duration = sec*1_000_000_000+nsec
+            let now = Int(clamping:DispatchTime.now().uptimeNanoseconds)
+            deadline = duration == 0 ? 0 : min(now,Int.max-duration)+duration
+        }
+        try semaphoreOperation(sync,signal:signal,deadline:deadline)
+        if sync.terminated { cpu.x[0] = 37 }
+        else { cpu.x[0] = signal || cpu.x[0] == 0 ? 0 : 49 }
+    }
+
+    private func semaphoreOperation(_ semaphore:GuestSemaphore,signal:Bool,deadline:Int) throws {
+        if signal {
             if !semaphore.waiters.isEmpty {
-                semaphore.waiters.removeFirst().ready = true
+                let waiter = semaphore.reversed ? semaphore.waiters.removeLast() : semaphore.waiters.removeFirst()
+                waiter.ready = true
                 cpu.x[0] = 1
             } else {
                 guard semaphore.permits < Int.max else { throw Stop("セマフォ値の上限") }
@@ -44,7 +78,8 @@ extension UIKitGuest {
         semaphore.waiters.append(token)
         defer { semaphore.waiters.removeAll { $0 === token } }
         try dueWork(now:Int(clamping:DispatchTime.now().uptimeNanoseconds))
-        try cooperate { token.ready || expired() }
+        try cooperate { token.ready || semaphore.terminated || expired() }
+        if semaphore.terminated { return }
         // There is no external producer. Never block the host thread.
         if !token.ready && deadline == -1 { throw Stop("セマフォの待機を解除できません") }
         cpu.x[0] = token.ready ? 0 : 1

@@ -346,6 +346,15 @@ final class GuestStringBytesTests: XCTestCase {
         XCTAssertEqual(cpu.x[0],owner)
         try g.dispatch("__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE5flushEv")
         XCTAssertEqual(try g.runtimeName(target),"-00030XABC"+String(Int.min)+"\n")
+        try cpu.write(ios+8,0x4002,4)
+        for pointer in [0x61abcdef0,0] {
+            cpu.x[0] = owner
+            cpu.x[1] = pointer
+            try g.dispatch("__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEElsEPKv")
+            XCTAssertEqual(cpu.x[0],owner)
+        }
+        XCTAssertEqual(try g.runtimeName(cpu.read(buffer+40,8)),"-00030XABC"+String(Int.min)+"\n0x61abcdef00x0")
+        XCTAssertEqual(try cpu.read(ios+8,4),0x4002)
         try cpu.write(buffer+96,0,4)
         XCTAssertThrowsError(try g.guestOutput(owner,byte:nil))
     }
@@ -425,6 +434,27 @@ final class GuestStringBytesTests: XCTestCase {
         try g.dispatch("__ZNKSt3__18ios_base6getlocEv")
         XCTAssertEqual(try cpu.read(result,8),value)
         XCTAssertThrowsError(try g.copyClassicLocale(from:copy,to:result))
+    }
+
+    func testClearingStreamStatePreservesBadbitWithoutABuffer() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let ios = try cpu.reserve(160)
+        func clear(_ flags:Int) throws {
+            cpu.x[0] = ios
+            cpu.x[1] = flags
+            try g.dispatch("__ZNSt3__18ios_base5clearEj")
+        }
+        try g.initializeGuestStream(ios,0)
+        try clear(2)
+        XCTAssertEqual(try cpu.read(ios+32,4),3)
+        try clear(0)
+        XCTAssertEqual(try cpu.read(ios+32,4),1)
+        try cpu.write(ios+40,cpu.reserve(64),8)
+        try cpu.write(ios+36,4,4)
+        try clear(0)
+        XCTAssertEqual(try cpu.read(ios+32,4),0)
+        XCTAssertThrowsError(try clear(4))
+        XCTAssertEqual(try cpu.read(ios+32,4),4)
     }
 
     func testOutputStreamConstructionTablesAndIOSBase() throws {

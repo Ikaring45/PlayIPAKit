@@ -130,6 +130,15 @@ extension UIKitGuest {
                 if !isLayer { try solveGuestConstraints(id) }
                 try callback(id,isLayer ? "layoutSublayers" : "layoutSubviews")
             }
+            if !isLayer, !constraintsOnly, let source = attributes[id]?["pendingVisibleReload"],
+               let frame = viewFrames[id], frame[2] > 0, frame[3] > 0, attributes[id]?["reloading"] == nil {
+                attributes[id]?["pendingVisibleReload"] = nil
+                if attributes[id]?["dataSource"] == source {
+                    let cmd = cpu.x[1]
+                    defer { cpu.x[1] = cmd }
+                    try reloadGuestCells(id,usingCachedCounts:true)
+                }
+            }
             if !isLayer, let backing = attributes[id]?["layer"], !constraintsOnly {
                 try visit(backing,true,depth+1)
             }

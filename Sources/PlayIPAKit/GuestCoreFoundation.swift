@@ -5,6 +5,7 @@ import Foundation
 struct GuestCoreFoundation {
     var handle = 0, opens = 0
     var addresses = [String:Int]()
+    var threadFunctions = [String:Int]()
     static let names:Set<String> = [
         "CFRelease","CFRetain","CFDataCreate","CFDataCreateWithBytesNoCopy",
         "CFPropertyListCreateWithData","CFPropertyListCreateFromXMLData",
@@ -26,9 +27,26 @@ extension UIKitGuest {
             virtualCF.opens += 1
             cpu.x[0] = virtualCF.handle
         case "_dlclose","_dlsym":
-            guard x[0] == virtualCF.handle, virtualCF.opens > 0 else { throw Stop("無効なゲストライブラリ参照") }
+            // Darwin RTLD_DEFAULT searches the guest, never the host process.
+            let searchDefault = symbol == "_dlsym" && x[0] == -2
+            guard searchDefault || (x[0] == virtualCF.handle && virtualCF.opens > 0) else {
+                throw Stop("無効なゲストライブラリ参照")
+            }
             if symbol == "_dlclose" { virtualCF.opens -= 1; cpu.x[0] = 0; return }
             let name = try runtimeName(x[1])
+            if searchDefault, name == "pthread_setname_np" || name == "pthread_getname_np" {
+                if let entry = virtualCF.threadFunctions[name] { cpu.x[0] = entry; return }
+                let entry = try cpu.reserve(8)
+                image.imports[entry] = "_" + name
+                virtualCF.threadFunctions[name] = entry
+                cpu.x[0] = entry
+                return
+            }
+            if searchDefault, !GuestCoreFoundation.names.contains(name),
+               name != "kCFAllocatorDefault", name != "kCFAllocatorNull" {
+                cpu.x[0] = 0
+                return
+            }
             if let old = virtualCF.addresses[name] { cpu.x[0] = old; return }
             let slot = try cpu.reserve(8)
             if GuestCoreFoundation.names.contains(name) { image.imports[slot] = "_" + name }

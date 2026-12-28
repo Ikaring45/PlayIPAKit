@@ -12,7 +12,7 @@ final class GuestCollectionCellsTests: XCTestCase {
         return g.cpu.x[0]
     }
 
-    private func fixture() throws -> (UIKitGuest,Int,Int) {
+    private func fixture() throws -> (UIKitGuest,Int,Int,Int) {
         let entry = 4096, sourceClass = 9000
         var words:[UInt32] = [
             0xd2800020,0xd65f03c0, // numberOfSections... returns 1
@@ -40,6 +40,25 @@ final class GuestCollectionCellsTests: XCTestCase {
         words += [0xaa1603e0,0xaa1703e2] // x0=content; x2=label
         sendMessage("addSubview:")
         words += [0xaa1503e0,0xaa1403fe,0xd65f03c0] // return cell
+        // Completion receives a copied block, NSData, response, and error.
+        // Decode UTF-8 and extract the title in ARM64 before reloading the view.
+        let completion = entry + 4*words.count
+        let noData = words.count
+        words += [0xb4000001,0xaa1e03f4,0xf9401013,0xf9401415] // cbz x1,ret; save link, source and view
+        words += [0xaa0103f6,0xd2840500] // x22=data; x0=NSString class at 8232
+        sendMessage("alloc")
+        words += [0xaa1603e2,0xd2800083] // x2=data; x3=NSUTF8StringEncoding
+        sendMessage("initWithData:encoding:")
+        words += [0xf9402262] // x2=opening tag
+        sendMessage("componentsSeparatedByString:")
+        sendMessage("lastObject")
+        words += [0xf9402662] // x2=closing tag
+        sendMessage("componentsSeparatedByString:")
+        sendMessage("firstObject")
+        words += [0xf9000e60,0xd2800028,0xf9000668,0xaa1503e0] // source.title=x0; source.count=1; x0=view
+        sendMessage("reloadData")
+        words += [0xaa1403fe,0xd65f03c0]
+        words[noData] |= UInt32(words.count-1-noData) << 5
         var data = Data(count:32)
         for word in words { withUnsafeBytes(of:word.littleEndian) { data.append(contentsOf:$0) } }
         let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
@@ -49,6 +68,11 @@ final class GuestCollectionCellsTests: XCTestCase {
         g.image.imports[8192] = "_OBJC_CLASS_$_UILabel"
         g.image.imports[8200] = "_OBJC_CLASS_$_UICollectionViewCell"
         g.image.imports[8208] = "_OBJC_CLASS_$_NSIndexPath"
+        g.image.imports[8216] = "_OBJC_CLASS_$_NSURLSession"
+        g.image.imports[8224] = "_OBJC_CLASS_$_NSURL"
+        g.image.imports[8232] = "_OBJC_CLASS_$_NSString"
+        g.image.imports[8240] = "_OBJC_CLASS_$_NSOperationQueue"
+        g.argv = cpu.x[31]
         let source = try g.make("Rows")
         g.classes[sourceClass] = "Rows"
         g.classIDs["Rows"] = sourceClass
@@ -75,11 +99,11 @@ final class GuestCollectionCellsTests: XCTestCase {
         g.attributes[g.visible] = ["setRootViewController:":controller]
         g.attributes[controller] = ["view":view]
         try g.updateController()
-        return (g,view,source)
+        return (g,view,source,completion)
     }
 
     func testGuestDataSourceCreatesActualVisibleSubviewsAndReplacesRows() throws {
-        let (g,view,source) = try fixture()
+        let (g,view,source,_) = try fixture()
         try send(g,view,"reloadData")
         XCTAssertEqual(try send(g,view,"numberOfSections"),1)
         XCTAssertEqual(try send(g,view,"numberOfItemsInSection:",0),3)
@@ -107,13 +131,106 @@ final class GuestCollectionCellsTests: XCTestCase {
         XCTAssertEqual(try g.snapshot().screen?.labels.count,0)
     }
 
+    func testReloadBeforeLayoutCreatesCellsOnceUsingReportedCounts() throws {
+        let (g,view,source,_) = try fixture()
+        for i in 0..<4 { g.cpu.fp[i] = 0 }
+        try send(g,view,"setFrame:")
+        try send(g,view,"reloadData")
+        XCTAssertEqual(try send(g,view,"numberOfItemsInSection:",0),3)
+        XCTAssertEqual(try g.snapshot().screen?.labels.count,0)
+        // Changing the backing count should only affect the next explicit reload.
+        try g.cpu.write(source+8,1,8)
+        g.cpu.fp[2] = Int(120.0.bitPattern)
+        g.cpu.fp[3] = Int(95.0.bitPattern)
+        try send(g,view,"setFrame:")
+        try g.performLayout(view,constraintsOnly:true)
+        XCTAssertTrue(g.children[view,default:[]].isEmpty)
+        XCTAssertEqual(try g.snapshot().screen?.labels.map(\.rect),[[4,6,112,24],[4,56,112,24]])
+        let first = try XCTUnwrap(g.children[view])
+        XCTAssertEqual(try g.snapshot().screen?.labels.count,2)
+        XCTAssertEqual(g.children[view],first)
+        try send(g,view,"reloadData")
+        XCTAssertEqual(try g.snapshot().screen?.labels.count,1)
+    }
+
     func testRejectsUnboundedItemsAndOutOfContextDequeues() throws {
-        let (g,view,source) = try fixture()
+        let (g,view,source,_) = try fixture()
         let path = try send(g,8208,"indexPathForItem:inSection:",0,0)
         XCTAssertThrowsError(try send(g,view,"dequeueReusableCellWithReuseIdentifier:forIndexPath:",g.modelText("row"),path))
         try g.cpu.write(source+8,Int.max,8)
         XCTAssertThrowsError(try send(g,view,"reloadData"))
         XCTAssertNil(g.attributes[view]?["reloading"])
         XCTAssertTrue(g.children[view,default:[]].isEmpty)
+    }
+
+    private func loadTitle(_ fixture:(UIKitGuest,Int,Int,Int),url:Int) throws -> (String,Int) {
+        let (g,view,source,completion) = fixture, cpu = g.cpu
+        try cpu.write(source+8,0,8)
+        try cpu.write(source+24,0,8)
+        try cpu.write(source+64,g.modelText("<title>"),8)
+        try cpu.write(source+72,g.modelText("</title>"),8)
+        let block = try cpu.reserve(64)
+        try cpu.write(block+16,completion,8)
+        try cpu.write(block+24,block+48,8)
+        try cpu.write(block+32,source,8)
+        try cpu.write(block+40,view,8)
+        try cpu.write(block+56,48,8)
+        _ = try g.foundation("ephemeralSessionConfiguration",0,"NSURLSessionConfiguration",0)
+        let config = cpu.x[0]
+        let queue = try send(g,8240,"mainQueue")
+        cpu.x[4] = queue
+        let session = try send(g,8216,"sessionWithConfiguration:delegate:delegateQueue:",config)
+        let task = try send(g,session,"dataTaskWithURL:completionHandler:",url,block)
+        try cpu.write(block+32,0,8) // The queued copy must retain its captures.
+        try send(g,task,"resume")
+        XCTAssertEqual(try g.snapshot().screen?.labels.count,0)
+        try g.drainBlocks()
+        XCTAssertEqual(try send(g,task,"state"),3)
+        XCTAssertEqual(try send(g,task,"error"),0)
+        let screen = try XCTUnwrap(g.snapshot().screen)
+        XCTAssertEqual(screen.labels.count,1)
+        let label = try XCTUnwrap(screen.labels.first)
+        XCTAssertEqual(label.visibleRect,[4,6,112,24])
+        XCTAssertTrue(label.opacity > 0)
+        return (label.text,task)
+    }
+
+    func testMappedHTTPBodyThroughLocalTaskCreatesGuestCell() throws {
+        // No host transport is used. Stage the bytes mapped by httpResponse
+        // in the guest store, then use the real queued file data task.
+        for title in ["受信 42","Row B"] {
+            let sample = try fixture(), g = sample.0
+            let bytes = Data("<html><title>\(title)</title></html>".utf8)
+            let result = GuestHTTPTransport.Response(data:bytes,statusCode:200,
+                headers:["Content-Type":"text/html"],mimeType:"text/html",textEncodingName:"utf-8",
+                expectedContentLength:Int64(bytes.count))
+            let url = try send(g,8224,"URLWithString:",g.modelText("https://example.com/"))
+            let mapped = try g.httpResponse(result,request:GuestRequest(url:url))
+            XCTAssertEqual(try send(g,mapped.response,"statusCode"),200)
+            let path = "/App/tmp/title.html"
+            g.collection.files[path] = try XCTUnwrap(g.collection.data[mapped.data])
+            let local = try send(g,8224,"fileURLWithPath:",g.modelText(path))
+            let (text,task) = try loadTitle(sample,url:local)
+            XCTAssertEqual(text,title)
+            XCTAssertEqual(try send(g,task,"countOfBytesReceived"),bytes.count)
+            XCTAssertEqual(g.network.requests,0)
+        }
+    }
+
+    func testLiveHTTPSCompletionCreatesGuestCell() throws {
+        guard ProcessInfo.processInfo.environment["CELL_LIVE"] == "1" else {
+            throw XCTSkip("Set CELL_LIVE=1 to load example.com")
+        }
+        let sample = try fixture(), g = sample.0
+        g.network = GuestHTTPAccess(allowedHosts:["example.com"])
+        let url = try send(g,8224,"URLWithString:",g.modelText("https://example.com/"))
+        let (text,task) = try loadTitle(sample,url:url)
+        let response = try send(g,task,"response")
+        XCTAssertEqual(try send(g,response,"statusCode"),200)
+        XCTAssertEqual(g.network.requests,1)
+        XCTAssertGreaterThan(g.network.received,0)
+        XCTAssertEqual(g.network.submitted,0)
+        XCTAssertEqual(text,"Example Domain")
+        print("Guest collection live title verified",text == "Example Domain","bytes",g.network.received)
     }
 }

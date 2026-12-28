@@ -587,7 +587,6 @@ final class UIKitGuest {
     var taskBindings = [(key:Int,value:Int)]()
     var threadKeys = [Int:Int]()
     var threadValues = [Int:Int]()
-    var anonymousRegions = [Int:Int]()
     var conditionVariables = Set<Int>()
     private var initializingOnce = [Int:Int]()
     var mutexDepth = [Int:Int]()
@@ -1996,6 +1995,20 @@ final class UIKitGuest {
         case "_CFRelease", "_CFRetain": break
         case _ where symbol.hasPrefix("__ZNSt3__119__shared_weak_count"):
             try sharedCountCall(symbol,id)
+        case "_posix_memalign":
+            // Return the error directly and leave the caller's pointer
+            // untouched on failure. ARM64 pointers are eight bytes wide.
+            let alignment = cpu.x[1], size = cpu.x[2]
+            guard id != 0, alignment >= 8, alignment.nonzeroBitCount == 1 else {
+                cpu.x[0] = 22
+                return
+            }
+            guard let address = try? cpu.reserve(size,alignment:max(16,alignment)) else {
+                cpu.x[0] = 12
+                return
+            }
+            try cpu.write(id,address,8)
+            cpu.x[0] = 0
         case "_malloc_size": cpu.x[0] = cpu.allocationSize(id)
         case "__Znwm","__Znam","_malloc": cpu.x[0] = try cpu.reserve(id)
         case "__ZnwmRKSt9nothrow_t","__ZnamRKSt9nothrow_t":
@@ -2061,22 +2074,26 @@ final class UIKitGuest {
                 monitors[id] = count == 0 ? nil : count
             }
             cpu.x[0] = 0
+        case "_mprotect","_madvise":
+            let option = cpu.x[2] & 0xffffffff
+            let code = symbol == "_mprotect" ? cpu.protectData(id,cpu.x[1],option) : cpu.adviseAnonymous(id,cpu.x[1],option)
+            if code != 0 {
+                if guestErrno == 0 { guestErrno = try make("errno") }
+                try cpu.write(guestErrno,code,4)
+            }
+            cpu.x[0] = code == 0 ? 0 : -1
         case "_mmap":
-            let length = cpu.x[1], prot = cpu.x[2], flags = cpu.x[3]
-            guard id == 0, length > 0, length <= 4<<20, prot == 3,
-                  flags == 0x1002, Int32(truncatingIfNeeded:cpu.x[4]) == -1, cpu.x[5] == 0 else {
+            let length = cpu.x[1], prot = cpu.x[2] & 0xffffffff, flags = cpu.x[3] & 0xffffffff
+            let fd = Int32(truncatingIfNeeded:cpu.x[4])
+            // With MAP_FIXED excluded, a nonzero address is only a hint.
+            // Select the next free guest pages regardless of the hint.
+            guard length > 0, length <= 4<<20, [0,1,3].contains(prot),
+                  flags & ~0x40 == 0x1002, fd == -1 || fd & 0x00ffffff == 0, cpu.x[5] == 0 else {
                 throw Stop("未対応の mmap (size=\(length), prot=\(prot), flags=\(flags))")
             }
-            let bytes = (length+16383) & ~16383
-            let region = try cpu.reserve(bytes,alignment:16384)
-            anonymousRegions[region] = bytes
-            cpu.x[0] = region
+            cpu.x[0] = try cpu.mapAnonymous(length,prot)
         case "_munmap":
-            guard let length = anonymousRegions[id], cpu.x[1] > length-16384, cpu.x[1] <= length else {
-                throw Stop("未対応の munmap 範囲")
-            }
-            try cpu.release(id)
-            anonymousRegions[id] = nil
+            guard cpu.changeAnonymousPages(id,cpu.x[1],-1) else { throw Stop("未対応の munmap 範囲") }
             cpu.x[0] = 0
         case "_getpagesize":
             cpu.x[0] = 16384
@@ -2216,6 +2233,8 @@ final class UIKitGuest {
             cpu.x[0] = 0
         case "_pthread_getspecific":
             cpu.x[0] = threadValues[id] ?? 0
+        case _ where symbol.hasPrefix("__ZNSt3__119__shared_mutex_base"):
+            try sharedMutexCall(symbol,id)
         case "__ZNSt3__115recursive_mutexC1Ev","__ZNSt3__115recursive_mutexC2Ev":
             guard id != 0, recursiveLocks.count < 65536, recursiveLocks[id] == nil else { throw Stop("再帰 mutex の初期化エラー") }
             recursiveLocks[id] = 0
@@ -2416,6 +2435,8 @@ final class UIKitGuest {
         case "__ZNSt3__16localeD1Ev","__ZNSt3__16localeD2Ev":
             guard try cpu.read(id,8) == classicLocale() else { throw Stop("未対応の C++ ロケール") }
             try cpu.write(id,0,8)
+        case "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEElsEPKv":
+            try putGuestInteger(id,cpu.x[1],"p")
         case let op where op.hasPrefix("__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEElsE")
                 && op.count == "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEElsEi".count
                 && "ijlmxy".contains(op.last ?? " "):
@@ -2455,6 +2476,12 @@ final class UIKitGuest {
                   try cpu.read(id &+ 112,8) == 0 else { throw Stop("未対応の C++ ストリーム破棄") }
             try cpu.write(id &+ 40,0,8)
             try cpu.write(id &+ 48,0,8)
+        case "__ZNSt3__18ios_base5clearEj":
+            let buffer = try cpu.read(id &+ 40,8)
+            let state = (cpu.x[1] & 0xffffffff) | (buffer == 0 ? 1 : 0)
+            let exceptions = try cpu.read(id &+ 36,4)
+            try cpu.write(id &+ 32,state,4)
+            if state & exceptions != 0 { throw Stop("ゲストの ios_base::failure") }
         case "__ZNSt3__18ios_base4initEPv":
             try initializeGuestStream(id,cpu.x[1])
         case "_vsnprintf","_snprintf":
@@ -2586,6 +2613,13 @@ final class UIKitGuest {
                 ended = byte == 0
                 try cpu.write(id &+ offset,byte,1)
             }
+        case "_memset_pattern4","_memset_pattern8","_memset_pattern16":
+            guard arg >= 0, arg <= cpu.remainingTransfer else { throw Stop("ゲストメモリ転送上限") }
+            if arg == 0 { return }
+            let width = symbol.hasSuffix("4") ? 4 : (symbol.hasSuffix("8") ? 8 : 16)
+            let pattern = try (0..<width).map { try cpu.read(cpu.x[1] &+ $0,1) }
+            cpu.remainingTransfer -= arg
+            for i in 0..<arg { try cpu.write(id &+ i,pattern[i % width],1) }
         case "_bzero","_memset","_memcpy","_memmove","___memcpy_chk","___memmove_chk","___memset_chk":
             let count = symbol == "_bzero" ? cpu.x[1] : arg
             guard (0...cpu.remainingTransfer).contains(count),

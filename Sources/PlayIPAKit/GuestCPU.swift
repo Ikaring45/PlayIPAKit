@@ -130,11 +130,69 @@ final class GuestCPU {
         guard let record = image.sections["crashpad_info"] else { return false }
         return a >= record.address && a <= record.address+record.size-size
     }
+    // Only change permissions on file-backed, initially writable guest data.
+    // No host page permissions or executable mappings are involved.
+    private(set) var readOnlyDataPages = Set<Int>()
+    // Anonymous pages share the guest heap budget but cannot be freed
+    // or resized as malloc allocations. -1 denotes a hole left by munmap.
+    private(set) var anonymousPages = [Int:Int]()
+    func mapAnonymous(_ length:Int,_ access:Int) throws -> Int {
+        guard length > 0, length <= 4<<20, [0,1,3].contains(access) else { throw Stop("不正な匿名領域") }
+        let bytes = (length+16383) & ~16383
+        let start = try reserve(bytes,alignment:16384)
+        allocations[start] = nil
+        for page in stride(from:start,to:start+bytes,by:16384) { anonymousPages[page] = access }
+        return start
+    }
+    func changeAnonymousPages(_ start:Int,_ length:Int,_ access:Int) -> Bool {
+        guard start >= heapBase, start & 16383 == 0, length > 0, length <= heap.count,
+              [-1,0,1,3].contains(access) else { return false }
+        let bytes = (length+16383) & ~16383
+        guard start-heapBase <= heap.count-bytes else { return false }
+        let pages = stride(from:start,to:start+bytes,by:16384)
+        guard pages.allSatisfy({ (anonymousPages[$0] ?? -1) >= 0 }) else { return false }
+        for page in pages { anonymousPages[page] = access }
+        return true
+    }
+    private func checkHeapAccess(_ address:Int,_ size:Int,_ requested:Int) throws {
+        if anonymousPages.isEmpty { return }
+        let first = address & ~16383, last = (address+size-1) & ~16383
+        if (anonymousPages[first] ?? 3) < requested || (last != first && (anonymousPages[last] ?? 3) < requested) {
+            throw Stop("ゲスト匿名ページのアクセス違反")
+        }
+    }
+    func protectData(_ address:Int,_ length:Int,_ access:Int) -> Int {
+        guard address >= 0, address & 16383 == 0, length > 0, length <= Int.max-16383,
+              access & ~7 == 0 else { return 22 }
+        if address >= heapBase {
+            guard access == 0 || access == 1 || access == 3 else { return 13 }
+            return changeAnonymousPages(address,length,access) ? 0 : 12
+        }
+        guard access == 1 || access == 3 else { return 13 }
+        let bytes = (length+16383) & ~16383
+        guard let data = image.mappedSection(header:image.base,segment:"__DATA",name:"__data"),
+              address >= data.address, address-data.address <= data.size-bytes,
+              let region = image.segments.first(where:{address >= $0.address && address-$0.address <= $0.size-bytes}),
+              let flags = image.guestProtection[region.address], flags.current == 3, flags.maximum & 3 == 3
+        else { return 12 }
+        let pages = stride(from:address,to:address+bytes,by:16384)
+        if access == 1 { readOnlyDataPages.formUnion(pages) }
+        else { readOnlyDataPages.subtract(pages) }
+        return 0
+    }
+    private func checkDataWrite(_ address:Int,_ size:Int) throws {
+        if readOnlyDataPages.isEmpty { return }
+        if readOnlyDataPages.contains(address & ~16383) ||
+            readOnlyDataPages.contains((address+size-1) & ~16383) {
+            throw Stop("読み取り専用のゲストページへの書き込み")
+        }
+    }
     // Reserve every page before a multiword initializer changes any bytes.
     // Only the guest's writable section overlay is ever modified.
     func prepareGlobalWrite(_ address:Int, size:Int) throws {
         guard (1...4096).contains(size), address > 0, address <= Int.max - size,
               isGlobal(address,size) else { throw Stop("ゲストの静的領域外への書き込み") }
+        try checkDataWrite(address,size)
         let pages = (address>>12)...((address+size-1)>>12)
         let needed = pages.filter { globals[$0] == nil }
         guard globals.count + needed.count <= 2048 else { throw Stop("ゲスト変数の容量超過") }
@@ -143,6 +201,7 @@ final class GuestCPU {
 
     func read(_ a: Int, _ size: Int) throws -> Int {
         if a >= heapBase && a <= heapBase+heap.count-size {
+            try checkHeapAccess(a,size,1)
             var v = 0
             for i in 0..<size { v |= Int(heap[a-heapBase+i]) << (i*8) }
             return v
@@ -178,10 +237,12 @@ final class GuestCPU {
     func write(_ a: Int, _ v: Int, _ size: Int) throws {
         if let r = reservation, a < r.address &+ r.size, a &+ size > r.address { reservation = nil }
         if a >= heapBase && a <= heapBase+heap.count-size {
+            try checkHeapAccess(a,size,3)
             for i in 0..<size { heap[a-heapBase+i] = UInt8(truncatingIfNeeded:v >> (8*i)) }
             return
         }
         if isGlobal(a,size) || isCrashInfo(a,size) {
+            try checkDataWrite(a,size)
             let pages = (a>>12)...((a+size-1)>>12)
             for key in pages where globals[key] == nil {
                 guard globals.count < 2048 else { throw Stop("ゲスト変数の容量超過") }

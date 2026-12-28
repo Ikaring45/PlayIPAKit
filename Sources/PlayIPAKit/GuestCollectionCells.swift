@@ -115,9 +115,10 @@ extension UIKitGuest {
 
     // Fixed-size vertical flow. Only visible cells are materialized, and all
     // titles, images and subviews must come from the guest's own callbacks.
-    private func reloadGuestCells(_ view:Int) throws {
+    func reloadGuestCells(_ view:Int,usingCachedCounts:Bool = false) throws {
         guard attributes[view]?["reloading"] == nil else { throw Stop("セル再読み込みの再入") }
         attributes[view,default:[:]]["reloading"] = 1
+        attributes[view]?["pendingVisibleReload"] = nil
         defer {
             for key in ["reloading","pendingPath","cellWidth","cellHeight"] { attributes[view]?[key] = nil }
         }
@@ -126,7 +127,7 @@ extension UIKitGuest {
             detachView(cell)
             attributes[cell]?["cellPath"] = nil
         }
-        attributes[view]?["sections"] = 0
+        if !usingCachedCounts { attributes[view]?["sections"] = 0 }
         attributes[view]?["contentSize0"] = 0
         attributes[view]?["contentSize1"] = 0
         guard let source = attributes[view]?["dataSource"] else { return }
@@ -151,7 +152,9 @@ extension UIKitGuest {
         attributes[view]?["cellHeight"] = Int(truncatingIfNeeded:height.bitPattern)
         let sectionSelector = "numberOfSectionsInCollectionView:"
         var sections = 1
-        if let entry = try inheritedMethod(cls,sectionSelector,isClass:false) {
+        if usingCachedCounts {
+            sections = attributes[view]?["sections"] ?? 0
+        } else if let entry = try inheritedMethod(cls,sectionSelector,isClass:false) {
             sections = try runBlockHelper(entry,source,registerSelector(sectionSelector),view)
         }
         guard (0...64).contains(sections) else { throw Stop("セクション数の上限") }
@@ -160,10 +163,14 @@ extension UIKitGuest {
         let cellSelector = "collectionView:cellForItemAtIndexPath:"
         var seen = Set<Int>(), remaining = 4096, total = 0, y = 0.0
         for section in 0..<sections {
-            guard let countIMP = try inheritedMethod(cls,countSelector,isClass:false) else {
+            let count:Int
+            if usingCachedCounts {
+                count = attributes[view]?["items"+String(section)] ?? 0
+            } else if let countIMP = try inheritedMethod(cls,countSelector,isClass:false) {
+                count = try runBlockHelper(countIMP,source,registerSelector(countSelector),view,section)
+            } else {
                 throw Stop("データソースに項目数の取得メソッドがありません")
             }
-            let count = try runBlockHelper(countIMP,source,registerSelector(countSelector),view,section)
             guard count >= 0, count <= 4096-total else { throw Stop("コレクションの項目数の上限") }
             total += count
             attributes[view]?["items"+String(section)] = count
@@ -194,5 +201,10 @@ extension UIKitGuest {
         }
         attributes[view]?["contentSize0"] = Int(truncatingIfNeeded:max(0,frame[2]).bitPattern)
         attributes[view]?["contentSize1"] = Int(truncatingIfNeeded:max(0,y).bitPattern)
+        // A reload before Auto Layout still answers item counts immediately.
+        // Materialize those items once the view gets its first usable bounds.
+        if total > 0, frame[2] <= 0 || frame[3] <= 0 {
+            attributes[view]?["pendingVisibleReload"] = source
+        }
     }
 }

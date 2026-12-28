@@ -1,3 +1,23 @@
+extension GuestCPU {
+    // The heap is always resident. Advisory access patterns and reuse
+    // require no paging. For discard hints, choose immediate reclamation
+    // of the contents, retaining the same bounded backing allocation.
+    func adviseAnonymous(_ start:Int,_ length:Int,_ advice:Int) -> Int {
+        guard start >= 0, start & 16383 == 0, length > 0, length <= Int.max-16383,
+              (0...5).contains(advice) || [7,8,9,11].contains(advice) else { return 22 }
+        let bytes = (length+16383) & ~16383
+        guard start >= heapBase, start-heapBase <= heap.count-bytes else { return 12 }
+        let pages = stride(from:start,to:start+bytes,by:16384)
+        guard pages.allSatisfy({ (anonymousPages[$0] ?? -1) >= 0 }) else { return 12 }
+        if advice == 5 || advice == 7 || advice == 11 {
+            guard pages.allSatisfy({ anonymousPages[$0] == 3 }) else { return 13 }
+            let offset = start-heapBase
+            heap.resetBytes(in:offset..<offset+bytes)
+        }
+        return 0
+    }
+}
+
 // One Mach namespace per interpreter. Names are meaningful only to this
 // guest, never passed into host Mach calls or shared between sessions.
 struct GuestTask {
@@ -162,11 +182,36 @@ extension UIKitGuest {
                   start+size > address, start < (best?.start ?? Int.max) else { return }
             best = (start,size,current,maximum,offset)
         }
+        let protected = cpu.readOnlyDataPages.sorted()
         for segment in image.segments {
             let access = image.guestProtection[segment.address]
-            consider(segment.address,segment.size,access?.current ?? 1,access?.maximum ?? 1,segment.offset)
+            let end = segment.address + segment.size
+            guard end > address else { continue }
+            var start = segment.address
+            var current = access?.current ?? 1
+            for page in protected where page >= segment.address && page <= end-16384 {
+                if current != 1 {
+                    consider(start,page-start,current,access?.maximum ?? 1,segment.offset+(start-segment.address))
+                    start = page
+                    current = 1
+                }
+                if !cpu.readOnlyDataPages.contains(page+16384) {
+                    consider(start,page+16384-start,current,access?.maximum ?? 1,segment.offset+(start-segment.address))
+                    start = page+16384
+                    current = access?.current ?? 1
+                }
+            }
+            consider(start,end-start,current,access?.maximum ?? 1,segment.offset+(start-segment.address))
         }
-        consider(cpu.heapBase,cpu.heap.count,3,3,0)
+        var heapStart = cpu.heapBase
+        for page in cpu.anonymousPages.keys.sorted() {
+            consider(heapStart,page-heapStart,3,3,0)
+            if let rights = cpu.anonymousPages[page], rights >= 0 {
+                consider(page,16384,rights,3,0)
+            }
+            heapStart = page+16384
+        }
+        consider(heapStart,cpu.heapBase+cpu.heap.count-heapStart,3,3,0)
         for (base,size) in cpu.guestStackRanges { consider(base,size,3,3,0) }
         guard let region = best else { cpu.x[0] = 1; return }
         try cpu.write(x[1],region.start,8)

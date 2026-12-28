@@ -906,6 +906,69 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try resize(bytes,4))
     }
 
+    func testImageDataProtectionAndRegionBoundaries() throws {
+        let page = 16384, base = 0x10000
+        var data = Data(count:page*5)
+        func put(_ p:Int,_ value:Int) {
+            for i in 0..<4 { data[p+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        put(16,1)
+        put(32,0x19)
+        put(36,152)
+        for (p,s) in [(40,"__DATA"),(104,"__data"),(120,"__DATA")] {
+            for (i,b) in s.utf8.enumerated() { data[p+i] = b }
+        }
+        put(56,base)
+        put(64,data.count)
+        put(80,data.count)
+        put(88,3)
+        put(92,3)
+        put(96,1)
+        put(136,base+page)
+        put(144,page*4)
+        put(152,page)
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        let p = base+2*page
+        let out = try cpu.reserve(96)
+        func protect(_ address:Int,_ length:Int,_ flags:Int) throws -> Int {
+            cpu.x[0] = address
+            cpu.x[1] = length
+            cpu.x[2] = flags
+            try g.dispatch("_mprotect")
+            return cpu.x[0]
+        }
+        func region(_ address:Int) throws -> [Int] {
+            try cpu.write(out,address,8)
+            try cpu.write(out+64,9,4)
+            cpu.x.replaceSubrange(0...6,with:[g.guestTask.name,out,out+8,9,out+16,out+64,out+68])
+            try g.dispatch("_vm_region_64")
+            XCTAssertEqual(cpu.x[0],0)
+            return try [cpu.read(out,8),cpu.read(out+8,8),cpu.read(out+16,4),cpu.read(out+20,4),cpu.read(out+36,8)]
+        }
+        try cpu.write(p,123,4)
+        XCTAssertEqual(try protect(p,page+1,1),0)
+        XCTAssertEqual(try cpu.read(p,4),123)
+        XCTAssertThrowsError(try cpu.write(p-2,42,4))
+        XCTAssertThrowsError(try cpu.write(p+2*page-1,42,1))
+        XCTAssertThrowsError(try cpu.prepareGlobalWrite(p-1,size:2))
+        XCTAssertEqual(try cpu.read(p,4),123)
+        XCTAssertEqual(try region(base),[base,2*page,3,3,0])
+        XCTAssertEqual(try region(p+page),[p,2*page,1,3,2*page])
+        XCTAssertEqual(try region(p+2*page),[p+2*page,page,3,3,4*page])
+        XCTAssertEqual(try protect(p+1,page,3),-1)
+        XCTAssertEqual(try cpu.read(g.guestErrno,4),22)
+        XCTAssertEqual(try protect(p,page,7),-1)
+        XCTAssertEqual(try cpu.read(g.guestErrno,4),13)
+        XCTAssertEqual(try protect(base,page,1),-1)
+        XCTAssertEqual(try cpu.read(g.guestErrno,4),12)
+        XCTAssertEqual(try protect(p,Int.max,3),-1)
+        XCTAssertThrowsError(try cpu.write(p,0,1))
+        XCTAssertEqual(try protect(p,2*page,3),0)
+        try cpu.write(p,77,4)
+        XCTAssertEqual(try cpu.read(p,4),77)
+        XCTAssertEqual(try region(p),[base,5*page,3,3,0])
+    }
+
     func testGuestRegionsStayInsideMappedGuestStorage() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let cpu = g.cpu
@@ -2144,6 +2207,31 @@ final class GuestRuntimeTests: XCTestCase {
             for (i,b) in s.utf8CString.enumerated() { try cpu.write(address+i,Int(b),1) }
             return address
         }
+        func findDefault(_ name:String) throws -> Int {
+            cpu.x[0] = -2
+            cpu.x[1] = try cString(name)
+            try g.dispatch("_dlsym")
+            return cpu.x[0]
+        }
+        let guestCreate = try findDefault("CFPropertyListCreateWithData")
+        XCTAssertNotEqual(guestCreate,0)
+        XCTAssertEqual(g.image.imports[guestCreate],"_CFPropertyListCreateWithData")
+        XCTAssertEqual(try findDefault("notInGuest"),0)
+        let setName = try findDefault("pthread_setname_np")
+        let getName = try findDefault("pthread_getname_np")
+        XCTAssertEqual(try findDefault("pthread_setname_np"),setName)
+        XCTAssertEqual(g.image.imports[getName],"_pthread_getname_np")
+        cpu.x[0] = try cString("GuestWorker")
+        try cpu.execute(setName,call:g.dispatch)
+        XCTAssertEqual(cpu.x[0],0)
+        let destination = try cpu.reserve(64)
+        cpu.x[0] = 1
+        cpu.x[1] = destination
+        cpu.x[2] = 64
+        try cpu.execute(getName,call:g.dispatch)
+        XCTAssertEqual(try g.runtimeName(destination),"GuestWorker")
+        cpu.x[0] = -2
+        XCTAssertThrowsError(try g.dispatch("_dlclose"))
         cpu.x[0] = try cString("/App/unknown")
         cpu.x[1] = 5
         XCTAssertThrowsError(try g.dispatch("_dlopen"))
@@ -2159,6 +2247,7 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try find("notAnExport"))
         let create = try find("CFPropertyListCreateWithData")
         XCTAssertEqual(try find("CFPropertyListCreateWithData"),create)
+        XCTAssertEqual(guestCreate,create)
         let data = try g.make("NSData")
         g.collection.data[data] = try PropertyListSerialization.data(fromPropertyList:["language":"日本語"],format:.xml,options:0)
         let format = try cpu.reserve(8)
@@ -3669,6 +3758,148 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(try runtime.cpu.read(4093,6),0xaaff001234aa)
         XCTAssertEqual(try runtime.image.load(4093,6),0xaaaaaaaaaaaa)
         XCTAssertThrowsError(try runtime.cpu.write(4103,1,2))
+    }
+
+    func testAnonymousGuardsAndPartialUnmap() throws {
+        let runtime = try guest(), cpu = runtime.cpu, page = 16384
+        let hint = 0x123400000
+        cpu.x.replaceSubrange(0...5,with:[hint,page*3,0,0x1052,-1,0])
+        XCTAssertThrowsError(try runtime.dispatch("_mmap"))
+        cpu.x.replaceSubrange(0...5,with:[hint,page*3,0,0x1042,0xff000000,0])
+        try runtime.dispatch("_mmap")
+        let start = cpu.x[0], middle = start+page
+        XCTAssertNotEqual(start,hint)
+        XCTAssertGreaterThanOrEqual(start,cpu.heapBase)
+        XCTAssertThrowsError(try cpu.read(start,1))
+        XCTAssertThrowsError(try cpu.write(middle,42,1))
+        XCTAssertThrowsError(try cpu.resize(start,1))
+        XCTAssertThrowsError(try cpu.release(start))
+        cpu.x.replaceSubrange(0...2,with:[middle,page,3])
+        try runtime.dispatch("_mprotect")
+        XCTAssertEqual(cpu.x[0],0)
+        try cpu.write(middle,42,1)
+        XCTAssertThrowsError(try cpu.write(middle+page-1,1,2))
+        XCTAssertThrowsError(try cpu.read(middle-1,2))
+        cpu.x.replaceSubrange(0...2,with:[middle,page,1])
+        try runtime.dispatch("_mprotect")
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertEqual(try cpu.read(middle,1),42)
+        XCTAssertThrowsError(try cpu.write(middle,2,1))
+        cpu.x[0] = middle
+        try runtime.dispatch("_munmap")
+        XCTAssertThrowsError(try cpu.read(middle,1))
+        cpu.x.replaceSubrange(0...2,with:[start,page*3,3])
+        try runtime.dispatch("_mprotect")
+        XCTAssertEqual(cpu.x[0],-1)
+        XCTAssertThrowsError(try cpu.read(start,1))
+        cpu.x.replaceSubrange(0...2,with:[start,page,3])
+        try runtime.dispatch("_mprotect")
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertEqual(try cpu.read(start,4),0)
+        XCTAssertThrowsError(try cpu.read(start+page*2,1))
+    }
+
+    func testAnonymousMemoryAdviceRespectsRangeAndAccess() throws {
+        let runtime = try guest(), cpu = runtime.cpu, page = 16384
+        let p = try cpu.mapAnonymous(page*2,3)
+        func advise(_ address:Int,_ size:Int,_ advice:Int) throws -> Int {
+            cpu.x.replaceSubrange(0...2,with:[address,size,advice])
+            try runtime.dispatch("_madvise")
+            return cpu.x[0]
+        }
+        try cpu.write(p,7,4)
+        try cpu.write(p+page,8,4)
+        XCTAssertEqual(try advise(p,page,8),0)
+        XCTAssertEqual(try cpu.read(p,4),7)
+        XCTAssertEqual(try advise(p+1,page,5),-1)
+        XCTAssertEqual(try advise(p,page,99),-1)
+        XCTAssertEqual(try advise(p,Int.max,5),-1)
+        XCTAssertEqual(try advise(p,page*3,7),-1)
+        XCTAssertTrue(cpu.changeAnonymousPages(p+page,page,1))
+        XCTAssertEqual(try advise(p,page*2,7),-1)
+        XCTAssertEqual(try cpu.read(p,4),7)
+        XCTAssertEqual(try advise(p,page,7),0)
+        XCTAssertEqual(try cpu.read(p,4),0)
+        XCTAssertEqual(try cpu.read(p+page,4),8)
+        XCTAssertTrue(cpu.changeAnonymousPages(p,page,-1))
+        XCTAssertEqual(try advise(p,page,8),-1)
+    }
+
+    func testSharedMutexReadAndWriteOwnership() throws {
+        let g = try guest(), cpu = g.cpu, pointer = try cpu.reserve(256)
+        let second = GuestThread(22,2,16384,false), third = GuestThread(33,3,16384,false)
+        @discardableResult
+        func call(_ suffix:String,_ thread:GuestThread? = nil) throws -> Int {
+            g.scheduler.active = thread
+            defer { g.scheduler.active = nil }
+            cpu.x[0] = pointer
+            try g.dispatch("__ZNSt3__119__shared_mutex_base"+suffix)
+            return cpu.x[0]
+        }
+        XCTAssertThrowsError(try call("4lockEv"))
+        try call("C1Ev")
+        try call("11lock_sharedEv")
+        XCTAssertEqual(try call("15try_lock_sharedEv",second),1)
+        XCTAssertEqual(try call("8try_lockEv",third),0)
+        XCTAssertThrowsError(try call("13unlock_sharedEv",third))
+        try call("13unlock_sharedEv")
+        XCTAssertEqual(try call("8try_lockEv",third),0)
+        try call("13unlock_sharedEv",second)
+        XCTAssertEqual(try call("8try_lockEv",third),1)
+        XCTAssertEqual(try call("15try_lock_sharedEv",second),0)
+        XCTAssertThrowsError(try call("6unlockEv"))
+        XCTAssertThrowsError(try call("D1Ev"))
+        try call("6unlockEv",third)
+        try call("4lockEv")
+        try call("6unlockEv")
+        try call("D1Ev")
+        XCTAssertThrowsError(try call("11lock_sharedEv"))
+    }
+
+    func testPatternFillRepeatsAndTruncatesOnByteBoundaries() throws {
+        let g = try guest(), cpu = g.cpu, src = try cpu.reserve(16)
+        for i in 0..<16 { try cpu.write(src+i,i+1,1) }
+        for width in [4,8,16] {
+            let dest = try cpu.reserve(48)
+            cpu.x.replaceSubrange(0...2,with:[dest+1,src,35])
+            let remaining = cpu.remainingTransfer
+            try g.dispatch("_memset_pattern"+String(width))
+            XCTAssertEqual(cpu.remainingTransfer,remaining-35)
+            for i in 0..<35 { XCTAssertEqual(try cpu.read(dest+1+i,1),1+i%width) }
+            XCTAssertEqual(try cpu.read(dest,1),0)
+            XCTAssertEqual(try cpu.read(dest+36,1),0)
+        }
+        cpu.x.replaceSubrange(0...2,with:[0,0,0])
+        try g.dispatch("_memset_pattern16")
+        cpu.x[2] = cpu.remainingTransfer+1
+        XCTAssertThrowsError(try g.dispatch("_memset_pattern16"))
+    }
+
+    func testPosixAlignedAllocation() throws {
+        let g = try guest(), cpu = g.cpu
+        let out = try cpu.reserve(8)
+        func allocate(_ alignment:Int,_ bytes:Int) throws -> Int {
+            cpu.x.replaceSubrange(0...2,with:[out,alignment,bytes])
+            try g.dispatch("_posix_memalign")
+            return cpu.x[0]
+        }
+        try cpu.write(out,42,8)
+        XCTAssertEqual(try allocate(4,16),22)
+        XCTAssertEqual(try allocate(24,16),22)
+        XCTAssertEqual(try allocate(16,Int.max),12)
+        XCTAssertEqual(try allocate(16,-1),12)
+        XCTAssertEqual(try cpu.read(out,8),42)
+        for alignment in [8,64,16384,65536] {
+            XCTAssertEqual(try allocate(alignment,17),0)
+            let address = try cpu.read(out,8)
+            XCTAssertEqual(address % alignment,0)
+            XCTAssertGreaterThanOrEqual(cpu.allocationSize(address),17)
+            try cpu.write(address+16,55,1)
+            XCTAssertEqual(try cpu.read(address+16,1),55)
+            cpu.x[0] = address
+            try g.dispatch("_free")
+            XCTAssertEqual(cpu.allocationSize(address),0)
+        }
     }
 
     func testAnonymousRegion() throws {

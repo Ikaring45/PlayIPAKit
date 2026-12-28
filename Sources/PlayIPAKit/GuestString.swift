@@ -137,8 +137,10 @@ extension UIKitGuest {
         guard buffer == owner &+ 8, flags & 0x2000 == 0, width <= 65536 else {
             throw Stop("未対応の C++ 数値書式")
         }
-        let radix = flags & 8 != 0 ? 16 : (flags & 64 != 0 ? 8 : 10)
-        let upper = flags & 0x4000 != 0
+        // Format the guest address itself without ever dereferencing it.
+        let pointer = code == "p"
+        let radix = pointer || flags & 8 != 0 ? 16 : (flags & 64 != 0 ? 8 : 10)
+        let upper = !pointer && flags & 0x4000 != 0
         let signed = code == "i" || code == "l" || code == "x"
         let narrow = code == "i" || code == "j"
         let number = narrow ? Int(Int32(truncatingIfNeeded:value)) : value
@@ -149,7 +151,7 @@ extension UIKitGuest {
             magnitude = number.magnitude
         } else {
             magnitude = UInt(bitPattern:narrow ? value & 0xffffffff : value)
-            if flags & 0x200 != 0 && magnitude != 0 {
+            if pointer || (flags & 0x200 != 0 && magnitude != 0) {
                 if radix == 16 { prefix = upper ? "0X" : "0x" }
                 if radix == 8 { prefix = "0" }
             }

@@ -41,6 +41,12 @@ final class GuestScheduler {
     var serial = 1
     var stackBytes = 0
     var mutexOwner = [Int:Int]()
+    final class SharedMutex {
+        var readers = Set<Int>()
+        var writer:Int?
+        var waiting = 0
+    }
+    var sharedMutexes = [Int:SharedMutex]()
     var needsPoll = false
     // Time advanced only while all runnable guest contexts are blocked.
     var timeOffset = 0
@@ -267,6 +273,48 @@ extension UIKitGuest {
         if let failure { throw failure }
         guard let result else { throw Stop("スレッド間の待機を解除できません") }
         cpu.x[0] = result
+    }
+
+    func sharedMutexCall(_ symbol:String,_ id:Int) throws {
+        let suffix = symbol.dropFirst("__ZNSt3__119__shared_mutex_base".count)
+        guard id != 0 else { throw Stop("無効な共有 mutex") }
+        if suffix == "C1Ev" || suffix == "C2Ev" {
+            guard scheduler.sharedMutexes.count < 65536, scheduler.sharedMutexes[id] == nil else {
+                throw Stop("共有 mutex の初期化エラー")
+            }
+            scheduler.sharedMutexes[id] = .init()
+            return
+        }
+        guard let lock = scheduler.sharedMutexes[id] else { throw Stop("未初期化の共有 mutex") }
+        let owner = threadID
+        switch suffix {
+        case "D1Ev","D2Ev":
+            guard lock.writer == nil, lock.readers.isEmpty, lock.waiting == 0 else { throw Stop("使用中の共有 mutex") }
+            scheduler.sharedMutexes[id] = nil
+        case "6unlockEv":
+            guard lock.writer == owner else { throw Stop("排他ロックの所有者が異なります") }
+            lock.writer = nil
+        case "13unlock_sharedEv":
+            guard lock.readers.remove(owner) != nil else { throw Stop("共有ロックの所有者が異なります") }
+        case "4lockEv","8try_lockEv","11lock_sharedEv","15try_lock_sharedEv":
+            let read = suffix.hasSuffix("_sharedEv"), attempt = suffix.contains("try_")
+            if lock.writer == owner || lock.readers.contains(owner) {
+                if attempt { cpu.x[0] = 0; return }
+                throw Stop("共有 mutex の再入")
+            }
+            lock.waiting += 1
+            try awaitThreadOperation { _ in
+                guard lock.writer == nil && (read || lock.readers.isEmpty) else {
+                    if !attempt { return nil }
+                    lock.waiting -= 1
+                    return 0
+                }
+                lock.waiting -= 1
+                if read { lock.readers.insert(owner) } else { lock.writer = owner }
+                return attempt ? 1 : 0
+            }
+        default: throw Stop("未対応の共有 mutex 操作 " + symbol)
+        }
     }
 
     func conditionCall(_ symbol:String,_ id:Int) throws {

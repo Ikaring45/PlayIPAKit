@@ -105,7 +105,7 @@ final class GuestCPU {
     init(_ image: MachImage) {
         self.image = image
         let large = image.bytes.count >= 32<<20
-        executionLimit = large ? 20_000_000 : 500_000
+        executionLimit = large ? 28_000_000 : 500_000
         objectLimit = large ? 49152 : 8192
         handleLimit = large ? 98304 : 8192
         heapLimit = large ? 32<<20 : 16<<20
@@ -360,6 +360,12 @@ final class GuestCPU {
             func set(_ value: Int) { if d != 31 { x[d] = value & mask } }
             switch op {
             case 0xd503201f,0xd503245f,0xd503233f,0xd50323bf: break
+            // DMB, DSB and ISB. Guest contexts are serialized. All prior
+            // accesses have finished, and the next instruction is fetched
+            // from the image only after the current one retires.
+            case _ where op & 0xfffff0ff == 0xd50330bf: break
+            case _ where op & 0xfffff0ff == 0xd503309f && op & 0x300 != 0: break
+            case 0xd5033fdf: break
             case _ where op & 0xffffcc00 == 0x4e284800:
                 var lanes = [UInt64(truncatingIfNeeded:fp[d]), UInt64(truncatingIfNeeded:fpHigh[d])]
                 guard guest_aesd(&lanes,UInt64(truncatingIfNeeded:fp[n]),UInt64(truncatingIfNeeded:fpHigh[n]),Int32((op>>12) & 3)) != 0
@@ -672,13 +678,30 @@ final class GuestCPU {
                 let pair = narrow(fp[n]) | (narrow(fpHigh[n]) << 32)
                 if op & 0x40000000 == 0 { fp[d] = pair; fpHigh[d] = 0 }
                 else { fpHigh[d] = pair }
-            case _ where op & 0xfffffc00 == 0x4cdf8c00 || op & 0xfffffc00 == 0x4c408c00:
+            // Interleaved LD2/3/4 and ST2/3/4, with optional post-index.
+            case _ where op & 0xbf203000 == 0x0c000000 && op & 0xc000 != 0xc000:
+                let fields = 4 - (op >> 14 & 3), size = 1 << (op >> 10 & 3)
+                let span = op & 0x40000000 == 0 ? 8 : 16
+                let post = op & 0x800000 != 0, load = op & 0x400000 != 0
+                guard (post || m == 0), size < span else { throw Stop("不正なベクトル構造体転送") }
                 let base = x[n]
-                for i in 0..<2 {
-                    fp[(d+i)&31] = try read(base &+ (i*8),8)
-                    fpHigh[(d+i)&31] = try read(base &+ (16+i*8),8)
+                for field in 0..<fields {
+                    let r = (d+field) & 31
+                    var low = 0, high = 0
+                    for byte in stride(from:0,to:span,by:size) {
+                        let address = base &+ (byte*fields+field*size)
+                        let shift = (byte & 7)*8
+                        if load {
+                            let part = try read(address,size) << shift
+                            if byte < 8 { low |= part } else { high |= part }
+                        } else {
+                            let part = byte < 8 ? fp[r] : fpHigh[r]
+                            try write(address,part >> shift,size)
+                        }
+                    }
+                    if load { fp[r] = low; fpHigh[r] = high }
                 }
-                if op & 0x800000 != 0 { x[n] &+= 32 }
+                if post { x[n] = base &+ (m == 31 ? fields*span : x[m]) }
             // FABD: compute the difference at lane precision before taking
             // its magnitude. Scalar results clear all unused vector lanes.
             case _ where op & 0xffa0fc00 == 0x7ea0d400 || op & 0xffa0fc00 == 0x6ea0d400 ||
@@ -715,14 +738,6 @@ final class GuestCPU {
                 }
                 fp[d] = arithmetic(fp[n],fp[m])
                 fpHigh[d] = arithmetic(fpHigh[n],fpHigh[m])
-            case _ where op & 0xfffffc00 == 0x4c008800:
-                for lane in 0..<4 {
-                    for index in 0..<2 {
-                        let r = (d+index)&31
-                        let value = lane < 2 ? fp[r] : fpHigh[r]
-                        try write(x[n] &+ (lane*8+index*4),value >> ((lane&1)*32),4)
-                    }
-                }
             case _ where op & 0xbffffc00 == 0x2e21d800 || op & 0xbfe0fc00 == 0x0ea08400:
                 func lanes(_ left:Int,_ right:Int) -> Int {
                     var result = 0
@@ -810,6 +825,32 @@ final class GuestCPU {
                 }
                 fp[d] = value
                 fpHigh[d] = 0
+            // ADDP Dd, Vn.2D reduces both lanes to one scalar.
+            case _ where op & 0xfffffc00 == 0x5ef1b800:
+                fp[d] = fp[n] &+ fpHigh[n]
+                fpHigh[d] = 0
+            // USHL / SSHL use the signed low byte of each shift lane.
+            // Non-masking shifts also handle counts at or beyond the lane width.
+            case _ where op & 0x9f20fc00 == 0x0e204400:
+                let width = 8 << (op >> 22 & 3), wide = op & 0x40000000 != 0
+                guard width < 64 || wide else { throw Stop("不正な USHL/SSHL 幅") }
+                let mask = width == 64 ? -1 : (1 << width)-1
+                let logical = op & 0x20000000 != 0
+                func shiftLanes(_ data:Int,_ counts:Int) -> Int {
+                    var result = 0
+                    for offset in stride(from:0,to:64,by:width) {
+                        let count = Int(Int8(truncatingIfNeeded:counts >> offset))
+                        let value = (data >> offset) & mask
+                        let shifted:Int
+                        if count >= 0 { shifted = value << count }
+                        else if logical { shifted = Int(bitPattern:UInt(bitPattern:value) >> -count) }
+                        else { shifted = signed(value,width) >> -count }
+                        result |= (shifted & mask) << offset
+                    }
+                    return result
+                }
+                fp[d] = shiftLanes(fp[n],fp[m])
+                fpHigh[d] = wide ? shiftLanes(fpHigh[n],fpHigh[m]) : 0
             // CMEQ writes an all-ones mask for each equal integer lane.
             case _ where op & 0xbf20fc00 == 0x2e208c00:
                 let width = 8 << (op >> 22 & 3), wide = op & 0x40000000 != 0
@@ -876,12 +917,22 @@ final class GuestCPU {
                 for shift in stride(from:0,to:64,by:8*m) { lane |= element << shift }
                 fp[d] = lane
                 fpHigh[d] = op & 0x40000000 != 0 ? lane : 0
-            case _ where op & 0xffe0fc00 == 0x4ea01c00:
-                fp[d] = fp[n] | fp[m]
-                fpHigh[d] = fpHigh[n] | fpHigh[m]
-            case _ where op & 0xffe0fc00 == 0x6e201c00:
-                fp[d] = fp[n] ^ fp[m]
-                fpHigh[d] = fpHigh[n] ^ fpHigh[m]
+            case _ where op & 0x9f20fc00 == 0x0e201c00:
+                // Bitwise AdvSIMD operations. Select/insert also read Vd.
+                func combine(_ lhs:Int,_ rhs:Int,_ old:Int) -> Int {
+                    switch op & 0x20c00000 {
+                    case 0: return lhs & rhs                       // AND
+                    case 0x00400000: return lhs & ~rhs             // BIC
+                    case 0x00800000: return lhs | rhs              // ORR
+                    case 0x00c00000: return lhs | ~rhs             // ORN
+                    case 0x20000000: return lhs ^ rhs              // EOR
+                    case 0x20400000: return (old & lhs) | (~old & rhs) // BSL
+                    case 0x20800000: return (rhs & lhs) | (~rhs & old) // BIT
+                    default: return (~rhs & lhs) | (rhs & old)     // BIF
+                    }
+                }
+                fp[d] = combine(fp[n],fp[m],fp[d])
+                fpHigh[d] = op & 0x40000000 != 0 ? combine(fpHigh[n],fpHigh[m],fpHigh[d]) : 0
             case _ where op & 0xffe0bc00 == 0x0e803800:
                 let shift = op & 0x4000 == 0 ? 0 : 32
                 fp[d] = ((fp[n] >> shift) & 0xffffffff) | ((fp[m] >> shift) << 32)

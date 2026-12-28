@@ -13,6 +13,104 @@ final class GuestVectorTests:XCTestCase {
         return g
     }
 
+    func testSerializedMemoryBarriersPreservePendingValues() throws {
+        // str x1,[x0] ; dmb ish ; dmb sy ; dsb sy ; isb ; ldr x2,[x0]
+        let g = try example([0xf9000001,0xd5033bbf,0xd5033fbf,0xd5033f9f,0xd5033fdf,0xf9400002])
+        g.cpu.x[0] = try g.cpu.reserve(8)
+        g.cpu.x[1] = 123
+        try g.cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(g.cpu.x[2],123)
+        XCTAssertEqual(try g.cpu.read(g.cpu.x[0],8),123)
+    }
+
+    func testThreeFieldInterleaveAndPostIndex() throws {
+        let g = try example([0x4c004d20,0x4cdf4d24]), cpu = g.cpu
+        let base = try cpu.reserve(64)
+        cpu.x[9] = base
+        for i in 0..<3 { cpu.fp[i] = i+10; cpu.fpHigh[i] = i+20 }
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.x[9],base+48)
+        XCTAssertEqual(try (0..<6).map { try cpu.read(base+8*$0,8) },[10,11,12,20,21,22])
+        for i in 0..<3 {
+            XCTAssertEqual(cpu.fp[i+4],i+10)
+            XCTAssertEqual(cpu.fpHigh[i+4],i+20)
+        }
+        let h = try example([0x0c81401f]), bytes = h.cpu
+        let dest = try bytes.reserve(32)
+        bytes.x[0] = dest
+        bytes.x[1] = 28
+        bytes.fp[31] = 0x0807060504030201
+        bytes.fp[0] = 0x1817161514131211
+        bytes.fp[1] = 0x2827262524232221
+        try bytes.execute(4096,call:h.dispatch)
+        XCTAssertEqual(bytes.x[0],dest+28)
+        for index in 0..<24 {
+            XCTAssertEqual(try bytes.read(dest+index,1),16*(index%3)+index/3+1)
+        }
+        XCTAssertEqual(try bytes.read(dest+24,8),0)
+    }
+
+    func testIntegerPairwiseSumToScalar() throws {
+        let g = try example([0x5ef1b800])
+        g.cpu.fp[0] = Int.max
+        g.cpu.fpHigh[0] = 1
+        try g.cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(g.cpu.fp[0],Int.min)
+        XCTAssertEqual(g.cpu.fpHigh[0],0)
+    }
+
+    func testAdvSIMDBitwiseWidthsAndSelectMasks() throws {
+        // AND, BIC, ORR, ORN, EOR, BSL, BIT, BIF. V0 is also a mask or input.
+        let ops:[UInt32] = [0x4e221c20,0x4e621c20,0x4ea21c20,0x4ee21c20,
+                            0x6e221c20,0x6e621c20,0x6ea21c20,0x6ee21c20]
+        let expected = [0x24,0x82,0xbe,-0x19,0x9a,0xbe,0xe7,0x82]
+        for (op,result) in zip(ops,expected) {
+            for wide in [true,false] {
+                let g = try example([wide ? op : op & ~0x40000000]), cpu = g.cpu
+                for (i,word) in [0xc3,0xa6,0x3c].enumerated() {
+                    cpu.fp[i] = word
+                    cpu.fpHigh[i] = word
+                }
+                try cpu.execute(4096,call:g.dispatch)
+                XCTAssertEqual(cpu.fp[0],result)
+                XCTAssertEqual(cpu.fpHigh[0],wide ? result : 0)
+            }
+        }
+        let g = try example([0x4e221c00])
+        g.cpu.fp[0] = -1
+        g.cpu.fp[2] = 255
+        try g.cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(g.cpu.fp[0],255)
+    }
+
+    func testVariableVectorShiftCountsAndDestinationOverlap() throws {
+        let g = try example([0x6ee14401]), cpu = g.cpu // ushl v1.2d, v0.2d, v1.2d
+        cpu.fp[0] = -1
+        cpu.fpHigh[0] = 3
+        cpu.fp[1] = 0x12ff
+        cpu.fpHigh[1] = 0x1002
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[1],Int.max)
+        XCTAssertEqual(cpu.fpHigh[1],12)
+        let h = try example([0x0e214402]), narrow = h.cpu // sshl v2.8b, v0.8b, v1.8b
+        narrow.fp[0] = 0x01808080
+        narrow.fp[1] = 0x0880f8ff
+        narrow.fpHigh[2] = -1
+        try narrow.execute(4096,call:h.dispatch)
+        XCTAssertEqual(narrow.fp[2],0x00ffffc0)
+        XCTAssertEqual(narrow.fpHigh[2],0)
+        let k = try example([0x6ea14400]), wide = k.cpu // ushl v0.4s, v0.4s, v1.4s
+        wide.fp[0] = -1
+        wide.fpHigh[0] = -1
+        wide.fp[1] = 0x00000020000000e0
+        wide.fpHigh[1] = 0x000000ff00000001
+        try wide.execute(4096,call:k.dispatch)
+        XCTAssertEqual(wide.fp[0],0)
+        XCTAssertEqual(wide.fpHigh[0],0x7ffffffffffffffe)
+        let invalid = try example([0x2ee14401])
+        XCTAssertThrowsError(try invalid.cpu.execute(4096,call:invalid.dispatch))
+    }
+
     func testPackedIntegerEqualityAndUnsignedReduction() throws {
         for match in [true,false] {
             // cmeq v0.4s,v0.4s,v1.4s followed by umaxv s0,v0.4s

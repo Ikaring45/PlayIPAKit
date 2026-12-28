@@ -90,6 +90,34 @@ final class GuestSystemInfoTests: XCTestCase {
         }
     }
 
+    func testGuestBrokenDownTimeLeapDayOffsetAndOverflow() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let source = try cpu.reserve(8), output = try cpu.reserve(64)
+        try cpu.write(output+56,901,8)
+        try cpu.write(source,1709164800,8)
+        cpu.x[0] = source
+        cpu.x[1] = output
+        try g.dispatch("_gmtime_r")
+        XCTAssertEqual(cpu.x[0],output)
+        for (i,n) in [0,0,0,29,1,124,4,59,0].enumerated() {
+            XCTAssertEqual(try cpu.read(output+4*i,4),n)
+        }
+        XCTAssertEqual(try cpu.read(output+40,8),0)
+        XCTAssertTrue(try cpu.read(output+48,8) != 0)
+        XCTAssertEqual(try cpu.read(output+56,8),901)
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT:-3600))
+        try g.guestBrokenDownTime(source,output,zone:zone)
+        XCTAssertEqual(try cpu.read(output+8,4),23)
+        XCTAssertEqual(try cpu.read(output+12,4),28)
+        XCTAssertEqual(try cpu.read(output+40,8),-3600)
+        try cpu.write(source,Int.max,8)
+        cpu.x[0] = source
+        try g.dispatch("_localtime_r")
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertEqual(try cpu.read(g.guestErrno,4),84)
+        XCTAssertEqual(try cpu.read(output+56,8),901)
+    }
+
     private enum Query {
         case named(String)
         case mib(Int,Int)

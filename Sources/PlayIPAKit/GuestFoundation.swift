@@ -8,6 +8,7 @@ extension UIKitGuest {
         var indexSets = [Int:IndexSet]()
         var characterSets = [Int:CharacterSet]()
         var timeZones = [Int:TimeZone]()
+        var zoneNames = [String:Int]()
         var dates = [Int:Double]()
         var numberTypes = [Int:UInt8]()
         var typeNames = [UInt8:Int]()

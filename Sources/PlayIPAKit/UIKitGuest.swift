@@ -2400,6 +2400,8 @@ final class UIKitGuest {
             let seconds = Int(Date().timeIntervalSince1970.rounded(.down))
             if id != 0 { try cpu.write(id,seconds,8) }
             cpu.x[0] = seconds
+        case "_localtime_r","_gmtime_r":
+            try guestBrokenDownTime(id,cpu.x[1],zone:symbol == "_localtime_r" ? .current : .gmt)
         case "_gettimeofday":
             let now = Date()
             if id != 0 {

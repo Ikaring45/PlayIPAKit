@@ -20,6 +20,18 @@ final class GuestPairLongTests:XCTestCase {
         return cpu
     }
 
+    func testModifiedImmediateShiftsOnesBeforeInverting() throws {
+        let narrow = try run(0x2f01d7e0,0,0,prior:-1)
+        XCTAssertEqual(narrow.fp[0],Int(bitPattern:0xffc00000ffc00000))
+        XCTAssertEqual(narrow.fpHigh[0],0)
+        let wide = try run(0x4f01c7e0,0,0,prior:-1)
+        XCTAssertEqual(wide.fp[0],0x00003fff00003fff)
+        XCTAssertEqual(wide.fpHigh[0],wide.fp[0])
+        let ones = try run(0x6f07d7e0,0,0)
+        XCTAssertEqual(ones.fp[0],Int(bitPattern:0xff000000ff000000))
+        XCTAssertEqual(ones.fpHigh[0],ones.fp[0])
+    }
+
     func testVectorMultiplyAndNarrowReduction() throws {
         var bytes = Data(count:32)
         for var op:UInt32 in [0x4ea39c42,0x4eb1b840,0xd65f03c0] {

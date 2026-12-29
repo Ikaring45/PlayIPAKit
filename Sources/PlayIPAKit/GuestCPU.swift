@@ -1099,6 +1099,15 @@ final class GuestCPU {
             case _ where op & 0xbffffc00 == 0x2e205800:
                 fp[d] = ~fp[n]
                 fpHigh[d] = op & 0x40000000 != 0 ? ~fpHigh[n] : 0
+            case _ where op & 0x9ff8ec00 == 0x0f00c400:
+                // MOVI/MVNI, MSL #8 or #16. Set the vacated bits before
+                // inversion, then replicate each 32-bit lane.
+                let byte = (op>>16 & 7)*32 + (op>>5 & 31)
+                let shift = op & 4096 == 0 ? 8 : 16
+                let word = (byte << shift) | ((1 << shift) - 1)
+                let lane = word | (word << 32)
+                fp[d] = op & 0x20000000 == 0 ? lane : ~lane
+                fpHigh[d] = op & 0x40000000 == 0 ? 0 : fp[d]
             case _ where op & 0x9ff88c00 == 0x0f000400:
                 let shifted = ((op>>16 & 7)*32 + (op>>5 & 31)) << ((op>>13 & 3)*8)
                 let lane = shifted | (shifted << 32)

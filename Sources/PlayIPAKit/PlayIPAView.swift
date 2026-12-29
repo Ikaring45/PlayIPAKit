@@ -96,14 +96,15 @@ public struct PlayIPAView: View {
                                     let frame = try await session.tap(button)
                                     if output?.id == result.id { output = Output(id:result.id,name:result.name,frame:frame) }
                                 } catch {
-                                    output = nil
-                                    throw error
+                                    if let current = output, current.id == result.id {
+                                        output = current.stopped(after:error)
+                                    }
                                 }
                             }
                         }
                         .id(screen.depth)
                         .transition(.opacity)
-                        .disabled(busy)
+                        .disabled(busy || result.frame.stoppedReason != nil)
                     } else if let image = result.image {
                         Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 480)
                     }
@@ -115,6 +116,12 @@ public struct PlayIPAView: View {
                                 if output?.id == result.id { output = Output(id:result.id,name:result.name,frame:frame) }
                             }
                         }.disabled(busy)
+                    }
+                    if let reason = result.frame.stoppedReason {
+                        DisclosureGroup("実行停止・最後に描画した画面を表示中") {
+                            ScrollView { Text(reason).font(.caption).textSelection(.enabled) }
+                                .frame(maxHeight:110)
+                        }.font(.footnote)
                     }
                     Text("\(result.frame.steps) ステップ").monospacedDigit()
                 }.animation(.easeInOut(duration:0.22),value:result.frame.screen?.depth)
@@ -130,9 +137,8 @@ public struct PlayIPAView: View {
                     } catch is CancellationError {
                         return
                     } catch {
-                        if output?.id == result.id {
-                            output = nil
-                            message = error.localizedDescription
+                        if let current = output, current.id == result.id {
+                            output = current.stopped(after:error)
                         }
                     }
                 }
@@ -215,6 +221,9 @@ private struct Output: Identifiable {
     let id: UUID
     let name: String
     let frame: Frame
+    func stopped(after error:Error) -> Output {
+        Output(id:id,name:name,frame:frame.frozen(after:error.localizedDescription))
+    }
     var image: UIImage? {
         guard let source = CGDataProvider(data: frame.pixels as CFData),
               let cg = CGImage(width: 128, height: 128, bitsPerComponent: 8, bitsPerPixel: 32,

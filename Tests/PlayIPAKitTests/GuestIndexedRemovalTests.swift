@@ -101,4 +101,43 @@ final class GuestIndexedRemovalTests: XCTestCase {
         _ = try send(g,array,"addObject:",item)
         XCTAssertNotEqual(try g.cpu.read(word,8),before)
     }
+
+    func testBatchedInsertionAndReplacementUseFinalPositions() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let array = try g.make("NSMutableArray"), source = try g.make("NSArray")
+        let values = try (0..<5).map { _ in try g.make("NSObject") }
+        g.collection.arrays[array] = [values[1],values[3]]
+        g.collection.arrays[source] = [values[0],values[2],values[4]]
+        let indexes = try g.make("NSMutableIndexSet")
+        g.collection.indexSets[indexes] = IndexSet([0,2,4])
+        let mutation = try g.cpu.read(array+128,8)
+        _ = try send(g,array,"insertObjects:atIndexes:",source,indexes)
+        XCTAssertEqual(g.collection.arrays[array],values)
+        XCTAssertEqual(try g.cpu.read(array+128,8),mutation+1)
+        let subset = try send(g,array,"objectsAtIndexes:",indexes)
+        XCTAssertEqual(g.collection.arrays[subset],g.collection.arrays[source])
+        g.collection.arrays[source] = [values[4],values[2],values[0]]
+        _ = try send(g,array,"replaceObjectsAtIndexes:withObjects:",indexes,source)
+        XCTAssertEqual(g.collection.arrays[array],[values[4],values[1],values[2],values[3],values[0]])
+        XCTAssertEqual(g.collection.arrays[subset],[values[0],values[2],values[4]])
+    }
+
+    func testBatchedInsertionCanAliasAndRejectsInvalidIndexesAtomically() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let array = try g.make("NSMutableArray"), set = try g.make("NSIndexSet")
+        let a = try g.make("NSObject"), b = try g.make("NSObject")
+        g.collection.arrays[array] = [a,b]
+        let before = try g.cpu.read(array+128,8)
+        for bad in [IndexSet([0,4]),IndexSet([1]),IndexSet()] {
+            g.collection.indexSets[set] = bad
+            XCTAssertThrowsError(try send(g,array,"insertObjects:atIndexes:",array,set))
+            XCTAssertEqual(try g.cpu.read(array+128,8),before)
+            XCTAssertEqual(g.collection.arrays[array],[a,b])
+        }
+        g.collection.indexSets[set] = IndexSet([1,3])
+        _ = try send(g,array,"insertObjects:atIndexes:",array,set)
+        XCTAssertEqual(g.collection.arrays[array],[a,a,b,b])
+        g.collection.indexSets[set] = IndexSet([1,5])
+        XCTAssertThrowsError(try send(g,array,"objectsAtIndexes:",set))
+    }
 }

@@ -338,12 +338,14 @@ extension UIKitGuest {
                 tinted.pixels[offset+3] = UInt8((Int(tinted.pixels[offset+3])*Int(color[3])+127)/255)
             }
             let ref = try registerPicture(tinted,scale:picture.scale)
+            attributes[ref,default:[:]]["flipsRTL"] = attributes[id]?["flipsRTL"]
             attributes[ref,default:[:]]["renderingMode"] = selector.hasSuffix("renderingMode:") ? cpu.x[3] : (attributes[id]?["renderingMode"] ?? 0)
             cpu.x[0] = ref
         case "renderingMode": cpu.x[0] = attributes[id]?["renderingMode"] ?? 0
         case "imageWithRenderingMode:":
             let ref = try make("UIImage")
             pictures[ref] = picture
+            attributes[ref,default:[:]]["flipsRTL"] = attributes[id]?["flipsRTL"]
             attributes[ref,default:[:]]["renderingMode"] = arg
             cpu.x[0] = ref
         default: return false

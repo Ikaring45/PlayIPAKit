@@ -129,6 +129,7 @@ extension UIKitGuest {
                 attributes[id]?["layoutDirty"] = 0
                 if !isLayer { try solveGuestConstraints(id) }
                 try callback(id,isLayer ? "layoutSublayers" : "layoutSubviews")
+                if !isLayer { try layoutIntrinsicStrip(id) }
             }
             if !isLayer, !constraintsOnly, let source = attributes[id]?["pendingVisibleReload"],
                let frame = viewFrames[id], frame[2] > 0, frame[3] > 0, attributes[id]?["reloading"] == nil {

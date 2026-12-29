@@ -43,7 +43,7 @@ extension UIKitGuest {
         return ["UIScrollView","UICollectionView","UITableView"].contains(type(view))
     }
 
-    // Frames are local to the parent. This model assumes no transform or scroll offset.
+    // Layout frames stay local to the parent. Layer transforms are applied at display time.
     func storeViewFrame(_ id:Int,kind:String) throws {
         let rect = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
         var remaining = 4096
@@ -84,6 +84,37 @@ extension UIKitGuest {
             }
             try applyFrame(child,type(child),next,depth+1,&remaining)
         }
+    }
+
+    func windowForView(_ id:Int) throws -> Int {
+        // A delegate's stored property is independent of the view tree.
+        if let window = attributes[id]?["setWindow:"] { return window }
+        let controller = attributes[visible]?["setRootViewController:"] ?? 0
+        let root = attributes[controller]?["view"] ?? 0
+        var current = id
+        for _ in 0..<128 {
+            guard current != 0 else { return 0 }
+            if var name = objects[current] {
+                // A window is its own window. Use the class records, since a
+                // subclass's name need not contain "Window" and vice versa.
+                for depth in 0..<64 {
+                    if name == "UIWindow" { return current }
+                    guard let cls = classIDs[name], classes[cls] != nil else { break }
+                    guard depth < 63 else { throw Stop("クラス継承の上限") }
+                    name = type(try image.load(cls &+ 8))
+                }
+            }
+            if let parent = attributes[current]?["superview"], parent != 0 {
+                current = parent
+                continue
+            }
+            // The renderer starts at the installed root controller's view.
+            // Its window is implicit unless it has an explicit superview.
+            guard visible != 0, controller != 0, current == root,
+                  (attributes[controller]?["rootWindow"] ?? visible) == visible else { return 0 }
+            return visible
+        }
+        throw Stop("ビュー階層の上限または循環参照")
     }
 
     func isDescendant(_ object:Int,of ancestor:Int) throws -> Bool {
@@ -390,7 +421,7 @@ extension UIKitGuest {
         var result = [GuestLabel]()
         var videoCount = 0, pixelBudget = 32_000_000
         var seen = Set<Int>()
-        func visit(_ id:Int,_ x:Double,_ y:Double,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?,_ opacity:Double,_ axHidden:Bool) throws {
+        func visit(_ id:Int,_ parent:LayerPlacement,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?,_ opacity:Double,_ axHidden:Bool) throws {
             guard depth <= 64, seen.count < 4096, seen.insert(id).inserted else {
                 throw Stop("ビュー階層の上限または循環参照")
             }
@@ -399,13 +430,15 @@ extension UIKitGuest {
             let enabled = attributes[id]?["interaction"] ?? (["UILabel","UIImageView"].contains(type(id)) ? 0 : 1)
             let alpha = Double(bitPattern:UInt64(truncatingIfNeeded:attributes[id]?["alpha"] ?? Int(1.0.bitPattern)))
             let accessibilityHidden = axHidden || attributes[id]?["setAccessibilityElementsHidden:"] == 1
-            let canInteract = interactive && enabled != 0 && alpha >= 0.01
             let frame = viewFrames[id] ?? labels[id]?.rect
-            let left = x + (depth == 0 ? 0 : frame?[0] ?? 0)
-            let top = y + (depth == 0 ? 0 : frame?[1] ?? 0)
+            let backing = attributes[id]?["layer"]
+            let width = frame?[2] ?? 390.0, height = frame?[3] ?? 844.0
+            let own = try displayPlacement(parent,layer:backing,x:depth == 0 ? 0 : frame?[0] ?? 0,
+                                           y:depth == 0 ? 0 : frame?[1] ?? 0,width:width,height:height)
+            let canInteract = interactive && enabled != 0 && alpha >= 0.01 && own.sx > 0 && own.sy > 0
             var inherited = clip
             if clipsChildren(id) {
-                let bounds:[Double] = [left,top,frame?[2] ?? 390.0,frame?[3] ?? 844.0]
+                let bounds = [own.x,own.y,width*own.sx,height*own.sy]
                 inherited = clip.map { GuestLabel.intersection($0,bounds) } ?? bounds
             }
             if depth > 0, var label = labels[id] {
@@ -415,8 +448,21 @@ extension UIKitGuest {
                 if let name = attributes[id]?["setAccessibilityLabel:"], name != 0 {
                     label.accessibilityLabel = try text(name)
                 }
-                label.rect[0] = left
-                label.rect[1] = top
+                label.rect[0] = own.x
+                label.rect[1] = own.y
+                if own.sx != 1 || own.sy != 1 {
+                    label.rect[2] = width*own.sx
+                    label.rect[3] = height*own.sy
+                    // GuestLabel has one em size. Nonuniform scaling uses the
+                    // vertical size while preserving the mapped text box.
+                    label.fontSize *= own.sy
+                    for i in label.contentInsets.indices {
+                        label.contentInsets[i] *= i % 2 == 0 ? own.sy : own.sx
+                    }
+                    guard (label.rect + label.contentInsets + [label.fontSize]).allSatisfy({
+                        $0.isFinite && abs($0) <= 10_000_000
+                    }) else { throw Stop("変換したラベルの表示範囲を超えています") }
+                }
                 if isHidden {
                     // Compiled constraints refer to the original array indices.
                     label.text = ""
@@ -448,20 +494,21 @@ extension UIKitGuest {
                 }
                 result.append(label)
             }
-            if !isHidden, let backing = attributes[id]?["layer"] {
+            let descendants = try displayPlacement(own,layer:backing,x:0,y:0,width:width,height:height,sublayers:true)
+            if !isHidden, let backing {
                 for layer in [backing] + (layerChildren[backing] ?? []) {
                     guard attributes[layer]?["player"] != nil, attributes[layer]?["setHidden:"] != 1,
                           let video = try videoForLayer(layer) else { continue }
                     guard layout == nil else { throw Stop("動画レイヤーの制約レイアウトは未対応です") }
                     var rect:[Double]
                     if layer == backing {
-                        rect = [0,0,frame?[2] ?? 390,frame?[3] ?? 844]
+                        rect = [own.x,own.y,width*own.sx,height*own.sy]
                     } else {
                         guard let local = viewFrames[layer] else { continue }
-                        rect = local
+                        let placement = try displayPlacement(descendants,layer:layer,x:local[0],y:local[1],
+                                                             width:local[2],height:local[3])
+                        rect = [placement.x,placement.y,local[2]*placement.sx,local[3]*placement.sy]
                     }
-                    rect[0] += left
-                    rect[1] += top
                     var surface = GuestLabel()
                     surface.rect = rect
                     surface.clipRect = inherited
@@ -484,10 +531,10 @@ extension UIKitGuest {
             }
             for child in siblings {
                 let hiddenFromReader = accessibilityHidden || (modal != nil && modal != child)
-                try visit(child,left,top,depth+1,isHidden,canInteract,inherited,opacity * alpha,hiddenFromReader)
+                try visit(child,descendants,depth+1,isHidden,canInteract,inherited,opacity * alpha,hiddenFromReader)
             }
         }
-        try visit(root,0,0,0,false,true,nil,1,false)
+        try visit(root,(0,0,1,1),0,false,true,nil,1,false)
         return result
     }
 }

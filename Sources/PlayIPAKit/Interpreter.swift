@@ -14,6 +14,18 @@ struct Frame {
     var screen: GuestScreen?
     var session: GuestSession?
     var frameworkCalls = [String:Int]()
+
+    // A frozen frame has no runnable state. Its step count is the time
+    // of the successful presentation, not the subsequent failure.
+    var stoppedReason:String?
+    func frozen(after reason:String) -> Frame {
+        var result = self
+        result.session = nil
+        result.timedWork = false
+        result.pendingTasks = 0
+        result.stoppedReason = reason
+        return result
+    }
 }
 
 enum Interpreter {

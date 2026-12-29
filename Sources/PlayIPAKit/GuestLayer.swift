@@ -49,6 +49,46 @@ extension UIKitGuest {
         switch selector {
         case "layer":
             cpu.x[0] = try make(kind)
+        case "setStartPoint:","setEndPoint:","startPoint","endPoint":
+            guard kind == "CAGradientLayer" else { return false }
+            let start = selector == "setStartPoint:" || selector == "startPoint"
+            let key = start ? "gradientStart" : "gradientEnd"
+            if selector.hasPrefix("set") {
+                guard cpu.fp.prefix(2).allSatisfy({ Double(bitPattern:UInt64(truncatingIfNeeded:$0)).isFinite })
+                    else { throw Stop("グラデーションの座標が不正です") }
+                for i in 0..<2 { attributes[id,default:[:]][key+String(i)] = cpu.fp[i] }
+            } else {
+                for i in 0..<2 {
+                    let fallback = i == 0 ? 0.5 : (start ? 0.0 : 1.0)
+                    cpu.fp[i] = attributes[id]?[key+String(i)] ?? Int(fallback.bitPattern)
+                    cpu.fpHigh[i] = 0
+                }
+            }
+        case "setColors:","setLocations:","colors","locations":
+            guard kind == "CAGradientLayer" else { return false }
+            let colors = selector == "setColors:" || selector == "colors"
+            let key = colors ? "gradientColors" : "gradientLocations"
+            if !selector.hasPrefix("set") { cpu.x[0] = attributes[id]?[key] ?? 0 }
+            else if arg == 0 { attributes[id]?[key] = nil }
+            else {
+                if type(arg) == "NSConstantArray" { _ = try foundation("count",arg,type(arg),0) }
+                guard let values = collection.arrays[arg], values.count <= 4096,
+                      values.allSatisfy({ type($0) == (colors ? "CGColor" : "NSNumber") }),
+                      collection.entries + values.count <= cpu.objectLimit*8
+                else { throw Stop("グラデーションの配列が不正です") }
+                let copy = try make("NSArray")
+                collection.arrays[copy] = values
+                collection.entries += values.count
+                attributes[id,default:[:]][key] = copy
+            }
+        case "setType:","type":
+            guard kind == "CAGradientLayer" else { return false }
+            if selector == "setType:" { attributes[id,default:[:]]["gradientType"] = arg }
+            else { cpu.x[0] = attributes[id]?["gradientType"] ?? image.imports.first(where:{ $0.value == "_kCAGradientLayerAxial" })?.key ?? 0 }
+
+        case "transform","setTransform:","sublayerTransform","setSublayerTransform:",
+             "affineTransform","setAffineTransform:":
+            try layerTransform(selector,id,arg)
         case "position", "setPosition:", "anchorPoint", "setAnchorPoint:", "setBounds:":
             try layerGeometry(selector,id)
         case "addSublayer:":

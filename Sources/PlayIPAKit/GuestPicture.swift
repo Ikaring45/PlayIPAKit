@@ -80,6 +80,18 @@ extension UIKitGuest {
 
     func pictureCall(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
         switch (kind,selector) {
+        case ("UIImage","imageFlippedForRightToLeftLayoutDirection"):
+            // The current guest trait environment is left-to-right. Preserve
+            // the pixels and mark the derived image for automatic mirroring.
+            if attributes[id]?["flipsRTL"] == 1 { cpu.x[0] = id; return true }
+            let ref = try make("UIImage")
+            pictures[ref] = pictures[id]
+            pictureLayouts[ref] = pictureLayouts[id]
+            attributes[ref] = attributes[id] ?? [:]
+            attributes[ref]?["flipsRTL"] = 1
+            cpu.x[0] = ref
+        case ("UIImage","flipsForRightToLeftLayoutDirection"):
+            cpu.x[0] = attributes[id]?["flipsRTL"] ?? 0
         case ("UIImage","animatedImageWithImages:duration:"):
             let duration = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
             guard duration.isFinite, duration > 0, duration <= 86400,

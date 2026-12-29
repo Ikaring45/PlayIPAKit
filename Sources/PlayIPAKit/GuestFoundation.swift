@@ -68,6 +68,7 @@ extension UIKitGuest {
         var sharedSession = 0
         var predicates = [Int:GuestComparison]()
         var formatOperations = 0
+        var numberFormatOperations = 0
         var entries = 0, defaults = 0
     }
 
@@ -199,6 +200,9 @@ extension UIKitGuest {
         return try image.load(id+16)
     }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind == "NSNumberFormatter" {
+            return try numberFormatterCall(selector,object,arg)
+        }
         if kind == "NSCharacterSet" || kind == "NSMutableCharacterSet" {
             let standard:CharacterSet?
             switch selector {
@@ -273,9 +277,9 @@ extension UIKitGuest {
         }
         if kind == "NSLayoutConstraint", try constraintMessage(selector,object,arg) { return true }
         if Self.layoutSelectors.contains(selector), try layoutMessage(selector,object,kind,arg) { return true }
-        if kind == "CAShapeLayer" || kind == "CALayer" {
+        if kind == "CAShapeLayer" || kind == "CAGradientLayer" || kind == "CALayer" {
             if try layerCall(selector,object,kind,arg) { return true }
-            if kind == "CAShapeLayer" { return try foundation(selector,object,"CALayer",arg) }
+            if kind != "CALayer" { return try foundation(selector,object,"CALayer",arg) }
         }
         if kind == "NSTimer" || kind == "NSRunLoop", try timerCall(selector,object,kind,arg) { return true }
         if kind == "NSURLRequest" || kind == "NSMutableURLRequest" || kind == "NSURLProtocol" {
@@ -3038,6 +3042,7 @@ extension UIKitGuest {
              ("NSSet","enumerateObjectsUsingBlock:"), ("NSMutableSet","enumerateObjectsUsingBlock:"),
              ("NSSet","enumerateObjectsWithOptions:usingBlock:"), ("NSMutableSet","enumerateObjectsWithOptions:usingBlock:"),
              ("NSCountedSet","enumerateObjectsUsingBlock:"), ("NSCountedSet","enumerateObjectsWithOptions:usingBlock:"),
+             ("NSOrderedCollectionDifference","countByEnumeratingWithState:objects:count:"),
              ("NSEnumerator","countByEnumeratingWithState:objects:count:"),
              ("NSDirectoryEnumerator","countByEnumeratingWithState:objects:count:"),
              ("NSMapTable","countByEnumeratingWithState:objects:count:"),
@@ -3385,6 +3390,60 @@ extension UIKitGuest {
             }
         case ("NSMutableArray","removeLastObject"):
             _ = collection.arrays[object]?.popLast()
+        case ("NSArray","differenceFromArray:"), ("NSArray","differenceFromArray:withOptions:"),
+             ("NSMutableArray","differenceFromArray:"), ("NSMutableArray","differenceFromArray:withOptions:"):
+            guard ["NSArray","NSMutableArray","NSConstantArray"].contains(type(arg)) else { throw Stop("差分の比較元には配列が必要です") }
+            cpu.x[0] = try arrayDifference(from:elements(arg),to:elements(object),
+                                          options:selector == "differenceFromArray:" ? 0 : second) { a,b in
+                try equal(a,b)
+            }
+        case ("NSOrderedCollectionDifference","hasChanges"), ("NSOrderedCollectionDifference","insertions"),
+             ("NSOrderedCollectionDifference","removals"), ("NSOrderedCollectionChange","object"),
+             ("NSOrderedCollectionChange","index"), ("NSOrderedCollectionChange","associatedIndex"),
+             ("NSOrderedCollectionChange","changeType"):
+            guard let value = attributes[object]?[selector] else { throw Stop("差分情報がありません") }
+            cpu.x[0] = value
+        case ("NSMutableArray","insertObjects:atIndexes:"), ("NSMutableArray","replaceObjectsAtIndexes:withObjects:"),
+             ("NSArray","objectsAtIndexes:"), ("NSMutableArray","objectsAtIndexes:"):
+            let inserting = selector == "insertObjects:atIndexes:"
+            let reading = selector == "objectsAtIndexes:"
+            let set = inserting ? second : arg
+            guard ["NSIndexSet","NSMutableIndexSet"].contains(type(set)) else { throw Stop("IndexSet が必要です") }
+            let indexes = collection.indexSets[set] ?? IndexSet()
+            let original = try elements(object)
+            guard indexes.count <= 4096, (indexes.first ?? 0) >= 0,
+                  (indexes.last ?? -1) < original.count + (inserting ? indexes.count : 0)
+            else { throw Stop("配列の範囲外") }
+            if reading {
+                try charge(indexes.count)
+                let copy = try make("NSArray")
+                collection.arrays[copy] = indexes.map { original[$0] }
+                cpu.x[0] = copy
+                return true
+            }
+            let source = inserting ? arg : second
+            guard ["NSArray","NSMutableArray","NSConstantArray"].contains(type(source)) else { throw Stop("配列が必要です") }
+            let values = try elements(source)
+            guard values.count == indexes.count else { throw Stop("配列とインデックスの件数が異なります") }
+            if !values.isEmpty {
+                var result = [Int]()
+                if inserting {
+                    // Indexes refer to the final array, even for self insertion.
+                    try charge(values.count)
+                    result.reserveCapacity(original.count+values.count)
+                    var next = 0
+                    for i in 0..<(original.count+values.count) {
+                        if indexes.contains(i) { result.append(values[next]); next += 1 }
+                        else { result.append(original[i-next]) }
+                    }
+                } else {
+                    result = original
+                    for (i,value) in zip(indexes,values) { result[i] = value }
+                }
+                try cpu.write(object &+ 128,cpu.read(object &+ 128,8) &+ 1,8)
+                collection.arrays[object] = result
+            }
+            cpu.x[0] = 0
         case ("NSMutableArray","removeObjectsAtIndexes:"):
             guard ["NSIndexSet","NSMutableIndexSet"].contains(type(arg)) else { throw Stop("IndexSet が必要です") }
             if let indexes = collection.indexSets[arg], let last = indexes.last {

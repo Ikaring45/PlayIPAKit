@@ -66,6 +66,7 @@ final class UIKitGuest {
     var artwork = GuestArtwork()
     var layerChildren = [Int:[Int]]()
     var layingOut = Set<Int>()
+    var launchUI = GuestLaunchPresentation()
     let sql = GuestSQLite()
     let managed = GuestManagedData()
     var guestTask = GuestTask()
@@ -523,6 +524,7 @@ final class UIKitGuest {
                     try releaseCopiedBlock(block.context)
                 }
                 if let group = block.group { try leaveGroup(group) }
+                if block.main { try presentLaunchTurn() }
             }
             catch let error as Stop {
                 throw Stop("非同期処理 \(index)・\(cpu.steps) ステップ\n" + (error.errorDescription ?? "未対応"))
@@ -619,6 +621,7 @@ final class UIKitGuest {
                 } else { try cpu.execute(item.entry,call:dispatch) }
                 if item.releaseAfterCall { try releaseCopiedBlock(item.context) }
                 if let group = item.group { try leaveGroup(group) }
+                if item.main { try presentLaunchTurn() }
             } catch let error as Stop {
                 throw Stop("条件待機中の非同期処理・" + (error.errorDescription ?? "未対応"))
             }
@@ -649,6 +652,7 @@ final class UIKitGuest {
     var classes = [Int:String]()
     var categories = [String:[Int]]()
     var addedMethods = [String:[String:Int]]()
+    var addedReturnTypes = [String:[String:Character]]()
     var methodTypes = [Int:Int]()
     var protocolIDs = [String:Int]()
     var metaOwners = [Int:Int]()
@@ -984,7 +988,7 @@ final class UIKitGuest {
     ]
 
     static let externalParents = foundationParents.merging([
-        "CAShapeLayer":"CALayer","UIWindowScene":"UIScene","UIButton":"UIControl","UIControl":"UIView",
+        "CAShapeLayer":"CALayer","CAGradientLayer":"CALayer","UIWindowScene":"UIScene","UIButton":"UIControl","UIControl":"UIView",
         "UILabel":"UIView","UIWindow":"UIView","UIView":"UIResponder","UIImageView":"UIView",
         "UIScrollView":"UIView","UINavigationBar":"UIView","UIToolbar":"UIView",
         "UIViewController":"UIResponder","UINavigationController":"UIViewController",
@@ -1109,6 +1113,8 @@ final class UIKitGuest {
     func objectProperty(_ object:Int,key:String) throws -> Int {
         if let record = managed.records[object] { return try managedField(record,key) }
         let name = type(object)
+        let continuation = cpu.continuation
+        defer { cpu.continuation = continuation }
         guard !key.isEmpty, !key.contains(":"), key.utf8.count < 256, initializationDepth < 32,
               let cls = classIDs[name] else { throw Stop("未対応の KVC 参照 " + name) }
         let registers = cpu.x, fp = cpu.fp, high = cpu.fpHigh, pc = cpu.pc
@@ -1121,16 +1127,29 @@ final class UIKitGuest {
         }
         let suffix = key.prefix(1).uppercased() + key.dropFirst()
         for selector in ["get"+suffix,key,"is"+suffix,"_"+key] {
-            if let entry = try inheritedMethod(cls,selector,isClass:false) {
-                guard let record = methodHandles.first(where:{ $0.value.entry == entry && $0.value.key == cpu.x[1] }),
-                      let encoding = methodTypes[record.key], let code = try image.cString(encoding).first,
-                      "@BcCsSiIlLqQ".contains(code) else { throw Stop("未対応の KVC 戻り値です") }
+            if let entry = try inheritedMethod(cls,selector,isClass:false) ?? resolveInstance(cls,selector) {
+                let code:Character?
+                if addedMethods[name]?[selector] == entry {
+                    code = addedReturnTypes[name]?[selector]
+                    cpu.x[1] = try registerSelector(selector)
+                } else if let record = methodHandles.first(where:{ $0.value.entry == entry && $0.value.key == cpu.x[1] }),
+                          let encoding = methodTypes[record.key] {
+                    code = try image.cString(encoding).first
+                } else { code = nil }
+                guard let code, "@BcCsSiIlLqQfd".contains(code) else { throw Stop("未対応の KVC 戻り値です") }
                 cpu.x[0] = object
+                cpu.continuation = nil
                 try cpu.execute(entry,call:dispatch)
                 if code == "@" { return cpu.x[0] }
                 let ref = try make("NSNumber")
                 let value = cpu.x[0]
+                collection.numberTypes[ref] = code.asciiValue
                 switch code {
+                case "f","d":
+                    let scalar = code == "f" ? Double(Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0]))) :
+                        Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+                    collection.floating[ref] = scalar
+                    collection.numbers[ref] = NSNumber(value:scalar).intValue
                 case "B","C": collection.numbers[ref] = value & 255
                 case "c": collection.numbers[ref] = Int(Int8(truncatingIfNeeded:value))
                 case "S": collection.numbers[ref] = value & 65535
@@ -1371,6 +1390,7 @@ final class UIKitGuest {
     static let swiftQueueAsync = "_$sSo17OS_dispatch_queueC8DispatchE5async5group3qos5flags7executeySo0a1_b1_F0CSg_AC0D3QoSVAC0D13WorkItemFlagsVyyXBtF"
 
     func dispatch(_ symbol: String) throws {
+        if symbol.hasPrefix("_CATransform3D"), try transform3DCall(symbol) { return }
         if symbol.hasPrefix("_sqlite3_") {
             try sql.call(String(symbol.dropFirst(9)),cpu)
             return
@@ -1386,6 +1406,19 @@ final class UIKitGuest {
             if let cls = classIDs[kind] { try initializeClass(cls) }
         }
         switch symbol {
+        case "_CGRectEqualToRect","_CGSizeEqualToSize","_CGPointEqualToPoint","_UIEdgeInsetsEqualToEdgeInsets":
+            let length = symbol == "_CGSizeEqualToSize" || symbol == "_CGPointEqualToPoint" ? 2 : 4
+            func components(_ start:Int) -> [Double] {
+                var values = cpu.fp[start..<(start+length)].map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+                if symbol == "_CGRectEqualToRect" {
+                    for i in 0..<2 where values[i+2] < 0 {
+                        values[i] += values[i+2]
+                        values[i+2] = -values[i+2]
+                    }
+                }
+                return values
+            }
+            cpu.x[0] = components(0) == components(length) ? 1 : 0
         case "_CGRectInset","_CGRectOffset":
             let fields = cpu.fp.prefix(6).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
             for axis in 0..<2 {
@@ -1473,10 +1506,14 @@ final class UIKitGuest {
             cpu.x[0] = method.block
             cpu.continuation = method.entry
         case "_class_addMethod","_class_replaceMethod":
-            let name = try image.cString(cpu.x[1])
+            let name = try selectorName(cpu.x[1])
             guard id != 0, kind != "?", arg != 0 else { cpu.x[0] = 0; return }
             let old = try method(id,name)
             if symbol == "_class_addMethod" && old != nil { cpu.x[0] = 0; return }
+            // A dynamically registered property can be read later through
+            // KVC. Copy its return code while the caller owns the encoding.
+            let encoding = cpu.x[3]
+            addedReturnTypes[kind,default:[:]][name] = encoding == 0 ? nil : (try? runtimeName(encoding))?.first
             addedMethods[kind,default:[:]][name] = arg
             cpu.x[0] = symbol == "_class_addMethod" ? 1 : (old ?? 0)
         case "_class_getInstanceMethod", "_class_getClassMethod":
@@ -1746,7 +1783,7 @@ final class UIKitGuest {
                 }
                 cpu.x[0] = object
                 if ["initWithFrame:","setFrame:"].contains(selector), ["UIView","UIWindow","UILabel","UIButton","UIControl",
-                        "UIImageView","UIScrollView","UICollectionReusableView","UICollectionViewCell"].contains(type(parent)) {
+                        "UIImageView","UIScrollView","UICollectionView","UITableView","UICollectionReusableView","UICollectionViewCell"].contains(type(parent)) {
                     try storeViewFrame(object,kind:type(parent))
                     return
                 }
@@ -1762,6 +1799,10 @@ final class UIKitGuest {
                     cpu.x[0] = try loadControllerView(object)
                     return
                 }
+                if metaOwners[current] != nil, selector == "resolveInstanceMethod:" || selector == "resolveClassMethod:" {
+                    cpu.x[0] = 0
+                    return
+                }
                 if parent != 0, try foundation(selector,object,type(parent),arg) { return }
                 if type(parent) == "NSObject", classes[current] != nil,
                    selector == "copy" || selector == "mutableCopy" {
@@ -1774,7 +1815,7 @@ final class UIKitGuest {
                 }
                 if let base = Self.externalParents[type(parent)], try inheritedUIKit(selector,object,base,arg) { return }
             }
-            guard ["init","viewDidLoad","viewWillAppear:","viewDidAppear:","viewWillDisappear:","viewDidDisappear:"].contains(selector) else { throw Stop("未対応の super 呼び出し \(selector)") }
+            guard ["init","viewDidLoad","viewWillLayoutSubviews","viewDidLayoutSubviews","viewWillAppear:","viewDidAppear:","viewWillDisappear:","viewDidDisappear:"].contains(selector) else { throw Stop("未対応の super 呼び出し \(selector)") }
             cpu.x[0] = object
         case "_objc_opt_respondsToSelector":
             cpu.x[0] = try responds(id,cpu.x[1]) ? 1 : 0
@@ -3297,6 +3338,12 @@ final class UIKitGuest {
             case "currentTitleColor","titleColorForState:":
                 let state = selector == "currentTitleColor" ? (attributes[id]?["controlState"] ?? 0) : arg
                 cpu.x[0] = attributes[id]?["titleColor"+String(state)] ?? attributes[id]?["titleColor0"] ?? 0
+            case "removeTarget:action:forControlEvents:":
+                if cpu.x[4] & 64 != 0, let action = actions[id], arg == 0 || arg == action.target {
+                    let requested = try cpu.x[3] == 0 ? nil : selectorName(cpu.x[3])
+                    if requested == nil || requested == action.selector { actions[id] = nil }
+                }
+                cpu.x[0] = 0
             case "addTarget:action:forControlEvents:":
                 if cpu.x[4] & 64 != 0 { actions[id] = (arg,try selectorName(cpu.x[3])) }
             case "setText:": labels[id,default:GuestLabel()].text = try text(arg)
@@ -3317,7 +3364,7 @@ final class UIKitGuest {
                 }
             case "setWindow:":
                 attributes[id,default:[:]][selector] = arg
-            case "window": cpu.x[0] = attributes[id]?["setWindow:"] ?? 0
+            case "window": cpu.x[0] = try windowForView(id)
             case "insertSubview:atIndex:","insertSubview:belowSubview:","insertSubview:aboveSubview:",
                  "bringSubviewToFront:","sendSubviewToBack:","exchangeSubviewAtIndex:withSubviewAtIndex:":
                 try reorderView(selector,parent:id,child:arg,relative:cpu.x[3])
@@ -3393,6 +3440,10 @@ final class UIKitGuest {
                     if parent != 0, try foundation(selector,id,type(parent),arg) { return }
                     if let base = Self.externalParents[type(parent)], try inheritedUIKit(selector,id,base,arg) { return }
                 } else if let base = Self.externalParents[kind], try inheritedUIKit(selector,id,base,arg) { return }
+                if !isClass, selector == "valueForKey:", classIDs[kind] != nil {
+                    cpu.x[0] = try objectProperty(id,key:text(arg))
+                    return
+                }
                 if !isClass, let cls = classIDs[kind], let imp = try resolveInstance(cls,selector) {
                     cpu.continuation = imp
                     return
@@ -3418,6 +3469,11 @@ final class UIKitGuest {
         let geometry = ["_CGPointZero":16,"_CGSizeZero":16,"_CGRectZero":32,"_UIEdgeInsetsZero":32,
                         "_NSDirectionalEdgeInsetsZero":32,"_CGAffineTransformIdentity":48]
         for (site,symbol) in image.imports {
+            if symbol == "_CATransform3DIdentity", constants[symbol] == nil {
+                let address = try cpu.reserve(128)
+                try storeTransform3DIdentity(at:address)
+                constants[symbol] = address
+            }
             // Imported structs point directly at their components. Without
             // backing storage the guest would interpret GOT entries as doubles.
             if let size = geometry[symbol], constants[symbol] == nil {
@@ -3453,6 +3509,15 @@ final class UIKitGuest {
     }
 
     func run(storyboard: Storyboard?, sceneDelegate: String?) throws -> Frame {
+        defer { launchUI = GuestLaunchPresentation() }
+        do { return try launch(storyboard:storyboard,sceneDelegate:sceneDelegate) }
+        catch let error as Stop {
+            if let frame = stoppedLaunchFrame(error) { return frame }
+            throw error
+        }
+    }
+
+    private func launch(storyboard: Storyboard?, sceneDelegate: String?) throws -> Frame {
         if let list = image.sections["__objc_classlist"] {
             guard list.size <= 8*131072, list.size % 8 == 0 else { throw Stop("クラス数超過") }
             for i in 0..<(list.size/8) {
@@ -3530,6 +3595,7 @@ final class UIKitGuest {
                        second:session,third:options)
             try postLifecycle("UISceneWillConnectNotification",from:scene)
             try invoke(owner,"sceneWillEnterForeground:",scene,optional:true)
+            launchUI.active = true
             // Give queued startup operations a turn between the foreground
             // callback and observers which can wait for their results.
             try drainBlocks()
@@ -3541,6 +3607,7 @@ final class UIKitGuest {
             applicationState = 0
             try invoke(appOwner,"applicationDidBecomeActive:",application,optional:true)
         }
+        launchUI.active = true
         try postLifecycle("UIApplicationDidBecomeActiveNotification",from:application)
         for (controller,setter,value) in pendingOutlets {
             try invoke(controller,setter,value)
@@ -3625,6 +3692,9 @@ final class UIKitGuest {
     }
     func snapshot() throws -> Frame {
         guard visible != 0, let view = attributes[navigation.current]?["view"] else { throw Stop("表示可能なルートビューがありません") }
+        return try frameForView(view)
+    }
+    func frameForView(_ view:Int) throws -> Frame {
         try performLayout(view)
         var screen = GuestScreen(depth:navigation.depth,layout:layout)
         if let color = attributes[view]?["setBackgroundColor:"] { screen.background = try displayColor(color) }

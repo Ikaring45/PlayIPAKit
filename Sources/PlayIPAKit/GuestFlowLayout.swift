@@ -131,6 +131,21 @@ extension UIKitGuest {
 
     func collectionViewMessage(_ selector:String,_ view:Int,_ arg:Int) throws -> Bool {
         switch selector {
+        case "backgroundView":
+            cpu.x[0] = attributes[view]?["backgroundView"] ?? 0
+        case "setBackgroundView:":
+            let previous = attributes[view]?["backgroundView"]
+            if arg != 0 {
+                guard objects[arg] != nil else { throw Stop("背景ビューが不正です") }
+                try reorderView("insertSubview:atIndex:",parent:view,child:arg,relative:0)
+                let frame = viewFrames[view] ?? [0,0,0,0]
+                viewFrames[arg] = [0,0,frame[2],frame[3]]
+                attributes[arg,default:[:]]["autoresizingMask"] = 18
+                attributes[arg]?["layoutDirty"] = 1
+            }
+            if let previous, previous != arg, attributes[previous]?["superview"] == view { detachView(previous) }
+            attributes[view,default:[:]]["backgroundView"] = arg == 0 ? nil : arg
+        case "willMoveToWindow:", "didMoveToWindow": break
         case "reloadData", "dequeueReusableCellWithReuseIdentifier:forIndexPath:",
              "cellForItemAtIndexPath:", "indexPathForCell:", "visibleCells", "indexPathsForVisibleItems",
              "numberOfSections", "numberOfItemsInSection:":

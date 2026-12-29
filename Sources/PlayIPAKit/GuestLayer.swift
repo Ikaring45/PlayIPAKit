@@ -64,6 +64,32 @@ extension UIKitGuest {
         case "rasterizationScale":
             cpu.fp[0] = attributes[id]?["rasterScale"] ?? Int(1.0.bitPattern)
             cpu.fpHigh[0] = 0
+        case "contents":
+            cpu.x[0] = attributes[id]?["layerContents"] ?? 0
+        case "setContents:":
+            guard arg == 0 || objects[arg] != nil else { throw Stop("レイヤーの内容が不正です") }
+            attributes[id,default:[:]]["layerContents"] = arg == 0 ? nil : arg
+        case "setContentsGravity:":
+            attributes[id,default:[:]]["contentsGravity"] = arg
+        case "contentsGravity":
+            if let value = attributes[id]?["contentsGravity"] { cpu.x[0] = value }
+            else {
+                let value = try make("NSString")
+                stringValues[value] = "resize"
+                attributes[id,default:[:]]["contentsGravity"] = value
+                cpu.x[0] = value
+            }
+        case "setContentsRect:","setContentsCenter:":
+            guard cpu.fp.prefix(4).allSatisfy({ Double(bitPattern:UInt64(truncatingIfNeeded:$0)).isFinite }) else {
+                throw Stop("レイヤーの内容矩形が不正です")
+            }
+            let key = selector == "setContentsRect:" ? "contentsRect" : "contentsCenter"
+            for i in 0..<4 { attributes[id,default:[:]][key+String(i)] = cpu.fp[i] }
+        case "contentsRect","contentsCenter":
+            for i in 0..<4 {
+                cpu.fp[i] = attributes[id]?[selector+String(i)] ?? (i < 2 ? 0 : Int(1.0.bitPattern))
+                cpu.fpHigh[i] = 0
+            }
         case "setActions:","actions","actionForKey:":
             try layerActions(selector,id,arg)
         case "layer":

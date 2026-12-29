@@ -117,6 +117,29 @@ final class GuestCollectionCellsTests: XCTestCase {
         return (a,b)
     }
 
+    func testWindowCallbacksPrecedeCollectionLoadingAndRunOnce() throws {
+        var data = Data(count:32)
+        // Save the incoming window, then increment the did-move count.
+        for var word:UInt32 in [0xf9000402,0xd65f03c0,0xf9400808,0x91000508,0xf9000808,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,24))
+        let view = try g.make("HostedCollection"), window = try g.make("UIWindow")
+        g.classes[8192] = "HostedCollection"
+        g.classIDs["HostedCollection"] = 8192
+        g.addedMethods["HostedCollection"] = ["willMoveToWindow:":4096,"didMoveToWindow":4104]
+        g.attributes[view] = ["collectionViewLayout":try g.make("UICollectionViewFlowLayout"),"setWindow:":window]
+        try g.updateCollectionWindow(view)
+        try g.updateCollectionWindow(view)
+        XCTAssertEqual(try g.cpu.read(view+8,8),window)
+        XCTAssertEqual(try g.cpu.read(view+16,8),1)
+        g.attributes[view]?["setWindow:"] = 0
+        try g.updateCollectionWindow(view)
+        XCTAssertEqual(try g.cpu.read(view+8,8),0)
+        XCTAssertEqual(try g.cpu.read(view+16,8),2)
+    }
+
     func testForwardedSourceUsesGuestReceiverAndStaticSelector() throws {
         let (g,view,source,_) = try fixture()
         let (a,b) = try proxies(g,source)
@@ -149,6 +172,41 @@ final class GuestCollectionCellsTests: XCTestCase {
         XCTAssertNil(g.attributes[view]?["sections"])
         try g.cpu.write(b+8,source,8)
         XCTAssertEqual(try g.snapshot().screen?.labels.count,2)
+    }
+
+    func testBackgroundViewIsBehindCellsAndCanBeReplaced() throws {
+        let (g,view,_,_) = try fixture()
+        try send(g,view,"reloadData")
+        let a = try g.make("UIView"), b = try g.make("UIView")
+        XCTAssertEqual(try send(g,view,"backgroundView"),0)
+        try send(g,view,"setBackgroundView:",a)
+        XCTAssertEqual(try send(g,view,"backgroundView"),a)
+        XCTAssertEqual(g.children[view]?.first,a)
+        XCTAssertEqual(g.viewFrames[a],[0,0,120,95])
+        try send(g,view,"setBackgroundView:",b)
+        XCTAssertNil(g.attributes[a]?["superview"])
+        XCTAssertEqual(g.children[view]?.first,b)
+        try send(g,view,"setBackgroundView:",0)
+        XCTAssertNil(g.attributes[b]?["superview"])
+        XCTAssertEqual(try send(g,view,"backgroundView"),0)
+    }
+
+    func testInitialReloadGoesThroughCollectionOverrideOnce() throws {
+        let (g,view,_,_) = try fixture()
+        g.objects[view] = "HostedCollection"
+        g.classes[9600] = "HostedCollection"
+        g.classIDs["HostedCollection"] = 9600
+        // The forwarding fixture records x2 into the receiver and returns.
+        let recorder = try XCTUnwrap(g.addedMethods["RowsProxy"]?["forwardingTargetForSelector:"])
+        g.addedMethods["HostedCollection"] = ["reloadData":recorder]
+        try g.cpu.write(view+16,99,8)
+        try g.loadInitialGuestCells(view)
+        XCTAssertEqual(try g.cpu.read(view+16,8),0)
+        XCTAssertNil(g.attributes[view]?["pendingInitialReload"])
+        XCTAssertNil(g.attributes[view]?["sections"])
+        try g.cpu.write(view+16,123,8)
+        try g.loadInitialGuestCells(view)
+        XCTAssertEqual(try g.cpu.read(view+16,8),123)
     }
 
     func testFirstVisibleLayoutLoadsCellsOnceWithoutReloadData() throws {

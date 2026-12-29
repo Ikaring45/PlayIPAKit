@@ -76,6 +76,7 @@ final class UIKitGuest {
     var classicLocaleStorage = 0, classicCharFacet = 0
     struct Observer {
         let activities:Int, repeats:Bool, order:Int, callback:Int, context:Int
+        var block = false
     }
     var observers = [Int:Observer]()
     var loopObservers = [Int:[Int]]()
@@ -84,10 +85,19 @@ final class UIKitGuest {
         guard let main = loops[1] else { return }
         let registers = cpu.x
         defer { cpu.x = registers }
+        if activity == 4 { try runLoopSources() }
         let entries = loopObservers[main,default:[]].sorted { (observers[$0]?.order ?? 0) < (observers[$1]?.order ?? 0) }
         for id in entries {
             guard let observer = observers[id], observer.activities & activity != 0 else { continue }
-            if !observer.repeats { observers.removeValue(forKey:id) }
+            if !observer.repeats {
+                observers.removeValue(forKey:id)
+                loopObservers[main]?.removeAll { $0 == id }
+            }
+            if observer.block {
+                try runBlockHelper(observer.callback,observer.context,id,activity)
+                if !observer.repeats { try releaseCopiedBlock(observer.context) }
+                continue
+            }
             cpu.x[31] = argv
             cpu.x[0] = id
             cpu.x[1] = activity
@@ -96,6 +106,7 @@ final class UIKitGuest {
         }
     }
     var loops = [Int:Int]()
+    var loopSources = [Int:LoopSource]()
     var layerTransactions = [Int:[LayerTransaction]]()
     var dirtyDisplayLayers = Set<Int>()
     var layerAnimations = [Int:GuestLayerAnimation]()
@@ -410,9 +421,9 @@ final class UIKitGuest {
         return (try? state.front(root)) != navigation.current
     }
     private var needsNextFrame:Bool { hasRunnableBlocks || hasTimedWork || pendingWindowTransition }
-    var hasTimedWork:Bool { hasLayerAnimationWork || !deniedTasks.isEmpty || workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
+    var hasTimedWork:Bool { mainSourceDue || hasLayerAnimationWork || !deniedTasks.isEmpty || workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
     func workIsDue(now:Double) -> Bool {
-        if pendingWindowTransition || layerAnimationDue(now:now) { return true }
+        if mainSourceDue || pendingWindowTransition || layerAnimationDue(now:now) { return true }
         let tick = scheduler.now
         if !deniedTasks.isEmpty && (tick >= denialDeadline || deniedTasks.contains { attributes[$0.context]?["state"] == 2 }) { return true }
         return hasRunnableBlocks || workerDue(by:tick) || delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
@@ -975,42 +986,7 @@ final class UIKitGuest {
     }
 
     func conforms(_ id:Int, to target:Int) throws -> Bool {
-        guard id != 0, target != 0 else { return false }
-        // Different compilations may emit distinct copies of the same
-        // Objective-C protocol. Canonicalize by its runtime name.
-        func name(_ proto:Int) throws -> String? {
-            guard proto != 0, image.imports[proto] == nil else { return nil }
-            let value = try image.cString(image.load(proto &+ 8))
-            return value.isEmpty ? nil : value
-        }
-        let expected = try name(target)
-        if type(id) == "NSNull", let expected {
-            return ["NSObject","NSCopying","NSSecureCoding","NSCoding"].contains(expected)
-        }
-        guard var cls = classIDs[type(id)] else { throw Stop("未知の準拠型 " + type(id)) }
-        var visited = Set<Int>()
-        var lists = [Int]()
-        while classes[cls] != nil {
-            guard visited.insert(cls).inserted, visited.count <= 64 else { throw Stop("継承上限") }
-            lists.append(try image.load(ro(cls) &+ 40))
-            cls = try image.load(cls &+ 8)
-        }
-        var budget = 2048
-        while let list = lists.popLast() {
-            if list == 0 { continue }
-            let count = try image.load(list)
-            guard (0...budget).contains(count) else { throw Stop("プロトコル数超過") }
-            budget -= count
-            for i in 0..<count {
-                let proto = try image.load(list &+ (8+8*i))
-                if proto == target { return true }
-                if let expected, try name(proto) == expected { return true }
-                if proto != 0, visited.insert(proto).inserted, image.imports[proto] == nil {
-                    lists.append(try image.load(proto &+ 16))
-                }
-            }
-        }
-        return false
+        try guestConforms(id,to:target)
     }
 
     private func responds(_ id:Int,_ key:Int, instance:Bool = false) throws -> Bool {
@@ -1482,6 +1458,8 @@ final class UIKitGuest {
     }
 
     func dispatch(_ symbol: String) throws {
+        if symbol.hasPrefix("_CFRunLoop"), try sourceCall(symbol) { return }
+        if symbol.hasPrefix("_CFSet"), try cfSetCall(symbol) { return }
         if symbol.hasPrefix("_CGPath"), try pathCall(symbol) { return }
         if symbol.hasPrefix("_CG"), try affineCall(symbol) { return }
         if symbol == "playipa.nextArrayMessage" {
@@ -2017,6 +1995,16 @@ final class UIKitGuest {
                     try runBlockHelper(observer.entry,id,observer.observer,ref,sender,info)
                 }
             }
+        case "_CFRunLoopObserverCreateWithHandler":
+            guard cpu.x[4] != 0, observers.count < 256 else { throw Stop("RunLoop 登録上限") }
+            let (entry,block) = try copyGuestBlock(cpu.x[4])
+            let ref = try make("CFRunLoopObserver")
+            observers[ref] = Observer(activities:cpu.x[1],repeats:arg != 0,order:cpu.x[3],callback:entry,context:block,block:true)
+            cpu.x[0] = ref
+        case "_CFRunLoopObserverIsValid": cpu.x[0] = observers[id] == nil ? 0 : 1
+        case "_CFRunLoopObserverDoesRepeat": cpu.x[0] = observers[id]?.repeats == true ? 1 : 0
+        case "_CFRunLoopObserverGetActivities": cpu.x[0] = observers[id]?.activities ?? 0
+        case "_CFRunLoopObserverGetOrder": cpu.x[0] = observers[id]?.order ?? 0
         case "_CFRunLoopObserverCreate":
             guard cpu.x[4] != 0, observers.count < 256 else { throw Stop("RunLoop 登録上限") }
             let context = try cpu.x[5] == 0 ? 0 : cpu.read(cpu.x[5] &+ 8,8)
@@ -2027,7 +2015,9 @@ final class UIKitGuest {
             guard loops.values.contains(id), observers[cpu.x[1]] != nil else { throw Stop("不明な RunLoop") }
             if !loopObservers[id,default:[]].contains(cpu.x[1]) { loopObservers[id,default:[]].append(cpu.x[1]) }
         case "_CFRunLoopRemoveObserver": loopObservers[id]?.removeAll { $0 == cpu.x[1] }
-        case "_CFRunLoopObserverInvalidate": observers.removeValue(forKey:id)
+        case "_CFRunLoopObserverInvalidate":
+            if let observer = observers.removeValue(forKey:id), observer.block { try releaseCopiedBlock(observer.context) }
+            for loop in Array(loopObservers.keys) { loopObservers[loop]?.removeAll { $0 == id } }
         case "_CFRunLoopGetMain","_CFRunLoopGetCurrent":
             let main = symbol == "_CFRunLoopGetMain" ? 1 : localThreadID
             if loops[main] == nil { loops[main] = try make("CFRunLoop") }
@@ -2614,6 +2604,25 @@ final class UIKitGuest {
              "_dispatch_assert_queue_not","_dispatch_assert_queue_not$V2":
             let expected = !symbol.contains("_not")
             guard try matchesQueue(id) == expected else { throw Stop("Dispatch キューの実行条件が一致しません") }
+        case "_dispatch_apply","_dispatch_apply_f":
+            // Synchronous apply can execute serially. Keep automatic queues
+            // on the calling worker and restore the outer queue on errors.
+            let queue = cpu.x[1], context = cpu.x[2]
+            guard (0...16384).contains(id), queue == 0 || queues[queue] != nil else {
+                throw Stop("dispatch_apply のキューまたは反復数が不正です")
+            }
+            if id == 0 { return }
+            let direct = symbol == "_dispatch_apply_f"
+            guard direct || context != 0 else { throw Stop("無効な反復ブロック") }
+            let entry = try direct ? cpu.x[3] : cpu.read(context &+ 16,8)
+            guard entry != 0 else { throw Stop("無効な反復処理") }
+            let previous = currentQueue, label = currentQueueLabel
+            defer { currentQueue = previous; currentQueueLabel = label }
+            if let name = queues[queue], queue != 0 {
+                currentQueue = queue
+                currentQueueLabel = name
+            }
+            for index in 0..<id { try runBlockHelper(entry,context,index) }
         case "_dispatch_sync","_dispatch_barrier_sync":
             guard queues[id] != nil else { throw Stop("未対応の同期キュー") }
             let block = cpu.x[1]
@@ -3825,9 +3834,10 @@ actor GuestSession {
         let now = Date().timeIntervalSinceReferenceDate
         guard runtime.workIsDue(now:now) else { return nil }
         return try perform { runtime in
-            try runtime.runTimers(now:now)
+            try runtime.notifyRunLoop(4)
             try runtime.drainBlocks()
             try runtime.updateController()
+            try runtime.notifyRunLoop(32)
             try runtime.drainBlocks()
             return try runtime.snapshot()
         }

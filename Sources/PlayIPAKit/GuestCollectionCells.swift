@@ -148,6 +148,29 @@ extension UIKitGuest {
         return true
     }
 
+    // A collection can be created and configured before its owning view
+    // controller is attached to a window. Deliver its first window events
+    // at attachment, before asking a data source to materialize cells.
+    func updateCollectionWindow(_ view:Int) throws {
+        guard attributes[view]?["collectionViewLayout"] != nil,
+              let cls = classIDs[type(view)], attributes[view]?["movingWindow"] == nil else { return }
+        let window = try windowForView(view)
+        guard (attributes[view]?["collectionWindow"] ?? 0) != window else { return }
+        attributes[view,default:[:]]["movingWindow"] = 1
+        let saved = cpu.x[1]
+        defer { cpu.x[1] = saved; attributes[view]?["movingWindow"] = nil }
+        func send(_ selector:String,_ arg:Int) throws {
+            cpu.x[1] = 0
+            guard let imp = try inheritedMethod(cls,selector,isClass:false) else { return }
+            let cmd = cpu.x[1] != 0 ? cpu.x[1] : try registerSelector(selector)
+            try runBlockHelper(imp,view,cmd,arg)
+        }
+        try send("willMoveToWindow:",window)
+        guard try windowForView(view) == window else { return }
+        attributes[view,default:[:]]["collectionWindow"] = window == 0 ? nil : window
+        try send("didMoveToWindow",0)
+    }
+
     private typealias CollectionCallback = (receiver:Int,selector:Int,entry:Int)
 
     // Some data sources forward selected messages to an interceptor. Resolve
@@ -194,6 +217,16 @@ extension UIKitGuest {
               try inheritsSuffix(type(layout),"CollectionViewFlowLayout"), try collectionIsOnScreen(view) else { return }
         let cmd = cpu.x[1]
         defer { cpu.x[1] = cmd }
+        // Some subclasses initialize an asynchronous backing store before
+        // they ask UIKit for cells. Consume only the initial request, leaving
+        // any subsequent data-source replacement queued by the override.
+        cpu.x[1] = 0
+        if let cls = classIDs[type(view)], let entry = try inheritedMethod(cls,"reloadData",isClass:false) {
+            let selector = cpu.x[1] != 0 ? cpu.x[1] : try registerSelector("reloadData")
+            attributes[view]?["pendingInitialReload"] = nil
+            try runBlockHelper(entry,view,selector)
+            return
+        }
         try reloadGuestCells(view,initial:true)
     }
 

@@ -753,6 +753,28 @@ extension UIKitGuest {
             let other = collection.indexSets[arg] ?? IndexSet()
             if selector == "addIndexes:" { collection.indexSets[object,default:IndexSet()].formUnion(other) }
             else { collection.indexSets[object]?.subtract(other) }
+        case ("NSIndexSet","enumerateIndexesUsingBlock:"), ("NSMutableIndexSet","enumerateIndexesUsingBlock:"),
+             ("NSIndexSet","enumerateIndexesWithOptions:usingBlock:"), ("NSMutableIndexSet","enumerateIndexesWithOptions:usingBlock:"),
+             ("NSIndexSet","enumerateRangesUsingBlock:"), ("NSMutableIndexSet","enumerateRangesUsingBlock:"),
+             ("NSIndexSet","enumerateRangesWithOptions:usingBlock:"), ("NSMutableIndexSet","enumerateRangesWithOptions:usingBlock:"):
+            let simple = selector.hasSuffix("UsingBlock:"), ranges = selector.hasPrefix("enumerateRanges")
+            let block = simple ? arg : cpu.x[3], options = simple ? 0 : arg
+            let indexes = collection.indexSets[object] ?? IndexSet()
+            guard block != 0, options & ~3 == 0,
+                  (ranges ? indexes.rangeView.count : indexes.count) <= 16384 else {
+                throw Stop("IndexSet の列挙条件または要素数の上限")
+            }
+            guard !indexes.isEmpty else { return true }
+            let entry = try cpu.read(block &+ 16,8), stop = try cpu.reserve(1)
+            guard entry != 0 else { throw Stop("IndexSet の列挙ブロックが不正です") }
+            try cpu.write(stop,0,1)
+            let ordered = ranges ? Array(indexes.rangeView) : indexes.map { $0..<($0+1) }
+            for i in ordered.indices {
+                let range = ordered[options & 2 == 0 ? i : ordered.count-1-i]
+                if ranges { try runBlockHelper(entry,block,range.lowerBound,range.count,stop) }
+                else { try runBlockHelper(entry,block,range.lowerBound,stop) }
+                if try cpu.read(stop,1) != 0 { break }
+            }
         case ("NSIndexSet","containsIndex:"), ("NSMutableIndexSet","containsIndex:"):
             cpu.x[0] = collection.indexSets[object]?.contains(arg) == true ? 1 : 0
         case ("NSIndexSet","count"), ("NSMutableIndexSet","count"): cpu.x[0] = collection.indexSets[object]?.count ?? 0
@@ -3071,6 +3093,25 @@ extension UIKitGuest {
         case ("NSProcessInfo","processName"): cpu.x[0] = try make("app")
         case ("NSProcessInfo","systemUptime"):
             cpu.fp[0] = Int(truncatingIfNeeded:ProcessInfo.processInfo.systemUptime.bitPattern)
+        case ("NSValue","valueWithCGSize:"), ("NSValue","valueWithCGPoint:"), ("NSValue","valueWithCGRect:"),
+             ("NSValue","valueWithUIEdgeInsets:"), ("NSValue","valueWithCGVector:"),
+             ("NSValue","CGSizeValue"), ("NSValue","CGPointValue"), ("NSValue","CGRectValue"),
+             ("NSValue","UIEdgeInsetsValue"), ("NSValue","CGVectorValue"):
+            // ARM64 passes these homogeneous double aggregates in d0...d3.
+            let boxing = selector.hasPrefix("valueWith")
+            let name = boxing ? String(selector.dropFirst(9).dropLast()) : String(selector.dropLast(5))
+            let count = name == "CGRect" || name == "UIEdgeInsets" ? 4 : 2
+            if boxing {
+                let value = try make("NSValue")
+                for i in 0..<count { attributes[value,default:[:]][name+String(i)] = cpu.fp[i] }
+                cpu.x[0] = value
+            } else {
+                for i in 0..<count {
+                    guard let component = attributes[object]?[name+String(i)] else { throw Stop("NSValue 型不一致") }
+                    cpu.fp[i] = component
+                    cpu.fpHigh[i] = 0
+                }
+            }
         case ("NSValue","valueWithPointer:"), ("NSValue","valueWithNonretainedObject:"):
             let value = try make(kind)
             attributes[value] = ["guestPointer":arg]

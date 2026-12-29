@@ -2,6 +2,7 @@ import Foundation
 
 extension UIKitGuest {
     static let layoutSelectors:Set<String> = [
+        "transform","setTransform:","contentScaleFactor","setContentScaleFactor:",
         "leftAnchor","rightAnchor","topAnchor","bottomAnchor","leadingAnchor","trailingAnchor",
         "widthAnchor","heightAnchor","centerXAnchor","centerYAnchor",
         "setNeedsLayout","needsLayout","layoutIfNeeded","layoutSubviews","layoutSublayers",
@@ -35,6 +36,16 @@ extension UIKitGuest {
             let list = try make("NSArray")
             collection.arrays[list] = constraints.groups[id] ?? []
             cpu.x[0] = list
+        case "transform" where !layer, "setTransform:" where !layer:
+            let target = try backingLayer(id)
+            try layerTransform(selector == "transform" ? "affineTransform" : "setAffineTransform:",target,arg)
+        case "contentScaleFactor" where !layer:
+            cpu.fp[0] = attributes[id]?["contentScaleFactor"] ?? Int(3.0.bitPattern)
+            cpu.fpHigh[0] = 0
+        case "setContentScaleFactor:" where !layer:
+            let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            guard value.isFinite, value >= 0 else { throw Stop("不正なビューの表示倍率") }
+            attributes[id,default:[:]]["contentScaleFactor"] = value == 0 ? nil : cpu.fp[0]
         case "setAlpha:" where !layer:
             let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
             guard value.isFinite else { throw Stop("不正なビューの透明度") }
@@ -128,6 +139,7 @@ extension UIKitGuest {
             guard layingOut.insert(id).inserted else { return }
             defer { layingOut.remove(id) }
             remaining -= 1
+            if !isLayer && !constraintsOnly { try updateCollectionWindow(id) }
             if !isLayer && attributes[id]?["constraintsDirty"] == 1 {
                 attributes[id]?["constraintsDirty"] = 0
                 try callback(id,"updateConstraints")

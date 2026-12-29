@@ -47,6 +47,14 @@ struct GuestDisplay: View {
                     .accessibilityLabel(Text(verbatim:label.accessibilityLabel ?? ""))
                     .accessibilityHidden(label.accessibilityHidden)
                     .offset(x:area[0],y:area[1])
+            } else if let vector = label.vector {
+                GuestVectorSurface(vector:vector,area:area)
+                    .frame(width:area[2],height:area[3])
+                    .clipped()
+                    .opacity(label.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .offset(x:area[0],y:area[1])
             } else if let video = label.video {
                 GuestVideoSurface(video:video)
                     .frame(width:r[2],height:r[3])

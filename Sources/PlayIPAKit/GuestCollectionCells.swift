@@ -113,11 +113,61 @@ extension UIKitGuest {
         }
     }
 
+    // Query the guest only after the collection belongs to the front
+    // controller's displayed tree. A positive frame in a detached page is
+    // insufficient. Use the same placement and clipping rules as the renderer.
+    private func collectionIsOnScreen(_ view:Int) throws -> Bool {
+        guard visible != 0, attributes[visible]?["setHidden:"] != 1,
+              let installed = attributes[visible]?["setRootViewController:"] else { return false }
+        var stack = navigation
+        guard let root = attributes[try stack.front(installed)]?["view"] else { return false }
+        var path = [Int](), node = view
+        while true {
+            guard path.count < 65 else { throw Stop("コレクションのビュー階層上限") }
+            let alpha = attributes[node]?["alpha"] ?? Int(1.0.bitPattern)
+            guard attributes[node]?["setHidden:"] != 1,
+                  Double(bitPattern:UInt64(truncatingIfNeeded:alpha)) > 0 else { return false }
+            path.append(node)
+            if node == root { break }
+            guard let parent = attributes[node]?["superview"] else { return false }
+            node = parent
+        }
+        let window = viewFrames[visible] ?? [0,0,390,844]
+        var clip = [0.0,0.0,window[2],window[3]]
+        var placement:LayerPlacement = (0,0,1,1)
+        for item in path.reversed() {
+            let frame = viewFrames[item] ?? [0,0,390,844], layer = attributes[item]?["layer"]
+            let own = try displayPlacement(placement,layer:layer,x:item == root ? 0 : frame[0],
+                                           y:item == root ? 0 : frame[1],width:frame[2],height:frame[3])
+            if item == view || clipsChildren(item) {
+                clip = GuestLabel.intersection(clip,[own.x,own.y,frame[2]*own.sx,frame[3]*own.sy])
+                if clip[2] <= 0 || clip[3] <= 0 { return false }
+            }
+            placement = try displayPlacement(own,layer:layer,x:0,y:0,width:frame[2],height:frame[3],sublayers:true)
+        }
+        return true
+    }
+
+    func loadInitialGuestCells(_ view:Int) throws {
+        guard let source = attributes[view]?["pendingInitialReload"],
+              attributes[view]?["dataSource"] == source, attributes[view]?["reloading"] == nil,
+              let frame = viewFrames[view], frame[2] > 0, frame[3] > 0,
+              let cls = classIDs[type(source)], let layout = attributes[view]?["collectionViewLayout"],
+              (attributes[layout]?["scrollDirection"] ?? 0) == 0,
+              try inheritsSuffix(type(layout),"CollectionViewFlowLayout"), try collectionIsOnScreen(view) else { return }
+        let cmd = cpu.x[1]
+        defer { cpu.x[1] = cmd }
+        guard try inheritedMethod(cls,"collectionView:numberOfItemsInSection:",isClass:false) != nil,
+              try inheritedMethod(cls,"collectionView:cellForItemAtIndexPath:",isClass:false) != nil else { return }
+        try reloadGuestCells(view)
+    }
+
     // Fixed-size vertical flow. Only visible cells are materialized, and all
     // titles, images and subviews must come from the guest's own callbacks.
     func reloadGuestCells(_ view:Int,usingCachedCounts:Bool = false) throws {
         guard attributes[view]?["reloading"] == nil else { throw Stop("セル再読み込みの再入") }
         attributes[view,default:[:]]["reloading"] = 1
+        attributes[view]?["pendingInitialReload"] = nil
         attributes[view]?["pendingVisibleReload"] = nil
         defer {
             for key in ["reloading","pendingPath","cellWidth","cellHeight"] { attributes[view]?[key] = nil }

@@ -102,6 +102,69 @@ final class GuestCollectionCellsTests: XCTestCase {
         return (g,view,source,completion)
     }
 
+    func testFirstVisibleLayoutLoadsCellsOnceWithoutReloadData() throws {
+        let (g,view,source,_) = try fixture()
+        try g.performLayout(view,constraintsOnly:true)
+        XCTAssertNil(g.attributes[view]?["sections"])
+        let first = try XCTUnwrap(g.snapshot().screen)
+        XCTAssertEqual(first.labels.map(\.text),["Guest row","Guest row"])
+        XCTAssertEqual(try send(g,view,"numberOfItemsInSection:",0),3)
+        let cells = try XCTUnwrap(g.children[view])
+        try g.cpu.write(source+8,1,8)
+        try send(g,view,"setDataSource:",source)
+        try send(g,view,"setNeedsLayout")
+        XCTAssertEqual(try g.snapshot().screen?.labels.count,2)
+        XCTAssertEqual(g.children[view],cells)
+        XCTAssertEqual(try send(g,view,"numberOfItemsInSection:",0),3)
+        try send(g,view,"reloadData")
+        XCTAssertEqual(try g.snapshot().screen?.labels.count,1)
+    }
+
+    func testFirstLoadWaitsForAttachmentSizeAndVisibleAncestors() throws {
+        let (g,view,_,_) = try fixture()
+        let container = try g.make("UIView"), parent = try g.make("UIView")
+        g.attributes[g.navigation.current]?["view"] = container
+        g.viewFrames[container] = [0,0,390,844]
+        g.viewFrames[parent] = [0,0,120,95]
+        try g.attachView(view,to:parent)
+        try g.performLayout(parent)
+        XCTAssertNil(g.attributes[view]?["sections"])
+        try g.attachView(parent,to:container)
+        try send(g,parent,"setHidden:",1)
+        try g.performLayout(container)
+        XCTAssertNil(g.attributes[view]?["sections"])
+        try send(g,parent,"setHidden:",0)
+        g.viewFrames[parent] = [390,0,120,95]
+        try g.performLayout(container)
+        XCTAssertNil(g.attributes[view]?["sections"])
+        g.viewFrames[parent] = [0,0,120,95]
+        g.viewFrames[view] = [0,0,0,0]
+        try g.performLayout(container)
+        XCTAssertNil(g.attributes[view]?["sections"])
+        g.viewFrames[view] = [0,0,120,95]
+        XCTAssertEqual(try g.snapshot().screen?.labels.map(\.text),["Guest row","Guest row"])
+    }
+
+    func testFirstLoadRequiresCurrentSourceAndVisibleWindow() throws {
+        let (g,view,source,_) = try fixture()
+        let overlay = try g.make("UIWindow"), owner = try g.make("UIViewController")
+        try send(g,overlay,"setRootViewController:",owner)
+        try send(g,overlay,"setHidden:",0)
+        try g.performLayout(view)
+        XCTAssertNil(g.attributes[view]?["sections"])
+        try send(g,overlay,"setHidden:",1)
+        try send(g,view,"setDataSource:",0)
+        try g.performLayout(view)
+        XCTAssertNil(g.attributes[view]?["sections"])
+        try send(g,view,"setDataSource:",source)
+        try g.cpu.write(source+8,0,8)
+        try g.performLayout(view)
+        XCTAssertEqual(try send(g,view,"numberOfItemsInSection:",0),0)
+        try g.cpu.write(source+8,1,8)
+        try g.performLayout(view)
+        XCTAssertEqual(try send(g,view,"numberOfItemsInSection:",0),0)
+    }
+
     func testGuestDataSourceCreatesActualVisibleSubviewsAndReplacesRows() throws {
         let (g,view,source,_) = try fixture()
         try send(g,view,"reloadData")

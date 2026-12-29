@@ -322,6 +322,11 @@ extension UIKitGuest {
         }
         if kind == "NSLayoutConstraint", try constraintMessage(selector,object,arg) { return true }
         if Self.layoutSelectors.contains(selector), try layoutMessage(selector,object,kind,arg) { return true }
+        if kind == "UIBezierPath", try bezierCall(selector,object,arg) { return true }
+        if kind == "CATransaction", try transactionCall(selector,arg) { return true }
+        if kind == "CAMediaTimingFunction" || kind == "CAAnimation" || kind == "CAPropertyAnimation" || kind == "CABasicAnimation" {
+            if try animationCall(selector,object,kind,arg) { return true }
+        }
         if kind == "CAShapeLayer" || kind == "CAGradientLayer" || kind == "CALayer" {
             if try layerCall(selector,object,kind,arg) { return true }
             if kind != "CALayer" { return try foundation(selector,object,"CALayer",arg) }
@@ -2373,7 +2378,7 @@ extension UIKitGuest {
             var refs = attributes.compactMap { key,fields in
                 fields["windowScene"] == connectedScene && connectedScene != 0 ? key : nil
             }.sorted()
-            if visible != 0 && !refs.contains(visible) { refs.append(visible) }
+            for window in shownGuestWindows where !refs.contains(window) { refs.append(window) }
             if kind == "UIWindowScene" && object != connectedScene { refs = [] }
             try charge(refs.count)
             collection.arrays[windows] = refs
@@ -2391,19 +2396,20 @@ extension UIKitGuest {
         case ("UIStatusBarManager","statusBarStyle"), ("UIApplication","statusBarStyle"): cpu.x[0] = 0
         case ("UIStatusBarManager","statusBarFrame"), ("UIApplication","statusBarFrame"):
             for i in 0..<4 { cpu.fp[i] = 0 }
-        case ("UIWindow","isKeyWindow"): cpu.x[0] = object == visible ? 1 : 0
+        case ("UIWindow","isKeyWindow"): cpu.x[0] = object == guestKeyWindow ? 1 : 0
         case ("UIWindow","screen"), ("UIWindowScene","screen"):
             if collection.screen == 0 { collection.screen = try make("UIScreen") }
             cpu.x[0] = collection.screen
         case ("UIWindow","setWindowLevel:"):
             guard Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0])).isFinite else { throw Stop("ウィンドウレベルが不正です") }
             attributes[object,default:[:]]["windowLevel"] = cpu.fp[0]
+            refreshGuestWindows()
         case ("UIWindow","windowLevel"): cpu.fp[0] = attributes[object]?["windowLevel"] ?? 0
         case ("UIWindow","safeAreaInsets"), ("UIView","safeAreaInsets"):
             // No status bar, home indicator, or cutout overlays the virtual
             // guest canvas. UIEdgeInsets is returned in d0 through d3.
             for i in 0..<4 { cpu.fp[i] = 0 }
-        case ("UIWindowScene","keyWindow"): cpu.x[0] = object == connectedScene ? visible : 0
+        case ("UIWindowScene","keyWindow"): cpu.x[0] = object == connectedScene ? guestKeyWindow : 0
         case ("UIApplication","statusBarOrientation"), ("UIWindowScene","interfaceOrientation"):
             // The guest renders on a fixed 390 x 844 portrait canvas.
             cpu.x[0] = 1
@@ -2443,7 +2449,7 @@ extension UIKitGuest {
             } else { cpu.x[0] = attributes[object]?["rootWindow"] ?? 0 }
         case ("UIWindow","nextResponder"): cpu.x[0] = application
         case ("UIResponder","nextResponder"), ("UIApplication","nextResponder"): cpu.x[0] = 0
-        case ("UIApplication","keyWindow"): cpu.x[0] = visible
+        case ("UIApplication","keyWindow"): cpu.x[0] = guestKeyWindow
         case ("UIApplication","sharedApplication"): cpu.x[0] = application
         case ("UISceneSession","role"): cpu.x[0] = sceneRole
         case ("UISceneSession","scene"), ("UIWindowScene","session"): cpu.x[0] = attributes[object]?[selector] ?? 0

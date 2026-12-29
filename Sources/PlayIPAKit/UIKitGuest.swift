@@ -5,6 +5,7 @@ import Darwin
 #endif
 
 struct GuestLabel {
+    var vector:GuestVector?
     var video:GuestVideo?
     var picture:GuestPicture?
     var buttonBackground:GuestPicture?
@@ -64,6 +65,7 @@ final class UIKitGuest {
     var attemptedCatalogs = Set<String>()
     var audio = GuestAudio()
     var artwork = GuestArtwork()
+    var paths = GuestPathStore()
     var layerChildren = [Int:[Int]]()
     var layingOut = Set<Int>()
     var launchUI = GuestLaunchPresentation()
@@ -94,6 +96,9 @@ final class UIKitGuest {
         }
     }
     var loops = [Int:Int]()
+    var layerTransactions = [Int:[LayerTransaction]]()
+    var dirtyDisplayLayers = Set<Int>()
+    var layerAnimations = [Int:GuestLayerAnimation]()
     var timers = [Int:GuestTimer]()
     var runLoopObjects = [Int:Int]()
     var tls = [Int:Int]()
@@ -398,8 +403,9 @@ final class UIKitGuest {
         return deadline <= tick
     }
     private var needsNextFrame:Bool { hasRunnableBlocks || hasTimedWork }
-    var hasTimedWork:Bool { !deniedTasks.isEmpty || workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
+    var hasTimedWork:Bool { hasLayerAnimationWork || !deniedTasks.isEmpty || workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
     func workIsDue(now:Double) -> Bool {
+        if layerAnimationDue(now:now) { return true }
         let tick = scheduler.now
         if !deniedTasks.isEmpty && (tick >= denialDeadline || deniedTasks.contains { attributes[$0.context]?["state"] == 2 }) { return true }
         return hasRunnableBlocks || workerDue(by:tick) || delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
@@ -732,6 +738,7 @@ final class UIKitGuest {
     var viewFrames = [Int:[Double]]()
     var labels = [Int:GuestLabel]()
     var delegate = 0, visible = 0, appMain = false
+    var guestWindows = GuestWindows()
     var actions = [Int:(target:Int, selector:String)]()
     var layout: ConstraintLayout?
     var navigation = GuestNavigation()
@@ -798,7 +805,7 @@ final class UIKitGuest {
         if let name = objects[id] ?? classes[id] { return name }
         if let symbol = image.imports[id] {
             switch symbol {
-            case let value where audioConstant(value) != nil || Self.typographyConstant(value) != nil || Self.fileSystemConstant(value) != nil || Self.keychainConstant(value) != nil || Self.errorConstant(value) != nil: return "NSString"
+            case let value where Self.layerStrings[value] != nil || audioConstant(value) != nil || Self.typographyConstant(value) != nil || Self.fileSystemConstant(value) != nil || Self.keychainConstant(value) != nil || Self.errorConstant(value) != nil: return "NSString"
             case "___kCFBooleanTrue","___kCFBooleanFalse": return "NSNumber"
             case "___NSArray0__struct","___NSArray0__": return "NSArray"
             case "___NSDictionary0__struct","___NSDictionary0__": return "NSDictionary"
@@ -917,7 +924,7 @@ final class UIKitGuest {
         if id == 0 { return "" }
         if let s = stringValues[id] { return s }
         if let symbol = image.imports[id], let reason = Self.errorConstant(symbol) { return reason }
-        if let symbol = image.imports[id], let value = audioConstant(symbol) ?? Self.typographyConstant(symbol) ?? Self.fileSystemConstant(symbol) ?? Self.keychainConstant(symbol) { return value }
+        if let symbol = image.imports[id], let value = Self.layerStrings[symbol] ?? audioConstant(symbol) ?? Self.typographyConstant(symbol) ?? Self.fileSystemConstant(symbol) ?? Self.keychainConstant(symbol) { return value }
         if let s = objects[id] { return s }
         let chars = try image.load(id &+ 16), length = try image.load(id &+ 24)
         guard (0...8192).contains(length) else { throw Stop("NSString サイズ超過") }
@@ -1044,6 +1051,8 @@ final class UIKitGuest {
     ]
 
     static let externalParents = foundationParents.merging([
+        "CABasicAnimation":"CAPropertyAnimation","CAPropertyAnimation":"CAAnimation",
+        "CAAnimation":"NSObject","CAMediaTimingFunction":"NSObject",
         "CAShapeLayer":"CALayer","CAGradientLayer":"CALayer","UIWindowScene":"UIScene","UIButton":"UIControl","UIControl":"UIView",
         "UILabel":"UIView","UIWindow":"UIView","UIView":"UIResponder","UIImageView":"UIView",
         "UIScrollView":"UIView","UINavigationBar":"UIView","UIToolbar":"UIView",
@@ -1465,6 +1474,8 @@ final class UIKitGuest {
     }
 
     func dispatch(_ symbol: String) throws {
+        if symbol.hasPrefix("_CGPath"), try pathCall(symbol) { return }
+        if symbol.hasPrefix("_CG"), try affineCall(symbol) { return }
         if symbol == "playipa.nextArrayMessage" {
             guard cpu.pc == collection.nextArrayMessage else { throw Stop("配列の戻り先が不正です") }
             try resumeArrayMessage()
@@ -3369,10 +3380,7 @@ final class UIKitGuest {
                 attributes[id,default:[:]]["windowScene"] = arg
                 viewFrames[id] = [0,0,390,844]
             case "endEditing:": cpu.x[0] = 0 // Guest has no text input responder.
-            case "setHidden:":
-                attributes[id,default:[:]][selector] = arg
-                if arg == 0, kind.hasSuffix("Window") { visible = id }
-                if arg != 0, visible == id { visible = 0 }
+            case "setHidden:": try setGuestHidden(id,arg)
             case "isHidden": cpu.x[0] = attributes[id]?["setHidden:"] ?? 0
             case "rootViewController": cpu.x[0] = attributes[id]?["setRootViewController:"] ?? 0
             case "windowScene": cpu.x[0] = attributes[id]?["windowScene"] ?? 0
@@ -3489,7 +3497,7 @@ final class UIKitGuest {
             case "addSubview:": try attachView(arg,to:id)
             case "removeFromSuperview": detachView(id)
             case "superview": cpu.x[0] = attributes[id]?["superview"] ?? 0
-            case "makeKeyAndVisible", "makeKeyWindow": visible = id
+            case "makeKeyAndVisible", "makeKeyWindow": try showGuestWindow(id,makeKey:true)
             default:
                 let isClass = classes[id] != nil || image.imports[id]?.hasPrefix("_OBJC_CLASS_$_") == true
                 if let imp = try externalCategory(kind,selector,isClass:isClass) {

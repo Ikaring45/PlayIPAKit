@@ -30,7 +30,8 @@ extension UIKitGuest {
         let viewport = [0.0,0.0,bounds[2],bounds[3]]
         guard let screen = frame.screen, screen.labels.contains(where:{ row in
             guard row.opacity > 0, row.hasVisibleArea,
-                  !row.text.isEmpty || row.picture != nil || row.buttonBackground != nil || row.video != nil else { return false }
+                  !row.text.isEmpty || row.picture != nil || row.buttonBackground != nil ||
+                    row.video != nil || row.vector != nil else { return false }
             let area = GuestLabel.intersection(viewport,row.visibleRect)
             return area[2] > 0 && area[3] > 0
         }) else { return }
@@ -38,7 +39,7 @@ extension UIKitGuest {
     }
 
     private func hasLaunchContent(_ root:Int) -> Bool {
-        var stack = [root], remaining = 4096
+        var stack = [root], remaining = 4096, layers = 8192
         while let view = stack.popLast(), remaining > 0 {
             remaining -= 1
             if attributes[view]?["setHidden:"] == 1 { continue }
@@ -50,6 +51,15 @@ extension UIKitGuest {
             }
             if let layer = attributes[view]?["layer"], attributes[layer]?["player"] != nil ||
                 (layerChildren[layer] ?? []).contains(where:{ attributes[$0]?["player"] != nil }) { return true }
+            if !paths.elements.isEmpty, let backing = attributes[view]?["layer"] {
+                var pending = [backing]
+                while layers > 0, let layer = pending.popLast() {
+                    layers -= 1
+                    if attributes[layer]?["setHidden:"] == 1 { continue }
+                    if let path = attributes[layer]?["path"], paths.elements[path]?.isEmpty == false { return true }
+                    pending.append(contentsOf:layerChildren[layer] ?? [])
+                }
+            }
             stack.append(contentsOf:children[view] ?? [])
         }
         return false

@@ -113,7 +113,7 @@ extension UIKitGuest {
             let cmd = cpu.x[1]
             defer { cpu.x[1] = cmd }
             if let entry = try inheritedMethod(cls,selector,isClass:false) {
-                try runBlockHelper(entry,id,cpu.x[1])
+                try runBlockHelper(entry,id,registerSelector(selector))
             }
         }
         func visit(_ id:Int,_ isLayer:Bool,_ depth:Int) throws {
@@ -128,9 +128,20 @@ extension UIKitGuest {
             if !isLayer && !constraintsOnly { try layoutEmbeddedNavigation(id) }
             if !constraintsOnly && attributes[id]?["layoutDirty"] == 1 {
                 attributes[id]?["layoutDirty"] = 0
+                // Only a loaded controller's own view brackets a layout pass.
+                // Nested layoutIfNeeded calls use the same reentrancy guard.
+                let owner = isLayer ? nil : attributes[id]?["controllerResponder"]
+                let controller = owner.flatMap { navigation.loaded.contains($0) && attributes[$0]?["view"] == id ? $0 : nil }
+                if let controller { try callback(controller,"viewWillLayoutSubviews") }
                 if !isLayer { try solveGuestConstraints(id) }
                 try callback(id,isLayer ? "layoutSublayers" : "layoutSubviews")
                 if !isLayer { try layoutIntrinsicStrip(id) }
+                if let controller, attributes[controller]?["view"] == id {
+                    try callback(controller,"viewDidLayoutSubviews")
+                }
+            }
+            if !isLayer, !constraintsOnly, attributes[id]?["pendingInitialReload"] != nil {
+                try loadInitialGuestCells(id)
             }
             if !isLayer, !constraintsOnly, let source = attributes[id]?["pendingVisibleReload"],
                let frame = viewFrames[id], frame[2] > 0, frame[3] > 0, attributes[id]?["reloading"] == nil {

@@ -104,6 +104,7 @@ extension UIKitGuest {
 
     // Poll once per guest run loop turn. Missed intervals do not cause bursts.
     func runTimers(now:Double) throws {
+        if localThreadID == 1 { try runLayerAnimations(now:now) }
         guard let current = runLoopObjects[localThreadID] else { return }
         let due = timers.filter { $0.value.loop == current && $0.value.deadline <= now }
             .sorted { ($0.value.deadline,$0.key) < ($1.value.deadline,$1.key) }

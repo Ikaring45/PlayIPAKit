@@ -46,7 +46,26 @@ extension UIKitGuest {
     }
 
     func layerCall(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
+        if kind == "CAShapeLayer", try shapeCall(selector,id,arg) { return true }
         switch selector {
+        // Rasterization and edge antialiasing are rendering hints. The guest
+        // keeps the requested values even when the host redraws the path.
+        case "setShouldRasterize:","setDrawsAsynchronously:","setNeedsDisplayOnBoundsChange:",
+             "setDoubleSided:","setGeometryFlipped:":
+            attributes[id,default:[:]][selector] = arg & 1
+        case "shouldRasterize","drawsAsynchronously","needsDisplayOnBoundsChange","isDoubleSided","isGeometryFlipped":
+            let field = selector.hasPrefix("is") ? String(selector.dropFirst(2)) : selector
+            let key = "set" + field.prefix(1).uppercased() + field.dropFirst() + ":"
+            cpu.x[0] = attributes[id]?[key] ?? (selector == "isDoubleSided" ? 1 : 0)
+        case "setRasterizationScale:":
+            let scale = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            guard scale.isFinite && scale > 0 else { throw Stop("不正なラスタライズ倍率") }
+            attributes[id,default:[:]]["rasterScale"] = cpu.fp[0]
+        case "rasterizationScale":
+            cpu.fp[0] = attributes[id]?["rasterScale"] ?? Int(1.0.bitPattern)
+            cpu.fpHigh[0] = 0
+        case "setActions:","actions","actionForKey:":
+            try layerActions(selector,id,arg)
         case "layer":
             cpu.x[0] = try make(kind)
         case "setStartPoint:","setEndPoint:","startPoint","endPoint":
@@ -91,7 +110,7 @@ extension UIKitGuest {
             try layerTransform(selector,id,arg)
         case "position", "setPosition:", "anchorPoint", "setAnchorPoint:", "setBounds:":
             try layerGeometry(selector,id)
-        case "addSublayer:":
+        case "addSublayer:", "insertSublayer:atIndex:":
             guard objects[arg] != nil, attributes[arg]?["owner"] == nil else { throw Stop("独立したレイヤーが必要です") }
             var current = id
             for _ in 0..<64 {
@@ -100,8 +119,11 @@ extension UIKitGuest {
                 if current == 0 { break }
             }
             guard current == 0, (layerChildren[id]?.count ?? 0) < 2048 else { throw Stop("レイヤー数の上限") }
+            let count = (layerChildren[id]?.count ?? 0) - (attributes[arg]?["layerParent"] == id ? 1 : 0)
+            let index = selector == "addSublayer:" ? count : Int(UInt32(truncatingIfNeeded:cpu.x[3]))
+            guard index >= 0, index <= count else { throw Stop("サブレイヤーの挿入位置が不正です") }
             removeLayer(arg)
-            layerChildren[id,default:[]].append(arg)
+            layerChildren[id,default:[]].insert(arg,at:index)
             attributes[arg,default:[:]]["layerParent"] = id
         case "removeFromSuperlayer":
             guard attributes[id]?["owner"] == nil else { throw Stop("ビューのレイヤーは取り外せません") }
@@ -158,7 +180,9 @@ extension UIKitGuest {
             let fallback:Double = ["lineWidth","contentsScale"].contains(selector) ? 1 : selector == "shadowRadius" ? 3 : 0
             cpu.fp[0] = attributes[id]?[key] ?? Int(fallback.bitPattern)
             cpu.fpHigh[0] = 0
-        default: return false
+        default:
+            if try layerTime(selector,id,arg) { return true }
+            return try layerAnimationCall(selector,id,arg)
         }
         return true
     }

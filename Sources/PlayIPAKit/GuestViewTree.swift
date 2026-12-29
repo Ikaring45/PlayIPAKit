@@ -94,22 +94,14 @@ extension UIKitGuest {
         var current = id
         for _ in 0..<128 {
             guard current != 0 else { return 0 }
-            if var name = objects[current] {
-                // A window is its own window. Use the class records, since a
-                // subclass's name need not contain "Window" and vice versa.
-                for depth in 0..<64 {
-                    if name == "UIWindow" { return current }
-                    guard let cls = classIDs[name], classes[cls] != nil else { break }
-                    guard depth < 63 else { throw Stop("クラス継承の上限") }
-                    name = type(try image.load(cls &+ 8))
-                }
-            }
+            if try isGuestWindow(current) { return current }
             if let parent = attributes[current]?["superview"], parent != 0 {
                 current = parent
                 continue
             }
             // The renderer starts at the installed root controller's view.
             // Its window is implicit unless it has an explicit superview.
+            if let window = coveredGuestWindow(forRootView:current) { return window }
             guard visible != 0, controller != 0, current == root,
                   (attributes[controller]?["rootWindow"] ?? visible) == visible else { return 0 }
             return visible
@@ -420,6 +412,7 @@ extension UIKitGuest {
     func displayedLabels(in root:Int) throws -> [GuestLabel] {
         var result = [GuestLabel]()
         var videoCount = 0, pixelBudget = 32_000_000
+        var vectorBudget = GuestVectorBudget()
         var seen = Set<Int>()
         func visit(_ id:Int,_ parent:LayerPlacement,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?,_ opacity:Double,_ axHidden:Bool) throws {
             guard depth <= 64, seen.count < 4096, seen.insert(id).inserted else {
@@ -428,10 +421,13 @@ extension UIKitGuest {
             let isHidden = hidden || (attributes[id]?["setHidden:"] ?? 0) != 0
             if isHidden && layout == nil { return }
             let enabled = attributes[id]?["interaction"] ?? (["UILabel","UIImageView"].contains(type(id)) ? 0 : 1)
-            let alpha = Double(bitPattern:UInt64(truncatingIfNeeded:attributes[id]?["alpha"] ?? Int(1.0.bitPattern)))
+            let backing = attributes[id]?["layer"]
+            let sampled = try backing.flatMap { layer in
+                layerAnimations.isEmpty ? nil : try projectedLayerValues(layer)["alpha"]
+            }
+            let alpha = Double(bitPattern:UInt64(truncatingIfNeeded:sampled ?? attributes[id]?["alpha"] ?? Int(1.0.bitPattern)))
             let accessibilityHidden = axHidden || attributes[id]?["setAccessibilityElementsHidden:"] == 1
             let frame = viewFrames[id] ?? labels[id]?.rect
-            let backing = attributes[id]?["layer"]
             let width = frame?[2] ?? 390.0, height = frame?[3] ?? 844.0
             let own = try displayPlacement(parent,layer:backing,x:depth == 0 ? 0 : frame?[0] ?? 0,
                                            y:depth == 0 ? 0 : frame?[1] ?? 0,width:width,height:height)
@@ -496,6 +492,10 @@ extension UIKitGuest {
             }
             let descendants = try displayPlacement(own,layer:backing,x:0,y:0,width:width,height:height,sublayers:true)
             if !isHidden, let backing {
+                if attributes[backing]?["path"] != nil || layerChildren[backing]?.isEmpty == false {
+                    try appendVectorLayers(backing,own:own,descendants:descendants,clip:inherited,
+                                           opacity:opacity * alpha,to:&result,budget:&vectorBudget)
+                }
                 for layer in [backing] + (layerChildren[backing] ?? []) {
                     guard attributes[layer]?["player"] != nil, attributes[layer]?["setHidden:"] != 1,
                           let video = try videoForLayer(layer) else { continue }
@@ -513,7 +513,7 @@ extension UIKitGuest {
                     surface.rect = rect
                     surface.clipRect = inherited
                     surface.opacity = opacity * alpha
-                    if let bits = attributes[layer]?["alpha"], layer != backing {
+                    if layer != backing, let bits = try projectedLayerValues(layer)["alpha"] {
                         surface.opacity *= Double(bitPattern:UInt64(truncatingIfNeeded:bits))
                     }
                     guard surface.hasVisibleArea, surface.opacity > 0 else { continue }

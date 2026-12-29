@@ -170,6 +170,13 @@ extension UIKitGuest {
             attributes[view,default:[:]][key] = arg == 0 ? nil : arg
         case "setDataSource:", "setPrefetchDataSource:", "setDragDelegate:", "setDropDelegate:":
             let key = selector.dropFirst(3).prefix(1).lowercased() + selector.dropFirst(4).dropLast()
+            if key == "dataSource", (attributes[view]?[key] ?? 0) != arg {
+                // A new source will be queried during the first visible layout,
+                // after the guest has had a chance to register its cell types.
+                attributes[view,default:[:]]["pendingInitialReload"] = arg == 0 ? nil : arg
+                attributes[view]?["pendingVisibleReload"] = nil
+                attributes[view]?["layoutDirty"] = 1
+            }
             attributes[view,default:[:]][key] = arg == 0 ? nil : arg
         case "collectionViewLayout", "dataSource", "prefetchDataSource", "dragDelegate", "dropDelegate":
             cpu.x[0] = attributes[view]?[selector] ?? 0

@@ -148,13 +148,15 @@ struct Library: Sendable {
         var movies = 16 << 20, movieCount = 0
         var modelBudget = 8 << 20, modelFiles = 0
         var pngBudget = 8 << 20, images = 0
+        var jsonBudget = 4 << 20, jsonFiles = 0
         var catalogBudget = 32 << 20, catalogs = 0
         for entry in archive where entry.type == .file && entry.path.hasPrefix(folder) {
             let movie = entry.path.suffix(4).lowercased() == ".mp4"
             let png = entry.path.suffix(4).lowercased() == ".png"
+            let json = entry.path.suffix(5).lowercased() == ".json"
             let catalog = entry.path.hasSuffix("/Assets.car")
             let model = entry.path.hasSuffix(".mom") || entry.path.hasSuffix(".momd/VersionInfo.plist")
-            guard png || movie || catalog || model || entry.path.hasSuffix(".strings") || entry.path.hasSuffix(".bundle/Info.plist") else { continue }
+            guard png || json || movie || catalog || model || entry.path.hasSuffix(".strings") || entry.path.hasSuffix(".bundle/Info.plist") else { continue }
             let relative = entry.path.dropFirst(folder.count)
             guard relative.utf8.count <= 512, !relative.contains("\\") else { continue }
             var parts = relative.split(separator:"/",omittingEmptySubsequences:false).map(String.init)
@@ -172,10 +174,11 @@ struct Library: Sendable {
                 key = bundle+"/Assets.car"
                 rank = 0
                 limit = min(24 << 20,catalogBudget)
-            } else if png {
+            } else if png || json {
                 // Keep the bundle boundary and subdirectory in the key. A
                 // framework or localized resource is a different namespace.
-                guard (1...9).contains(parts.count), images < 512, entry.uncompressedSize >= 33,
+                guard (1...9).contains(parts.count),
+                      json ? jsonFiles < 256 : (images < 512 && entry.uncompressedSize >= 33),
                       bundle.utf8.count <= 255, !bundle.contains("\0"),
                       parts.allSatisfy({ !$0.contains("\0") && $0.utf8.count <= 255 }),
                       parts.dropLast().allSatisfy({ component in
@@ -185,7 +188,7 @@ struct Library: Sendable {
                       }) else { continue }
                 key = bundle+"/"+parts.joined(separator:"/")
                 rank = 0
-                limit = min(4 << 20,pngBudget)
+                limit = json ? min(1 << 20,jsonBudget) : min(4 << 20,pngBudget)
             } else if movie {
                 guard bundle.isEmpty, parts.count == 1, movieCount < 8, !parts[0].contains("\0"),
                       parts[0].utf8.count <= 255, entry.uncompressedSize > 0 else { continue }
@@ -204,7 +207,7 @@ struct Library: Sendable {
                 limit = 1 << 20
             }
             if let old = selected[key], old <= rank { continue }
-            guard result.count < 2048, entry.uncompressedSize <= UInt64(movie || png || catalog || model ? limit : min(limit,budget)) else { continue }
+            guard result.count < 2048, entry.uncompressedSize <= UInt64(movie || png || json || catalog || model ? limit : min(limit,budget)) else { continue }
             var bytes = Data()
             let crc = try archive.extract(entry) { data in
                 guard data.count <= Int(entry.uncompressedSize)-bytes.count else { throw Stop("バンドル情報の展開サイズ超過") }
@@ -215,6 +218,7 @@ struct Library: Sendable {
             }
             if model { modelBudget -= bytes.count; modelFiles += 1 }
             else if catalog { catalogBudget -= bytes.count; catalogs += 1 }
+            else if json { jsonBudget -= bytes.count; jsonFiles += 1 }
             else if png { pngBudget -= bytes.count; images += 1 }
             else if movie { movies -= bytes.count; movieCount += 1 }
             else { budget -= bytes.count }

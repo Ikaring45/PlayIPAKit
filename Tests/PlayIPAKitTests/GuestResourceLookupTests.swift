@@ -31,6 +31,41 @@ final class GuestResourceLookupTests: XCTestCase {
         XCTAssertEqual(files,["/Tile.png":icon,"/Art/Tile.png":icon,"Kit.bundle/Art/Tile.png":icon,"/"+deep:icon])
     }
 
+    func testGuestLoadsBoundedJSONAfterCatalogMissInsideItsBundle() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(Foundation.UUID().uuidString+".ipa")
+        defer { try? FileManager.default.removeItem(at:file) }
+        let folder = "Payload/Test.app/"
+        let fixture = Data(#"{"message":"Demo"}"#.utf8)
+        let info = try PropertyListSerialization.data(fromPropertyList:["CFBundleIdentifier":"test.kit"],format:.binary,options:0)
+        do {
+            let archive = try Archive(url:file,accessMode:.create)
+            for (name,bytes) in [("Kit.bundle/Info.plist",info),("Kit.bundle/Demo.json",fixture),
+                                  ("Kit.bundle/../Escape.json",fixture),("PlugIns/Other.json",fixture),
+                                  ("TooBig.json",Data(count:(1<<20)+1))] {
+                try archive.addEntry(with:folder+name,type:.file,uncompressedSize:Int64(bytes.count)) { start,size in
+                    bytes.subdata(in:Int(start)..<min(bytes.count,Int(start)+size))
+                }
+            }
+        }
+        let g = try UIKitGuest(MachImage(Data(count:32)),info:["CFBundleExecutable":"Test"])
+        let archive = try Archive(url:file,accessMode:.read)
+        g.collection.bundles = try Library.resources(archive,folder:folder,languages:["en"])
+        XCTAssertEqual(g.collection.bundles,["Kit.bundle":info,"Kit.bundle/Demo.json":fixture])
+        let name = try g.modelText("Demo")
+        XCTAssertTrue(try g.foundation("bundleWithPath:",0,"NSBundle",g.modelText("/App/Test.app/Kit.bundle")))
+        let bundle = g.cpu.x[0]
+        XCTAssertNotEqual(bundle,0)
+        g.cpu.x[3] = bundle
+        XCTAssertTrue(try g.foundation("initWithName:bundle:",g.make("NSDataAsset"),"NSDataAsset",name))
+        XCTAssertEqual(g.cpu.x[0],0)
+        g.cpu.x[3] = try g.modelText("json")
+        XCTAssertTrue(try g.foundation("URLForResource:withExtension:",bundle,"NSBundle",name))
+        let url = g.cpu.x[0]
+        XCTAssertNotEqual(url,0)
+        XCTAssertTrue(try g.foundation("dataWithContentsOfURL:",0,"NSData",url))
+        XCTAssertEqual(g.collection.data[g.cpu.x[0]],fixture)
+    }
+
     func testBundleLookupUsesSubdirectoryAndExtension() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)),info:["CFBundleExecutable":"Test"])
         func str(_ value:String) throws -> Int {

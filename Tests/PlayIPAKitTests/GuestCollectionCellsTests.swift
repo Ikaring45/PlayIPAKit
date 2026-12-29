@@ -163,6 +163,37 @@ final class GuestCollectionCellsTests: XCTestCase {
         XCTAssertEqual(try g.cpu.read(view+16,8),2)
     }
 
+    func testAttachedCellSubviewReceivesOneWindowTransitionAndMarksItsLayer() throws {
+        var data = Data(count:32)
+        for var word:UInt32 in [0xf9000402,0xd65f03c0,0xf9400808,0x91000508,0xf9000808,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((4096,32,24))
+        let cell = try g.make("UICollectionViewCell"), child = try g.make("CellSubview")
+        let window = try g.make("UIWindow")
+        g.classes[8192] = "CellSubview"
+        g.classIDs["CellSubview"] = 8192
+        g.image.relocated[8192+8] = 0
+        g.image.relocated[8192+32] = 9216
+        g.image.relocated[9216+32] = 0
+        g.addedMethods["CellSubview"] = ["willMoveToWindow:":4096,"didMoveToWindow":4104]
+        g.attributes[cell] = ["cellPath":try g.make("NSIndexPath")]
+        try g.attachView(cell,to:window)
+        try g.attachView(child,to:cell)
+        try g.performLayout(cell)
+        try g.performLayout(cell)
+        XCTAssertEqual(try g.cpu.read(child+8,8),window)
+        XCTAssertEqual(try g.cpu.read(child+16,8),1)
+        g.detachView(child)
+        try g.performLayout(child)
+        XCTAssertEqual(try g.cpu.read(child+8,8),0)
+        XCTAssertEqual(try g.cpu.read(child+16,8),2)
+        let ordinary = try g.make("UIView")
+        try send(g,ordinary,"setNeedsDisplay")
+        XCTAssertEqual(try send(g,g.backingLayer(ordinary),"needsDisplay"),1)
+    }
+
     func testForwardedSourceUsesGuestReceiverAndStaticSelector() throws {
         let (g,view,source,_) = try fixture()
         let (a,b) = try proxies(g,source)

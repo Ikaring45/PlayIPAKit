@@ -5,6 +5,7 @@ extension UIKitGuest {
         "transform","setTransform:","contentScaleFactor","setContentScaleFactor:",
         "leftAnchor","rightAnchor","topAnchor","bottomAnchor","leadingAnchor","trailingAnchor",
         "widthAnchor","heightAnchor","centerXAnchor","centerYAnchor",
+        "willMoveToWindow:","didMoveToWindow","setNeedsDisplay","setNeedsDisplayInRect:",
         "setNeedsLayout","needsLayout","layoutIfNeeded","layoutSubviews","layoutSublayers",
         "alpha","setAlpha:","setExclusiveTouch:","isExclusiveTouch","setMultipleTouchEnabled:","isMultipleTouchEnabled",
         "setOpaque:","isOpaque","setTranslatesAutoresizingMaskIntoConstraints:","translatesAutoresizingMaskIntoConstraints",
@@ -137,6 +138,16 @@ extension UIKitGuest {
              "accessibilityElementsHidden","accessibilityHint","accessibilityValue","accessibilityIgnoresInvertColors","accessibilityViewIsModal":
             let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
             cpu.x[0] = attributes[id]?[key] ?? 0
+        case "willMoveToWindow:" where !layer, "didMoveToWindow" where !layer:
+            // The window transition is tracked by updateCollectionWindow.
+            break
+        case "setNeedsDisplay" where !layer, "setNeedsDisplayInRect:" where !layer:
+            let target = try backingLayer(id)
+            if let cls = classIDs[type(target)], let entry = try inheritedMethod(cls,"setNeedsDisplay",isClass:false) {
+                try runBlockHelper(entry,target,registerSelector("setNeedsDisplay"))
+            } else {
+                _ = try layerAnimationCall("setNeedsDisplay",target,0)
+            }
         case "setNeedsLayout": attributes[id,default:[:]]["layoutDirty"] = 1
         case "needsLayout" where layer: cpu.x[0] = attributes[id]?["layoutDirty"] ?? 0
         case "layoutIfNeeded": try performLayout(id,layer:layer)
@@ -197,12 +208,13 @@ extension UIKitGuest {
                 try runBlockHelper(entry,id,registerSelector(selector))
             }
         }
-        func visit(_ id:Int,_ isLayer:Bool,_ depth:Int) throws {
+        func visit(_ id:Int,_ isLayer:Bool,_ depth:Int,_ insideCell:Bool = false) throws {
             guard depth <= 128, remaining > 0 else { throw Stop("レイアウトの上限") }
             guard layingOut.insert(id).inserted else { return }
             defer { layingOut.remove(id) }
             remaining -= 1
-            if !isLayer && !constraintsOnly { try updateCollectionWindow(id) }
+            let inCell = !isLayer && (insideCell || attributes[id]?["cellPath"] != nil)
+            if !isLayer && !constraintsOnly { try updateCollectionWindow(id,inCell:inCell) }
             if !isLayer && attributes[id]?["constraintsDirty"] == 1 {
                 attributes[id]?["constraintsDirty"] = 0
                 try callback(id,"updateConstraints")
@@ -248,7 +260,7 @@ extension UIKitGuest {
                 try visit(backing,true,depth+1)
             }
             let items = isLayer ? layerChildren[id] : children[id]
-            for child in items ?? [] { try visit(child,isLayer,depth+1) }
+            for child in items ?? [] { try visit(child,isLayer,depth+1,inCell) }
         }
         try visit(root,layer,0)
     }

@@ -236,8 +236,8 @@ extension UIKitGuest {
     // A collection can be created and configured before its owning view
     // controller is attached to a window. Deliver its first window events
     // at attachment, before asking a data source to materialize cells.
-    func updateCollectionWindow(_ view:Int) throws {
-        guard attributes[view]?["collectionViewLayout"] != nil,
+    func updateCollectionWindow(_ view:Int,inCell:Bool = false) throws {
+        guard inCell || attributes[view]?["collectionViewLayout"] != nil || attributes[view]?["collectionWindow"] != nil,
               let cls = classIDs[type(view)], attributes[view]?["movingWindow"] == nil else { return }
         let window = try windowForView(view)
         guard (attributes[view]?["collectionWindow"] ?? 0) != window else { return }

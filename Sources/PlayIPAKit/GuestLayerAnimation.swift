@@ -263,7 +263,7 @@ extension UIKitGuest {
                     guard try image.cString(image.load(item)) == key else { continue }
                     let attrs = try image.cString(image.load(item &+ 8)).split(separator:",")
                     guard attrs.contains("D"), let first = attrs.first, first.first == "T",
-                          let code = first.dropFirst().first, "df@".contains(code) else { return nil }
+                          let code = first.dropFirst().first, "df@B".contains(code) else { return nil }
                     return code
                 }
             }
@@ -297,6 +297,29 @@ extension UIKitGuest {
         } else { key = selector }
         guard let kind = try dynamicLayerType(id,key) else { return false }
         let field = "layerProperty:"+key
+        // Objective-C BOOL (TB) uses w2/w0, including on a guest where
+        // floating-point argument registers still contain earlier geometry.
+        if kind == "B" {
+            if write {
+                let flag:Bool
+                if kvc {
+                    guard let n = try animationNumber(arg) else { throw Stop("真偽値のレイヤー属性が必要です") }
+                    flag = n != 0
+                } else { flag = UInt8(truncatingIfNeeded:arg) != 0 }
+                attributes[id,default:[:]][field] = flag ? 1 : 0
+                if try layerRedraws(id,key) { try markDisplay(id) }
+            } else {
+                let flag = attributes[id]?[field] ?? 0
+                if kvc {
+                    let ref = try make("NSNumber")
+                    collection.numbers[ref] = flag
+                    collection.numberTypes[ref] = 99
+                    attributes[ref,default:[:]]["boolean"] = 1
+                    cpu.x[0] = ref
+                } else { cpu.x[0] = flag }
+            }
+            return true
+        }
         if write {
             if kind == "@" {
                 attributes[id,default:[:]][field] = arg
@@ -390,7 +413,7 @@ extension UIKitGuest {
             let initial:Double = (path == "lineWidth" || path == "strokeEnd") ? 1 : 0
             model = Double(bitPattern:UInt64(truncatingIfNeeded:attributes[layer]?[field] ?? Int(initial.bitPattern)))
         default:
-            guard let kind = try dynamicLayerType(layer,path) else { return nil }
+            guard let kind = try dynamicLayerType(layer,path), kind != "B" else { return nil }
             object = kind == "@"
             field = "layerProperty:"+path
             let raw = attributes[layer]?[field] ?? 0

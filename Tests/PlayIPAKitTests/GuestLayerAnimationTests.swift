@@ -182,6 +182,45 @@ final class GuestLayerAnimationTests:XCTestCase {
         XCTAssertEqual(try send(g,layer,"presentationLayer"),0)
     }
 
+    func testDynamicLayerBooleanUsesIntegerRegistersAndKVC() throws {
+        let base = 4096
+        var bytes = Data(count:32+384)
+        func put(_ offset:Int,_ value:Int,_ size:Int = 8) {
+            for i in 0..<size { bytes[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        put(0,base+64)
+        put(8,8192)
+        put(32,base+128)
+        put(64+32,base+128)
+        put(128+8,64,4)
+        put(128+64,base+224)
+        put(224,16,4)
+        put(228,1,4)
+        for (i,name) in ["asyncOutput","TB,D,N"].enumerated() {
+            put(232+8*i,base+288+32*i)
+            for (j,byte) in name.utf8.enumerated() { put(288+32*i+j,Int(byte),1) }
+        }
+        let g = try UIKitGuest(MachImage(bytes))
+        g.image.segments.append((base,32,384))
+        g.image.imports[8192] = "_OBJC_CLASS_$_CALayer"
+        g.classes[base] = "FlagLayer"
+        g.classes[base+64] = "FlagLayerMeta"
+        g.classIDs["FlagLayer"] = base
+        g.initializedClasses.insert(base)
+        let layer = try g.make("FlagLayer"), key = try string(g,"asyncOutput")
+        g.cpu.fp[0] = Int(42.0.bitPattern)
+        XCTAssertEqual(try send(g,layer,"asyncOutput"),0)
+        try send(g,layer,"setAsyncOutput:",1)
+        XCTAssertEqual(try send(g,layer,"asyncOutput"),1)
+        XCTAssertEqual(g.cpu.fp[0],Int(42.0.bitPattern))
+        let boxed = try send(g,layer,"valueForKey:",key)
+        XCTAssertEqual(g.collection.numbers[boxed],1)
+        XCTAssertEqual(g.attributes[boxed]?["boolean"],1)
+        try send(g,layer,"setValue:forKey:",number(g,0),key)
+        XCTAssertEqual(try send(g,layer,"asyncOutput"),0)
+        XCTAssertThrowsError(try send(g,layer,"unlistedFlag"))
+    }
+
     func testDynamicLayerRedrawsFromGuestMetadataAndPresentsNSNumber() throws {
         let base = 4096
         var bytes = Data(count:32+512)

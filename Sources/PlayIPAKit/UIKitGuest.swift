@@ -1462,6 +1462,7 @@ final class UIKitGuest {
     func dispatch(_ symbol: String) throws {
         if symbol.hasPrefix("_CFRunLoop"), try sourceCall(symbol) { return }
         if symbol.hasPrefix("_CFSet"), try cfSetCall(symbol) { return }
+        if symbol.hasPrefix("_CT") || symbol.hasPrefix("_CFArrayGet"), try coreTextCall(symbol) { return }
         if symbol.hasPrefix("_CGPath"), try pathCall(symbol) { return }
         if symbol.hasPrefix("_CG"), try affineCall(symbol) { return }
         if symbol == "playipa.nextArrayMessage" {

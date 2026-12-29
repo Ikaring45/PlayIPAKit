@@ -5,6 +5,8 @@ extension UIKitGuest {
 
     // All offsets are UTF-16 units. Run tables and their style dictionaries
     // are immutable snapshots, so a mutable copy only pays for later edits.
+    func guestTextRuns(_ id:Int) -> [(start:Int,style:Int)] { textRuns(id) }
+
     private func textRuns(_ id:Int) -> [TextRun] {
         guard let table = attributes[id]?["attributeRuns"], let pairs = collection.arrays[table] else {
             return [(0,attributes[id]?["textAttributes"] ?? 0)]

@@ -402,10 +402,17 @@ final class UIKitGuest {
               let deadline = state["deadline"] else { return false }
         return deadline <= tick
     }
-    private var needsNextFrame:Bool { hasRunnableBlocks || hasTimedWork }
+    // A main-queue callback can hide an overlay after the lifecycle pass.
+    // Schedule another turn even if no timer or block remains to drive it.
+    var pendingWindowTransition:Bool {
+        guard navigation.current != 0, visible != 0, let root = attributes[visible]?["setRootViewController:"], root != 0 else { return false }
+        var state = navigation
+        return (try? state.front(root)) != navigation.current
+    }
+    private var needsNextFrame:Bool { hasRunnableBlocks || hasTimedWork || pendingWindowTransition }
     var hasTimedWork:Bool { hasLayerAnimationWork || !deniedTasks.isEmpty || workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
     func workIsDue(now:Double) -> Bool {
-        if layerAnimationDue(now:now) { return true }
+        if pendingWindowTransition || layerAnimationDue(now:now) { return true }
         let tick = scheduler.now
         if !deniedTasks.isEmpty && (tick >= denialDeadline || deniedTasks.contains { attributes[$0.context]?["state"] == 2 }) { return true }
         return hasRunnableBlocks || workerDue(by:tick) || delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
@@ -1051,6 +1058,7 @@ final class UIKitGuest {
     ]
 
     static let externalParents = foundationParents.merging([
+        "NSLayoutDimension":"NSLayoutAnchor","NSLayoutXAxisAnchor":"NSLayoutAnchor","NSLayoutYAxisAnchor":"NSLayoutAnchor",
         "CABasicAnimation":"CAPropertyAnimation","CAPropertyAnimation":"CAAnimation",
         "CAAnimation":"NSObject","CAMediaTimingFunction":"NSObject",
         "CAShapeLayer":"CALayer","CAGradientLayer":"CALayer","UIWindowScene":"UIScene","UIButton":"UIControl","UIControl":"UIView",

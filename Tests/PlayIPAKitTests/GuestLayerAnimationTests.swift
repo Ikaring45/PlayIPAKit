@@ -108,7 +108,7 @@ final class GuestLayerAnimationTests:XCTestCase {
         XCTAssertEqual(try send(g,layer,"animationKeys"),0)
     }
 
-    func testTimingPointsAndInvalidOrRepeatingAnimation() throws {
+    func testTimingPointsAndRepeatedAnimation() throws {
         let (g,_) = try guest()
         let layer = try g.make("CALayer"), a = try g.make("CABasicAnimation")
         g.image.imports[12288] = "_kCAMediaTimingFunctionEaseIn"
@@ -124,8 +124,21 @@ final class GuestLayerAnimationTests:XCTestCase {
         XCTAssertThrowsError(try send(g,a,"setDuration:"))
         g.cpu.fp[0] = Int(Float(2).bitPattern)
         try send(g,a,"setRepeatCount:")
-        XCTAssertThrowsError(try send(g,layer,"addAnimation:forKey:",a))
+        try send(g,layer,"addAnimation:forKey:",a)
+        let job = try XCTUnwrap(g.layerAnimations.values.first)
+        XCTAssertEqual(job.end-job.start,0.5,accuracy:0.001)
+        XCTAssertEqual(job.fraction(at:job.start+0.375),0.5,accuracy:0.001)
+        try g.runTimers(now:job.start+0.25)
+        XCTAssertTrue(g.hasLayerAnimationWork)
+        try g.runTimers(now:job.end)
         XCTAssertTrue(g.layerAnimations.isEmpty)
+        g.cpu.fp[0] = Int(Float(1).bitPattern)
+        try send(g,a,"setRepeatCount:")
+        try send(g,a,"setAutoreverses:",1)
+        try send(g,layer,"addAnimation:forKey:",a)
+        let reverse = try XCTUnwrap(g.layerAnimations.values.first)
+        XCTAssertEqual(reverse.fraction(at:reverse.start+0.25),1,accuracy:0.001)
+        XCTAssertEqual(reverse.fraction(at:reverse.end),0)
     }
 
     private func number(_ g:UIKitGuest,_ value:Double) throws -> Int {

@@ -2,6 +2,8 @@ import Foundation
 
 extension UIKitGuest {
     static let layoutSelectors:Set<String> = [
+        "leftAnchor","rightAnchor","topAnchor","bottomAnchor","leadingAnchor","trailingAnchor",
+        "widthAnchor","heightAnchor","centerXAnchor","centerYAnchor",
         "setNeedsLayout","needsLayout","layoutIfNeeded","layoutSubviews","layoutSublayers",
         "alpha","setAlpha:","setExclusiveTouch:","isExclusiveTouch","setMultipleTouchEnabled:","isMultipleTouchEnabled",
         "setOpaque:","isOpaque","setTranslatesAutoresizingMaskIntoConstraints:","translatesAutoresizingMaskIntoConstraints",
@@ -21,6 +23,10 @@ extension UIKitGuest {
         let layer = kind == "CALayer" || kind == "CAShapeLayer"
         guard layer || ["UIView","UIButton","UIControl","UILabel","UIScrollView","UIImageView","UIWindow",
                         "UICollectionView","UITableView","UICollectionViewCell","UITableViewCell"].contains(kind) else { return false }
+        if !layer, let attr = Self.anchorAttributes[selector] {
+            try viewAnchor(id,selector,attr)
+            return true
+        }
         switch selector {
         case "addConstraint:","addConstraints:","removeConstraint:","removeConstraints:":
             guard !layer else { return false }
@@ -33,6 +39,7 @@ extension UIKitGuest {
             let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
             guard value.isFinite else { throw Stop("不正なビューの透明度") }
             attributes[id,default:[:]]["alpha"] = Int(min(1,max(0,value)).bitPattern)
+            if guestWindows.shown.contains(id) { refreshGuestWindows() }
         case "alpha" where !layer:
             cpu.fp[0] = attributes[id]?["alpha"] ?? Int(1.0.bitPattern)
             cpu.fpHigh[0] = 0

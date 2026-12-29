@@ -320,6 +320,9 @@ extension UIKitGuest {
             kind == "UITabBarController" || kind == "UINavigationItem" || kind == "UIBarButtonItem") {
             if try navigationMessage(selector,object,kind,arg) { return true }
         }
+        if kind == "NSLayoutDimension" || kind == "NSLayoutXAxisAnchor" || kind == "NSLayoutYAxisAnchor" {
+            if try anchorCall(selector,object,kind,arg) { return true }
+        }
         if kind == "NSLayoutConstraint", try constraintMessage(selector,object,arg) { return true }
         if Self.layoutSelectors.contains(selector), try layoutMessage(selector,object,kind,arg) { return true }
         if kind == "UIBezierPath", try bezierCall(selector,object,arg) { return true }

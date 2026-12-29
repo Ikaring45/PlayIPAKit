@@ -148,30 +148,74 @@ extension UIKitGuest {
         return true
     }
 
+    private typealias CollectionCallback = (receiver:Int,selector:Int,entry:Int)
+
+    // Some data sources forward selected messages to an interceptor. Resolve
+    // each callback independently and preserve the actual guest receiver.
+    private func collectionCallback(_ source:Int,_ view:Int,_ name:String) throws -> CollectionCallback? {
+        let saved = cpu.x[1]
+        defer { cpu.x[1] = saved }
+        var receiver = source, visited = Set<Int>(), selector = 0
+        for _ in 0..<8 {
+            guard receiver != 0, objects[receiver] != nil, let cls = classIDs[type(receiver)] else { return nil }
+            guard visited.insert(receiver).inserted else { throw Stop("データソースの転送先が循環しています") }
+            cpu.x[1] = 0
+            if let entry = try inheritedMethod(cls,name,isClass:false) {
+                let cmd = cpu.x[1] == 0 ? try registerSelector(name) : cpu.x[1]
+                return (receiver,cmd,entry)
+            }
+            let forwarding = "forwardingTargetForSelector:"
+            guard let entry = try inheritedMethod(cls,forwarding,isClass:false) else { return nil }
+            let cmd = cpu.x[1] == 0 ? try registerSelector(forwarding) : cpu.x[1]
+            if selector == 0 {
+                // Guest proxies may compare SEL by pointer identity. Prefer
+                // the method-list selector of the collection's override.
+                cpu.x[1] = 0
+                if let viewClass = classIDs[type(view)] {
+                    _ = try inheritedMethod(viewClass,name,isClass:false)
+                }
+                selector = cpu.x[1]
+                if selector == 0 { selector = selectors.first(where:{ $0.value == name })?.key ?? 0 }
+                if selector == 0 { selector = try registerSelector(name) }
+            }
+            let target = try runBlockHelper(entry,receiver,cmd,selector)
+            guard target != receiver else { return nil }
+            receiver = target
+        }
+        throw Stop("データソースの転送上限")
+    }
+
     func loadInitialGuestCells(_ view:Int) throws {
         guard let source = attributes[view]?["pendingInitialReload"],
               attributes[view]?["dataSource"] == source, attributes[view]?["reloading"] == nil,
               let frame = viewFrames[view], frame[2] > 0, frame[3] > 0,
-              let cls = classIDs[type(source)], let layout = attributes[view]?["collectionViewLayout"],
+              classIDs[type(source)] != nil, let layout = attributes[view]?["collectionViewLayout"],
               (attributes[layout]?["scrollDirection"] ?? 0) == 0,
               try inheritsSuffix(type(layout),"CollectionViewFlowLayout"), try collectionIsOnScreen(view) else { return }
         let cmd = cpu.x[1]
         defer { cpu.x[1] = cmd }
-        guard try inheritedMethod(cls,"collectionView:numberOfItemsInSection:",isClass:false) != nil,
-              try inheritedMethod(cls,"collectionView:cellForItemAtIndexPath:",isClass:false) != nil else { return }
-        try reloadGuestCells(view)
+        try reloadGuestCells(view,initial:true)
     }
 
     // Fixed-size vertical flow. Only visible cells are materialized, and all
     // titles, images and subviews must come from the guest's own callbacks.
-    func reloadGuestCells(_ view:Int,usingCachedCounts:Bool = false) throws {
+    func reloadGuestCells(_ view:Int,usingCachedCounts:Bool = false,initial:Bool = false) throws {
         guard attributes[view]?["reloading"] == nil else { throw Stop("セル再読み込みの再入") }
         attributes[view,default:[:]]["reloading"] = 1
-        attributes[view]?["pendingInitialReload"] = nil
-        attributes[view]?["pendingVisibleReload"] = nil
         defer {
             for key in ["reloading","pendingPath","cellWidth","cellHeight"] { attributes[view]?[key] = nil }
         }
+        let countSelector = "collectionView:numberOfItemsInSection:"
+        let cellSelector = "collectionView:cellForItemAtIndexPath:"
+        var countMethod:CollectionCallback?, cellMethod:CollectionCallback?
+        if initial {
+            guard let source = attributes[view]?["pendingInitialReload"] else { return }
+            countMethod = try collectionCallback(source,view,countSelector)
+            cellMethod = try collectionCallback(source,view,cellSelector)
+            guard countMethod != nil, cellMethod != nil, attributes[view]?["dataSource"] == source else { return }
+        }
+        attributes[view]?["pendingInitialReload"] = nil
+        attributes[view]?["pendingVisibleReload"] = nil
         let oldCells = (children[view] ?? []).filter { attributes[$0]?["cellPath"] != nil }
         for cell in oldCells {
             detachView(cell)
@@ -181,7 +225,7 @@ extension UIKitGuest {
         attributes[view]?["contentSize0"] = 0
         attributes[view]?["contentSize1"] = 0
         guard let source = attributes[view]?["dataSource"] else { return }
-        guard let cls = classIDs[type(source)], let layout = attributes[view]?["collectionViewLayout"],
+        guard classIDs[type(source)] != nil, let layout = attributes[view]?["collectionViewLayout"],
               try inheritsSuffix(type(layout),"CollectionViewFlowLayout"),
               (attributes[layout]?["scrollDirection"] ?? 0) == 0 else {
             throw Stop("ゲストのデータソースと縦方向の Flow Layout が必要です")
@@ -204,20 +248,21 @@ extension UIKitGuest {
         var sections = 1
         if usingCachedCounts {
             sections = attributes[view]?["sections"] ?? 0
-        } else if let entry = try inheritedMethod(cls,sectionSelector,isClass:false) {
-            sections = try runBlockHelper(entry,source,registerSelector(sectionSelector),view)
+        } else if let method = try collectionCallback(source,view,sectionSelector) {
+            sections = try runBlockHelper(method.entry,method.receiver,method.selector,view)
         }
         guard (0...64).contains(sections) else { throw Stop("セクション数の上限") }
         attributes[view]?["sections"] = sections
-        let countSelector = "collectionView:numberOfItemsInSection:"
-        let cellSelector = "collectionView:cellForItemAtIndexPath:"
+        if !usingCachedCounts, sections > 0, countMethod == nil {
+            countMethod = try collectionCallback(source,view,countSelector)
+        }
         var seen = Set<Int>(), remaining = 4096, total = 0, y = 0.0
         for section in 0..<sections {
             let count:Int
             if usingCachedCounts {
                 count = attributes[view]?["items"+String(section)] ?? 0
-            } else if let countIMP = try inheritedMethod(cls,countSelector,isClass:false) {
-                count = try runBlockHelper(countIMP,source,registerSelector(countSelector),view,section)
+            } else if let method = countMethod {
+                count = try runBlockHelper(method.entry,method.receiver,method.selector,view,section)
             } else {
                 throw Stop("データソースに項目数の取得メソッドがありません")
             }
@@ -232,12 +277,13 @@ extension UIKitGuest {
                 x += width + gap
                 guard frame[2] > 0, frame[3] > 0, rect[0] < frame[2], rect[1] < frame[3],
                       rect[0]+width > 0, rect[1]+height > 0 else { continue }
-                guard seen.count < 128, let entry = try inheritedMethod(cls,cellSelector,isClass:false) else {
+                if cellMethod == nil { cellMethod = try collectionCallback(source,view,cellSelector) }
+                guard seen.count < 128, let method = cellMethod else {
                     throw Stop("セルの表示上限または生成メソッドがありません")
                 }
                 let path = try collectionPath(section,item)
                 attributes[view]?["pendingPath"] = path
-                let cell = try runBlockHelper(entry,source,registerSelector(cellSelector),view,path)
+                let cell = try runBlockHelper(method.entry,method.receiver,method.selector,view,path)
                 attributes[view]?["pendingPath"] = nil
                 guard objects[cell] != nil, try isGuestCell(cell), seen.insert(cell).inserted else {
                     throw Stop("データソースが無効なセルまたは重複したセルを返しました")

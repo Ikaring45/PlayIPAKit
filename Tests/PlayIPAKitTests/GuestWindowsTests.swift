@@ -38,7 +38,10 @@ final class GuestWindowsTests: XCTestCase {
         let array = try send(g,app,"windows")
         XCTAssertEqual(g.collection.arrays[array],[main,overlay])
         try send(g,overlay,"setHidden:",1)
+        XCTAssertTrue(g.pendingWindowTransition)
+        XCTAssertTrue(g.workIsDue(now:0))
         try g.updateController()
+        XCTAssertFalse(g.pendingWindowTransition)
         XCTAssertEqual(g.visible,main)
         XCTAssertEqual(g.navigation.current,owner)
         XCTAssertEqual(g.attributes[owner]?["view"],view)
@@ -47,6 +50,23 @@ final class GuestWindowsTests: XCTestCase {
         try send(g,main,"setHidden:",1)
         XCTAssertEqual(g.visible,0)
         XCTAssertEqual(g.guestKeyWindow,0)
+    }
+
+    func testFadedOverlayExposesMainWithoutChangingKeyWindow() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let main = try g.make("UIWindow"), overlay = try g.make("UIWindow")
+        try send(g,main,"makeKeyAndVisible")
+        try send(g,overlay,"setHidden:",0)
+        XCTAssertEqual(g.visible,overlay)
+        g.cpu.fp[0] = 0
+        try send(g,overlay,"setAlpha:")
+        XCTAssertEqual(g.visible,main)
+        XCTAssertEqual(g.guestKeyWindow,main)
+        XCTAssertEqual(try send(g,overlay,"isHidden"),0)
+        g.cpu.fp[0] = Int(0.8.bitPattern)
+        try send(g,overlay,"setAlpha:")
+        XCTAssertEqual(g.visible,overlay)
+        XCTAssertEqual(g.guestKeyWindow,main)
     }
 
     func testRepeatedShowAndOutOfOrderDismissalDoNotResurrectWindows() throws {

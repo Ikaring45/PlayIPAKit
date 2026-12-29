@@ -59,6 +59,8 @@ final class GuestCollectionCellsTests: XCTestCase {
         sendMessage("reloadData")
         words += [0xaa1403fe,0xd65f03c0]
         words[noData] |= UInt32(words.count-1-noData) << 5
+        let forward = entry + 4*words.count
+        words += [0xf9000802,0xf9400400,0xd65f03c0] // proxy.lastSelector=x2; return proxy.target
         var data = Data(count:32)
         for word in words { withUnsafeBytes(of:word.littleEndian) { data.append(contentsOf:$0) } }
         let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
@@ -80,6 +82,7 @@ final class GuestCollectionCellsTests: XCTestCase {
         g.addedMethods["Rows"] = ["numberOfSectionsInCollectionView:":entry,
                                   "collectionView:numberOfItemsInSection:":entry+8,
                                   "collectionView:cellForItemAtIndexPath:":entry+16]
+        g.addedMethods["RowsProxy"] = ["forwardingTargetForSelector:":forward]
         let identifier = try g.modelText("row")
         try cpu.write(source+8,3,8)
         try cpu.write(source+16,identifier,8)
@@ -100,6 +103,52 @@ final class GuestCollectionCellsTests: XCTestCase {
         g.attributes[controller] = ["view":view]
         try g.updateController()
         return (g,view,source,completion)
+    }
+
+    private func proxies(_ g:UIKitGuest,_ source:Int) throws -> (Int,Int) {
+        let a = try g.make("RowsProxy"), b = try g.make("RowsProxy")
+        g.classes[9600] = "RowsProxy"
+        g.classIDs["RowsProxy"] = 9600
+        g.image.relocated[9600+8] = 0
+        g.image.relocated[9600+32] = 9800
+        g.image.relocated[9800+32] = 0
+        try g.cpu.write(a+8,b,8)
+        try g.cpu.write(b+8,source,8)
+        return (a,b)
+    }
+
+    func testForwardedSourceUsesGuestReceiverAndStaticSelector() throws {
+        let (g,view,source,_) = try fixture()
+        let (a,b) = try proxies(g,source)
+        g.selectors[11200] = "numberOfSectionsInCollectionView:"
+        try send(g,view,"setDataSource:",a)
+        XCTAssertEqual(try g.snapshot().screen?.labels.map(\.text),["Guest row","Guest row"])
+        XCTAssertEqual(try g.cpu.read(a+16,8),11200)
+        XCTAssertEqual(try g.cpu.read(b+16,8),11200)
+        XCTAssertEqual(try send(g,view,"numberOfItemsInSection:",0),3)
+        XCTAssertEqual(try send(g,view,"dataSource"),a)
+        // A proxy can implement one method itself and forward the others.
+        g.addedMethods["RowsProxy"]?["collectionView:numberOfItemsInSection:"] = 4096
+        try send(g,view,"reloadData")
+        XCTAssertEqual(try send(g,view,"numberOfItemsInSection:",0),1)
+        XCTAssertEqual(try g.snapshot().screen?.labels.map(\.text),["Guest row"])
+    }
+
+    func testForwardingNilSelfAndCycleDoNotCreateCells() throws {
+        let (g,view,source,_) = try fixture()
+        let (a,b) = try proxies(g,source)
+        try send(g,view,"setDataSource:",a)
+        for target in [0,b] {
+            try g.cpu.write(b+8,target,8)
+            XCTAssertEqual(try g.snapshot().screen?.labels.count,0)
+            XCTAssertNil(g.attributes[view]?["reloading"])
+        }
+        try g.cpu.write(b+8,a,8)
+        XCTAssertThrowsError(try g.snapshot())
+        XCTAssertNil(g.attributes[view]?["reloading"])
+        XCTAssertNil(g.attributes[view]?["sections"])
+        try g.cpu.write(b+8,source,8)
+        XCTAssertEqual(try g.snapshot().screen?.labels.count,2)
     }
 
     func testFirstVisibleLayoutLoadsCellsOnceWithoutReloadData() throws {

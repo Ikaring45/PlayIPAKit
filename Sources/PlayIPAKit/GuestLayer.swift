@@ -165,6 +165,7 @@ extension UIKitGuest {
             if selector == "setOpacity:" {
                 let target = attributes[id]?["owner"] ?? id
                 attributes[target,default:[:]]["alpha"] = Int(Double(amount).bitPattern)
+                if guestWindows.shown.contains(target) { refreshGuestWindows() }
             } else { attributes[id,default:[:]][selector] = Int(amount.bitPattern) }
         case "opacity","shadowOpacity":
             let target = attributes[id]?["owner"] ?? id

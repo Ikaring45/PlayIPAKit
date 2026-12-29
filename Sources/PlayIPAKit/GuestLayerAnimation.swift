@@ -6,6 +6,19 @@ extension UIKitGuest {
     struct GuestLayerAnimation {
         let layer:Int, key:String?, start:Double, end:Double
         let duration:Double, offset:Double, scalar:LayerScalar?
+        let traversals:Double, reverses:Bool
+
+        func fraction(at now:Double) -> Double {
+            let done = now >= end
+            let t = done ? traversals : max(0,min(traversals,(now-start+offset)/duration))
+            if reverses {
+                let phase = t.truncatingRemainder(dividingBy:2)
+                return phase <= 1 ? phase : 2-phase
+            }
+            let phase = t.truncatingRemainder(dividingBy:1)
+            return done && phase == 0 && t > 0 ? 1 : phase
+        }
+
         var progress = 0.0
         var nextSample:Double?
         var started = false, finished = false, cancelled = false
@@ -40,8 +53,7 @@ extension UIKitGuest {
             }
             if let item = layerAnimations[copy], item.started, !item.cancelled, !item.finished,
                item.scalar != nil, (item.nextSample ?? item.start) <= now {
-                let t = item.duration == 0 ? 1 : (now-item.start+item.offset)/item.duration
-                layerAnimations[copy]?.progress = now >= item.end ? 1 : min(1,max(0,t))
+                layerAnimations[copy]?.progress = item.fraction(at:now)
                 layerAnimations[copy]?.nextSample = min(item.end,now+1.0/60)
                 if item.scalar?.redraw == true { try redrawLayer(item.layer) }
             }
@@ -207,9 +219,8 @@ extension UIKitGuest {
         func seconds(_ name:String) -> Double { Double(bitPattern:UInt64(truncatingIfNeeded:props[name] ?? 0)) }
         let speed = Double(Float(bitPattern:UInt32(truncatingIfNeeded:props["speed"] ?? Int(Float(1).bitPattern))))
         let count = Float(bitPattern:UInt32(truncatingIfNeeded:props["repeatCount"] ?? 0))
-        guard speed > 0, count == 0, seconds("repeatDuration") == 0, (props["autoreverses"] ?? 0) == 0 else {
-            throw Stop("停止中・逆再生・繰り返しのアニメーションは未対応です")
-        }
+        guard speed > 0 else { throw Stop("一時停止中・負の速度のアニメーションは未対応です") }
+        let reverses = (props["autoreverses"] ?? 0) != 0
         // Convert the layer's local clock (including ancestor speed) to the
         // run-loop epoch. Explicit animations never overwrite model values.
         let (start,scale) = try animationClock(layer,seconds("beginTime"))
@@ -217,8 +228,13 @@ extension UIKitGuest {
         let value = seconds("duration")
         let duration = (value == 0 ? (transaction?.duration ?? 0.25) : value) * scale / speed
         let offset = seconds("timeOffset") * scale / speed
-        let end = start + duration - offset
-        guard start.isFinite, end.isFinite else { throw Stop("アニメーションの終了時刻が不正です") }
+        // A zero repeat count still plays once. A nonzero count is the
+        // total number of cycles, including a reverse leg if requested.
+        let repeatDuration = seconds("repeatDuration") * scale / speed
+        let traversals = repeatDuration > 0 ? repeatDuration / duration :
+            (count == 0 ? 1 : Double(count)) * (reverses ? 2 : 1)
+        let end = start + duration*traversals - offset
+        guard duration > 0, traversals.isFinite, start.isFinite, end.isFinite else { throw Stop("アニメーションの終了時刻が不正です") }
         let copy = try copyAnimation(source)
         if (props["timingFunction"] ?? 0) == 0, let timing = transaction?.timing, timing != 0 {
             attributes[copy,default:[:]]["timingFunction"] = timing
@@ -228,7 +244,7 @@ extension UIKitGuest {
             cancelLayerAnimation(old.key)
         }
         layerAnimations[copy] = GuestLayerAnimation(layer:layer,key:key,start:start,end:max(start,end),
-            duration:duration,offset:offset,scalar:scalar)
+            duration:duration,offset:offset,scalar:scalar,traversals:traversals,reverses:reverses)
     }
 
     // Core Animation exposes @dynamic properties on CALayer subclasses.

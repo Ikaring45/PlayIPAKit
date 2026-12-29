@@ -38,11 +38,13 @@ extension UIKitGuest {
         guard !guestWindows.shown.isEmpty else { return }
         var best = 0, level = -Double.infinity
         for window in guestWindows.shown {
+            let alpha = Double(bitPattern:UInt64(truncatingIfNeeded:attributes[window]?["alpha"] ?? Int(1.0.bitPattern)))
+            if alpha <= 0 { continue }
             let bits = attributes[window]?["windowLevel"] ?? 0
             let next = Double(bitPattern:UInt64(truncatingIfNeeded:bits))
             if next >= level { best = window; level = next }
         }
-        visible = best
+        visible = best != 0 ? best : (guestWindows.shown.last ?? 0)
     }
 
     func showGuestWindow(_ id:Int,makeKey:Bool) throws {

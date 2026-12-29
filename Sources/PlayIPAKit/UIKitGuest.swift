@@ -1542,6 +1542,7 @@ final class UIKitGuest {
         case "_UIGraphicsBeginImageContextWithOptions", "_UIGraphicsBeginImageContext",
              "_CGContextSetShouldAntialias", "_CGContextSetAllowsAntialiasing",
              "_CGContextSetInterpolationQuality", "_CGContextGetInterpolationQuality",
+             "_CGContextSetTextPosition", "_CGContextGetTextPosition", "_CGContextSetTextMatrix", "_CGContextGetTextMatrix",
              "_CGContextGetCTM", "_CGContextTranslateCTM", "_CGContextScaleCTM", "_CGContextClipToMask",
              "_CGContextDrawImage", "_CGImageGetWidth", "_CGImageGetHeight",
              "_CGContextSetRGBFillColor", "_CGContextSetGrayFillColor",

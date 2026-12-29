@@ -95,6 +95,7 @@ extension UIKitGuest {
             let face = try fonts[font] ?? appleSystemFont(font)
             fonts[font] = face
             host[NSAttributedString.Key(kCTFontAttributeName as String)] = face
+            host[NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String)] = NSNumber(value:true)
             // Keep adjacent runs distinct when they differ only in ignored
             // attributes, e.g. foreground color. Expose no guest handles.
             if runs.count > 1 { host[runIndexKey] = NSNumber(value:i) }
@@ -117,11 +118,13 @@ extension UIKitGuest {
         let advance = CTLineGetTypographicBounds(line,&ascent,&descent,&leading)
         guard advance.isFinite, ascent.isFinite, descent.isFinite, leading.isFinite
         else { throw Stop("Core Text の行計測結果が不正です") }
-        return GuestTypesetLine(start:start,length:count,width:advance,ascent:Double(ascent),
-                                descent:Double(descent),leading:Double(leading))
+        var result = GuestTypesetLine(start:start,length:count,width:advance,ascent:Double(ascent),
+                                     descent:Double(descent),leading:Double(leading))
+        result.trailingWidth = CTLineGetTrailingWhitespaceWidth(line)
+        return result
     }
 
-    private func appleNativeLine(_ id:Int,_ start:Int,_ length:Int) throws -> CTLine {
+    func appleNativeLine(_ id:Int,_ start:Int,_ length:Int) throws -> CTLine {
         let source = try appleAttributedText(id,start,length)
         let part = source.attributedSubstring(from:NSRange(location:start,length:length))
         let line = CTLineCreateWithAttributedString(part as CFAttributedString)

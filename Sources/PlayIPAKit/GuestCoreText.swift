@@ -4,6 +4,7 @@ struct GuestTypesetLine {
     let start:Int, length:Int
     let width:Double, ascent:Double, descent:Double, leading:Double
     var originX:Double? = nil, originY:Double? = nil
+    var trailingWidth = 0.0
     var height:Double { ascent+descent+leading }
 }
 
@@ -22,12 +23,15 @@ extension UIKitGuest {
         let runs = guestTextRuns(id)
         var result = [GuestTypesetLine](), offset = start, first = start, index = 0
         var advance = 0.0, points = 0.0, used = 0.0
+        var trailing = 0.0
         func emit() throws -> Bool {
             let box = ceil(points*1.28)
             guard used+box <= h else { return false }
             guard result.count < 256 else { throw Stop("文字組みの行数上限") }
             result.append(GuestTypesetLine(start:first,length:offset-first,width:advance,
                                            ascent:points*0.96,descent:points*0.24,leading:box-points*1.2))
+            result[result.count-1].trailingWidth = trailing
+            trailing = 0
             used += box
             first = offset
             points = 0
@@ -43,6 +47,7 @@ extension UIKitGuest {
             let unit = c.isWhitespace ? 0.33 : (c.isASCII ? (weight >= 0.35 ? 0.6 : 0.55) : 1.0)
             let dx = c.isNewline ? 0.0 : unit * size
             if advance > 0 && advance+dx > w { if try !emit() { return result } }
+            trailing = c.isWhitespace ? trailing+dx : 0
             advance += dx
             points = max(points,size)
             offset += c.utf16.count
@@ -53,7 +58,7 @@ extension UIKitGuest {
         #endif
     }
 
-    private func textFrameRect(_ path:Int) throws -> CGRect {
+    func textFrameRect(_ path:Int) throws -> CGRect {
         guard let p = paths.elements[path], p.count == 5,
               case .move(let a) = p[0], case .line(let b) = p[1],
               case .line(let c) = p[2], case .line(let d) = p[3], p[4] == .close,
@@ -69,6 +74,7 @@ extension UIKitGuest {
         guard x.isFinite, y.isFinite else { throw Stop("文字行の原点が不正です") }
         let ref = try make("CTLine")
         attributes[ref] = ["text":text,"start":line.start,"length":line.length,
+                           "trailing":Int(truncatingIfNeeded:line.trailingWidth.bitPattern),
                            "width":Int(truncatingIfNeeded:line.width.bitPattern),"ascent":Int(truncatingIfNeeded:line.ascent.bitPattern),
                            "descent":Int(truncatingIfNeeded:line.descent.bitPattern),"leading":Int(truncatingIfNeeded:line.leading.bitPattern),
                            "originX":Int(truncatingIfNeeded:x.bitPattern),"originY":Int(truncatingIfNeeded:y.bitPattern)]
@@ -102,6 +108,8 @@ extension UIKitGuest {
             return cpu.x[0]
         }
         switch symbol {
+        case "_CTLineDraw","_CTFrameDraw":
+            try drawGuestText(id,arg,frame:symbol == "_CTFrameDraw")
         case "_CTTypesetterCreateWithAttributedString","_CTTypesetterCreateWithAttributedStringAndOptions":
             guard !symbol.hasSuffix("AndOptions") || arg == 0 || collection.dictionaries[arg]?.isEmpty == true else {
                 throw Stop("未対応の文字組みオプション")
@@ -205,6 +213,16 @@ extension UIKitGuest {
             default:
                 cpu.x[0] = try integer("start")
                 cpu.x[1] = try integer(symbol == "_CTFrameGetStringRange" ? "length" : "visible")
+            }
+        case "_CTLineGetTrailingWhitespaceWidth","_CTLineGetPenOffsetForFlush":
+            guard type(id) == "CTLine" else { throw Stop("文字行が必要です") }
+            if symbol == "_CTLineGetTrailingWhitespaceWidth" {
+                output(try scalar("trailing"))
+            } else {
+                let fraction = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+                let width = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[1]))
+                guard fraction.isFinite, width.isFinite, width >= 0 else { throw Stop("行揃えの指定が不正です") }
+                output(try (width-scalar("width")+scalar("trailing"))*min(1,max(0,fraction)))
             }
         case "_CTLineGetTypographicBounds","_CTLineGetStringRange","_CTLineGetBoundsWithOptions":
             guard type(id) == "CTLine" else { throw Stop("文字行が必要です") }

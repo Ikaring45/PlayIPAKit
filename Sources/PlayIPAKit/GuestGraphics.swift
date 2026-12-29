@@ -26,6 +26,9 @@ struct GuestArtwork {
         let context:Int, renderer:Renderer
         var image:GuestRaster
         var state = State()
+        // Quartz text state is independent of the saved graphics state.
+        var textPosition = CGPoint.zero
+        var textMatrix = [1.0,0,0,1,0,0]
         var stack = [State]()
 
         init(_ id:Int,_ settings:Renderer,_ surface:GuestRaster) {
@@ -72,12 +75,12 @@ extension UIKitGuest {
         return id
     }
 
-    private func consumePixels(_ count:Int) throws {
+    func consumePixels(_ count:Int) throws {
         guard count > 0, count <= artwork.remainingPixels else { throw Stop("描画ピクセル数の上限") }
         artwork.remainingPixels -= count
     }
 
-    private func rgbaBytes(_ color:Int) throws -> [UInt8] {
+    func rgbaBytes(_ color:Int) throws -> [UInt8] {
         let resolved = try resolvedColor(color)
         if let values = collection.rgba[resolved], values.count == 4, values.allSatisfy({$0.isFinite}) {
             return values.map { UInt8((min(1,max(0,$0))*255).rounded()) }
@@ -199,6 +202,22 @@ extension UIKitGuest {
             throw Stop("アクティブな描画コンテキストがありません")
         }
         switch symbol {
+        case "_CGContextSetTextPosition":
+            let x = graphicsValue(0), y = graphicsValue(1)
+            guard x.isFinite, y.isFinite else { throw Stop("文字の描画位置が不正です") }
+            canvas.textPosition = CGPoint(x:x,y:y)
+        case "_CGContextGetTextPosition":
+            graphicsResult([Double(canvas.textPosition.x),Double(canvas.textPosition.y)])
+        case "_CGContextSetTextMatrix":
+            let base = cpu.x[1]
+            guard base > 0, base <= Int.max-48 else { throw Stop("文字の変換行列が不正です") }
+            let matrix = try (0..<6).map { Double(bitPattern:UInt64(truncatingIfNeeded:try cpu.read(base+8*$0,8))) }
+            guard matrix.allSatisfy({ $0.isFinite }) else { throw Stop("文字の変換行列が不正です") }
+            canvas.textMatrix = matrix
+        case "_CGContextGetTextMatrix":
+            for (i,v) in canvas.textMatrix.enumerated() {
+                try cpu.write(cpu.x[8] &+ (i*8),Int(truncatingIfNeeded:v.bitPattern),8)
+            }
         case "_CGContextGetCTM":
             // UIKit image contexts start at the upper left. Report the
             // complete user-to-device transform in the ARM64 indirect result.

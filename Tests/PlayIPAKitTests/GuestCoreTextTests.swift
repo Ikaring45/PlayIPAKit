@@ -194,6 +194,53 @@ final class GuestCoreTextTests:XCTestCase {
         XCTAssertThrowsError(try call(g,"_CTRunGetAdvances",[run,0,1,0]))
     }
 
+    func testWhitespacePenOffsetAndTextMatrixRoundTrip() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let line = try call(g,"_CTLineCreateWithAttributedString",[input(g,"Test    ")])
+        try call(g,"_CTLineGetTrailingWhitespaceWidth",[line])
+        let spaces = number(g.cpu.fp[0])
+        XCTAssertGreaterThan(spaces,0)
+        try call(g,"_CTLineGetTypographicBounds",[line,0,0,0])
+        let width = number(g.cpu.fp[0])
+        try call(g,"_CTLineGetPenOffsetForFlush",[line],[0.5,200])
+        XCTAssertEqual(number(g.cpu.fp[0]),(200-width+spaces)/2,accuracy:0.001)
+        try call(g,"_UIGraphicsBeginImageContext",[0],[120,90])
+        let context = try call(g,"_UIGraphicsGetCurrentContext",[])
+        let pointer = try g.cpu.reserve(96)
+        let matrix = [1.0,0,0,-1,4.5,3]
+        for (i,x) in matrix.enumerated() { try g.cpu.write(pointer+i*8,Int(truncatingIfNeeded:x.bitPattern),8) }
+        try call(g,"_CGContextSetTextMatrix",[context,pointer])
+        g.cpu.x[8] = pointer+48
+        try call(g,"_CGContextGetTextMatrix",[context])
+        for i in 0..<6 { XCTAssertEqual(number(try g.cpu.read(pointer+48+i*8,8)),matrix[i]) }
+        try call(g,"_UIGraphicsEndImageContext",[])
+        XCTAssertThrowsError(try call(g,"_CGContextGetTextMatrix",[context]))
+    }
+
+    #if canImport(CoreText) || os(Windows)
+    func testLineDrawRequiresGuestCallAndRespectsContextAndFlip() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let line = try call(g,"_CTLineCreateWithAttributedString",[input(g,"Guest")])
+        try call(g,"_UIGraphicsBeginImageContextWithOptions",[0],[160,96,2])
+        let context = try call(g,"_UIGraphicsGetCurrentContext",[])
+        let canvas = try XCTUnwrap(g.artwork.active.last)
+        try call(g,"_CGContextTranslateCTM",[context],[0,96])
+        try call(g,"_CGContextScaleCTM",[context],[1,-1])
+        try call(g,"_CGContextSetTextPosition",[context],[9,70])
+        XCTAssertThrowsError(try call(g,"_CTLineDraw",[line,context+1]))
+        XCTAssertTrue(canvas.image.pixels.allSatisfy { $0 == 0 })
+        try call(g,"_CTLineDraw",[line,context])
+        let ink = stride(from:3,to:canvas.image.pixels.count,by:4).filter { canvas.image.pixels[$0] > 0 }
+        XCTAssertGreaterThan(ink.count,48)
+        XCTAssertTrue(ink.allSatisfy { $0/4/canvas.image.width < 85 })
+        XCTAssertTrue(ink.allSatisfy { ($0/4)%canvas.image.width >= 14 })
+        try call(g,"_CGContextGetTextPosition",[context])
+        XCTAssertGreaterThan(number(g.cpu.fp[0]),10)
+        try call(g,"_UIGraphicsEndImageContext",[])
+        XCTAssertThrowsError(try call(g,"_CTLineDraw",[line,context]))
+    }
+    #endif
+
     func testBadRangesAndOutputPointersThrow() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let setter = try call(g,"_CTFramesetterCreateWithAttributedString",[input(g,"Test")])

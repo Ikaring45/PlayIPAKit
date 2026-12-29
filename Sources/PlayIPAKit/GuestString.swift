@@ -105,21 +105,46 @@ extension UIKitGuest {
         }
     }
 
+    // ios::in | ios::out alone does not identify a stringbuf. Require the
+    // address point installed by installOutputStreamTables for a duplex sink.
+    private func streamMode(_ object:Int) throws -> Int {
+        let mode = try cpu.read(object &+ 96,4)
+        if mode == 16 { return mode }
+        guard mode == 24 else { throw Stop("未対応の C++ ストリームモード") }
+        let table = try cpu.read(object,8)
+        guard table > 0, table <= Int.max-104,
+              image.imports[try cpu.read(table+96,8)] == "std::basic_stringbuf<char>::xsputn",
+              image.imports[try cpu.read(table,8)] == "std::basic_stringbuf<char>::~basic_stringbuf" else {
+            throw Stop("未対応の C++ 入出力バッファ")
+        }
+        return mode
+    }
+
+    private func outputState(_ owner:Int) throws -> Int {
+        let delta = try cpu.read(cpu.read(owner,8) &- 24,8)
+        guard delta == 112 || delta == 216 else { throw Stop("未対応の C++ 出力ストリーム形式") }
+        let ios = owner &+ delta
+        guard try cpu.read(ios &+ 136,8) == 0, try cpu.read(ios &+ 48,8) == classicLocale() else {
+            throw Stop("未対応の C++ 出力ストリーム")
+        }
+        if delta == 216 {
+            guard try cpu.read(ios &+ 40,8) == owner &+ 8, try streamMode(owner &+ 8) == 24 else {
+                throw Stop("未対応の C++ 入出力バッファ")
+            }
+        }
+        return ios
+    }
+
     // stringbuf has no external sink. Its bytes are already in guest memory,
     // so flush only validates that this is the supported in-memory buffer.
     func guestOutput(_ owner:Int,byte:Int?) throws {
         let saved = cpu.x
         defer { cpu.x = saved }
-        let ios = owner &+ 112
-        guard try cpu.read(cpu.read(owner,8) &- 24,8) == 112,
-              try cpu.read(ios &+ 136,8) == 0, try cpu.read(ios &+ 48,8) == classicLocale() else {
-            throw Stop("未対応の C++ 出力ストリーム")
-        }
+        let ios = try outputState(owner)
         guard try cpu.read(ios &+ 32,4) == 0 else { return }
         let buffer = try cpu.read(ios &+ 40,8)
-        guard buffer == owner &+ 8, try cpu.read(buffer &+ 96,4) == 16 else {
-            throw Stop("未対応の C++ 出力ストリーム同期")
-        }
+        guard buffer == owner &+ 8 else { throw Stop("未対応の C++ 出力ストリーム同期") }
+        _ = try streamMode(buffer)
         if let byte {
             let temporary = try cpu.reserve(1)
             defer { try? cpu.release(temporary) }
@@ -132,11 +157,7 @@ extension UIKitGuest {
     func putGuestInteger(_ owner:Int,_ value:Int,_ code:Character) throws {
         let saved = cpu.x
         defer { cpu.x = saved }
-        let ios = owner &+ 112
-        guard try cpu.read(cpu.read(owner,8) &- 24,8) == 112,
-              try cpu.read(ios &+ 136,8) == 0, try cpu.read(ios &+ 48,8) == classicLocale() else {
-            throw Stop("未対応の C++ 数値ストリーム")
-        }
+        let ios = try outputState(owner)
         guard try cpu.read(ios &+ 32,4) == 0 else { return }
         let flags = try cpu.read(ios &+ 8,4), width = try cpu.read(ios &+ 24,8)
         let buffer = try cpu.read(ios &+ 40,8)
@@ -176,33 +197,63 @@ extension UIKitGuest {
         try cpu.write(ios &+ 24,0,8)
     }
 
-    // Output-only stringbuf, with an inline or heap-backed libc++ string.
+    // In-memory stringbuf, with an inline or heap-backed libc++ string.
     // Snapshot the input first, since the guest may append its own buffer.
     func streamPut(_ object:Int,_ source:Int,_ count:Int) throws {
-        guard try cpu.read(object &+ 96,4) == 0x10 else { throw Stop("未対応の C++ ストリームモード") }
-        let start = try cpu.read(object &+ 40,8), next = try cpu.read(object &+ 48,8)
-        let end = try cpu.read(object &+ 56,8), high = try cpu.read(object &+ 88,8)
+        let duplex = try streamMode(object) == 24
+        var start = try cpu.read(object &+ 40,8), next = try cpu.read(object &+ 48,8)
+        var end = try cpu.read(object &+ 56,8)
+        let high = try cpu.read(object &+ 88,8)
         let string = object &+ 64
         let header = try cpu.read(string &+ 16,8)
         let buffer = try header < 0 ? cpu.read(string,8) : string
         let capacity = header < 0 ? (header & Int.max)-1 : 22
+        let size = try header < 0 ? cpu.read(string &+ 8,8) : header >> 56
+        // An initially empty duplex buffer may not have a put area yet.
+        let empty = duplex && start == 0 && next == 0 && end == 0 && high == 0 && header >= 0 && size == 0
+        if empty { start = string; next = string; end = string }
         guard start == buffer, start > 0, (0...1048576).contains(capacity),
+              size >= 0, size <= capacity,
               start <= next, next <= end, end <= start &+ capacity,
               high == 0 || (high >= start && high <= end),
               count >= 0, count <= 1048576 - (next-start), count <= cpu.remainingTransfer else {
             throw Stop("C++ ストリームの書き込み範囲不正")
         }
+        var getStart = 0, getNext = 0
+        if duplex {
+            if header < 0 {
+                guard cpu.allocationSize(start) > capacity,
+                      start > object &+ 103 || start &+ capacity < object else {
+                    throw Stop("C++ 入出力ストリームの文字列範囲不正")
+                }
+            }
+            let lower = try cpu.read(object &+ 16,8), current = try cpu.read(object &+ 24,8)
+            let upper = try cpu.read(object &+ 32,8)
+            if lower != 0 || current != 0 || upper != 0 {
+                guard lower >= start, lower <= current, current <= upper, upper <= max(high,next) else {
+                    throw Stop("C++ 入出力ストリームの読み込み範囲不正")
+                }
+                getStart = lower-start
+                getNext = current-start
+            }
+        }
+        if count == 0 { cpu.x[0] = 0; return }
         let used = next-start+count
+        // An inlined sputc may have advanced pptr beyond string::size.
+        // Preserve that extra prefix too when resize moves the storage.
+        let writeAt = used > end-start ? min(size,next-start) : next-start
+        guard used-writeAt <= cpu.remainingTransfer else { throw Stop("C++ ストリーム転送上限") }
         var bytes = [UInt8]()
-        bytes.reserveCapacity(count)
+        bytes.reserveCapacity(used-writeAt)
+        for i in writeAt..<(next-start) { bytes.append(UInt8(try cpu.read(start &+ i,1))) }
         for i in 0..<count { bytes.append(UInt8(try cpu.read(source &+ i,1))) }
-        cpu.remainingTransfer -= count
+        cpu.remainingTransfer -= bytes.count
         var target = start
         if used > end-start {
             let saved = cpu.x
             defer { cpu.x = saved }
             cpu.x[0] = string
-            cpu.x[1] = min(1048575,max(used,capacity*2))
+            cpu.x[1] = min(1048575,used <= capacity ? capacity : max(used,capacity*2))
             cpu.x[2] = 0
             guard used <= cpu.x[1] else { throw Stop("C++ ストリーム上限") }
             try cppString("6resizeEmc")
@@ -210,9 +261,15 @@ extension UIKitGuest {
             try cpu.write(object &+ 40,target,8)
             try cpu.write(object &+ 56,target &+ cpu.x[1],8)
         }
-        for (i,b) in bytes.enumerated() { try cpu.write(target &+ (next-start+i),Int(b),1) }
+        for (i,b) in bytes.enumerated() { try cpu.write(target &+ (writeAt+i),Int(b),1) }
+        let upper = target &+ max(used,high-start)
         try cpu.write(object &+ 48,target &+ used,8)
-        try cpu.write(object &+ 88,target &+ max(used,high-start),8)
+        try cpu.write(object &+ 88,upper,8)
+        if duplex {
+            try cpu.write(object &+ 16,target &+ getStart,8)
+            try cpu.write(object &+ 24,target &+ getNext,8)
+            try cpu.write(object &+ 32,upper,8)
+        }
         cpu.x[0] = count
     }
 

@@ -408,6 +408,103 @@ final class GuestStringBytesTests: XCTestCase {
         XCTAssertThrowsError(try g.streamSentry(sentry,owner,ending:false))
     }
 
+    private func duplexBuffer() throws -> (UIKitGuest,Int) {
+        let image = try MachImage(Data(count:32))
+        image.imports[16] = "__ZTVNSt3__115basic_stringbufIcNS_11char_traitsIcEENS_9allocatorIcEEEE"
+        let g = UIKitGuest(image), cpu = g.cpu
+        try g.installOutputStreamTables()
+        let owner = try cpu.reserve(384), table = try cpu.reserve(32)
+        try cpu.write(table,216,8)
+        try cpu.write(owner,table+24,8)
+        try cpu.write(owner+8,image.load(16)+16,8)
+        try cpu.write(owner+104,24,4)
+        try g.initializeGuestStream(owner+216,owner+8)
+        return (g,owner+8)
+    }
+
+    func testDuplexStringbufRebasesBothSequencesOnSelfAppend() throws {
+        let (g,buffer) = try duplexBuffer()
+        let cpu = g.cpu, string = buffer+64
+        let method = try cpu.read(cpu.read(buffer,8)+96,8)
+        cpu.x[0] = buffer
+        cpu.x[1] = try g.registerSelector("abcdefghijkl")
+        cpu.x[2] = 12
+        try cpu.execute(method,call:g.dispatch)
+        XCTAssertEqual(cpu.x[0],12)
+        XCTAssertEqual(try cpu.read(buffer+16,8),string)
+        XCTAssertEqual(try cpu.read(buffer+24,8),string)
+        XCTAssertEqual(try cpu.read(buffer+32,8),string+12)
+        try cpu.write(buffer+16,string+1,8)
+        try cpu.write(buffer+24,string+4,8)
+        try g.streamPut(buffer,string,12)
+        let target = try cpu.read(buffer+40,8)
+        XCTAssertNotEqual(target,string)
+        XCTAssertEqual(try g.runtimeName(target),"abcdefghijklabcdefghijkl")
+        XCTAssertEqual(try cpu.read(buffer+16,8),target+1)
+        XCTAssertEqual(try cpu.read(buffer+24,8),target+4)
+        XCTAssertEqual(try cpu.read(buffer+32,8),target+24)
+        XCTAssertEqual(try cpu.read(buffer+48,8),target+24)
+        XCTAssertEqual(try cpu.read(buffer+88,8),target+24)
+        try g.streamPut(buffer,target,24)
+        let second = try cpu.read(buffer+40,8)
+        XCTAssertNotEqual(second,target)
+        XCTAssertEqual(try cpu.read(buffer+24,8),second+4)
+        XCTAssertEqual(try cpu.read(buffer+32,8),second+48)
+        XCTAssertEqual(try g.runtimeName(second),String(repeating:"abcdefghijkl",count:4))
+    }
+
+    func testDuplexOverwriteKeepsUnreadTailAndHighWaterMark() throws {
+        let (g,buffer) = try duplexBuffer()
+        let cpu = g.cpu, string = buffer+64, owner = buffer-8
+        try g.streamPut(buffer,g.registerSelector("abcdef"),6)
+        try cpu.write(buffer+24,string+5,8)
+        try cpu.write(buffer+48,string+1,8)
+        try g.putGuestInteger(owner,45,"i")
+        try g.guestOutput(owner,byte:33)
+        try g.guestOutput(owner,byte:nil)
+        XCTAssertEqual(try g.runtimeName(string),"a45!ef")
+        XCTAssertEqual(try cpu.read(buffer+24,8),string+5)
+        XCTAssertEqual(try cpu.read(buffer+32,8),string+6)
+        XCTAssertEqual(try cpu.read(buffer+48,8),string+4)
+        XCTAssertEqual(try cpu.read(buffer+88,8),string+6)
+    }
+
+    func testDuplexRejectsUnknownBufferInvalidCursorsAndExcessTransfer() throws {
+        let (g,buffer) = try duplexBuffer()
+        let cpu = g.cpu, string = buffer+64, text = try g.registerSelector("abcd")
+        let valid = try cpu.read(buffer,8)
+        try cpu.write(buffer,cpu.reserve(112),8)
+        XCTAssertThrowsError(try g.streamPut(buffer,text,4))
+        XCTAssertThrowsError(try g.guestOutput(buffer-8,byte:65))
+        XCTAssertEqual(try cpu.read(buffer+40,8),0)
+        try cpu.write(buffer,valid,8)
+        try g.streamPut(buffer,text,4)
+        for (field,value) in [(16,string-1),(24,string+5),(32,string+5),(48,string+23),(88,Int.max)] {
+            let old = try cpu.read(buffer+field,8)
+            try cpu.write(buffer+field,value,8)
+            XCTAssertThrowsError(try g.streamPut(buffer,text,4))
+            try cpu.write(buffer+field,old,8)
+        }
+        cpu.remainingTransfer = 3
+        XCTAssertThrowsError(try g.streamPut(buffer,text,4))
+        XCTAssertEqual(try g.runtimeName(string),"abcd")
+        XCTAssertEqual(try cpu.read(buffer+48,8),string+4)
+    }
+
+    func testDuplexGrowthPreservesInlineWritesBeyondStoredLength() throws {
+        let (g,buffer) = try duplexBuffer()
+        let cpu = g.cpu, string = buffer+64
+        for (index,byte) in "abcd".utf8.enumerated() { try cpu.write(string+index,Int(byte),1) }
+        try cpu.write(buffer+40,string,8)
+        try cpu.write(buffer+48,string+4,8)
+        try cpu.write(buffer+56,string+22,8)
+        try cpu.write(buffer+88,string,8)
+        try g.streamPut(buffer,g.registerSelector("abcdefghijklmnopqrst"),20)
+        let target = try cpu.read(buffer+40,8)
+        XCTAssertEqual(try g.runtimeName(target),"abcdabcdefghijklmnopqrst")
+        XCTAssertEqual(try cpu.read(buffer+32,8),target+24)
+    }
+
     func testOutputStreamBufferSelfAppendAndGrowth() throws {
         let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
         let buffer = try cpu.reserve(104), string = buffer+64

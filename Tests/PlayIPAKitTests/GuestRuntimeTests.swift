@@ -724,6 +724,31 @@ final class GuestRuntimeTests: XCTestCase {
         }
     }
 
+    func testEmptyWrapperCanAttachChildLaterWithoutAPlaceholder() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let root = try g.make("UIView"), content = try g.make("UIView")
+        g.cpu.x[0] = root
+        g.cpu.x[2] = 0
+        try g.dispatch("_objc_msgSend$addSubview:")
+        XCTAssertTrue((g.children[root] ?? []).isEmpty)
+        g.cpu.x[0] = root
+        g.cpu.x[2] = content
+        try g.dispatch("_objc_msgSend$addSubview:")
+        XCTAssertEqual(g.children[root],[content])
+        XCTAssertEqual(g.attributes[content]?["superview"],root)
+        XCTAssertThrowsError(try g.attachView(root,to:content))
+    }
+
+    func testStringIntegerValuesUseSignedPrefixesAndRegisterWidths() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        for (text,selector,value) in [("  -42.1","intValue",0xffffffd6),("  -42.1","integerValue",-42),
+                                      ("+4294967297px","longLongValue",4294967297),("x123","intValue",0)] {
+            g.cpu.x[0] = try g.modelText(text)
+            try g.dispatch("_objc_msgSend$"+selector)
+            XCTAssertEqual(g.cpu.x[0],value)
+        }
+    }
+
     func testGuestAccessibilityNotificationDoesNotTriggerHostWork() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         try g.dispatch("_UIAccessibilityIsVoiceOverRunning")

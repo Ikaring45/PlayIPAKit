@@ -104,6 +104,34 @@ final class GuestCompactObjectTests:XCTestCase {
         XCTAssertEqual(g.objects.count,8192)
     }
 
+    func testRealizedGuestRecordsAreAlignedAndKeptSeparate() throws {
+        let cases = [(0,512),(16,256),(136,256),(264,272),(520,528)]
+        var bytes = Data(count:32+128*cases.count)
+        for (i,pair) in cases.enumerated() {
+            let start = 32+128*i
+            for j in 0..<8 {
+                bytes[start+32+j] = UInt8(truncatingIfNeeded:(0x4040+128*i) >> (8*j))
+                bytes[start+72+j] = UInt8(truncatingIfNeeded:pair.0 >> (8*j))
+            }
+        }
+        let g = try UIKitGuest(MachImage(bytes))
+        g.image.segments.append((0x4000,32,128*cases.count))
+        for (i,pair) in cases.enumerated() {
+            let cls = 0x4000+128*i, name = "Record" + String(i)
+            g.classes[cls] = name
+            g.classIDs[name] = cls
+            let object = try g.make(name), neighbor = try g.make("NSObject")
+            XCTAssertEqual(neighbor-object,pair.1)
+            XCTAssertEqual(g.cpu.allocationSize(object),pair.1)
+            try g.cpu.write(neighbor,0xabcdef,8)
+            g.cpu.x[0] = object
+            g.cpu.x[2] = neighbor
+            g.cpu.x[3] = pair.1
+            XCTAssertThrowsError(try g.dispatch("_objc_setProperty_nonatomic"))
+            XCTAssertEqual(try g.cpu.read(neighbor,8),0xabcdef)
+        }
+    }
+
     func testGuestClassWithBuiltinNameUsesDeclaredInstanceStorage() throws {
         let cls = 0x4000
         var data = Data(count:32+128)

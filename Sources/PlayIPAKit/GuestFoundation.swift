@@ -167,6 +167,43 @@ extension UIKitGuest {
         }
         cpu.x[0] = 0
     }
+
+    private func writeGuestData(_ object:Int,to url:Int,options:Int,error:Int) throws {
+        // The guest volume replaces a value in one operation. Atomic writing
+        // and exclusive creation are separate, mutually exclusive modes.
+        guard options == 0 || options == 1 || options == 2 else {
+            try reportCocoaError(error,code:3328)
+            return
+        }
+        guard let path = collection.filePaths[url] else {
+            try reportCocoaError(error,code:518)
+            return
+        }
+        guard path.utf8.count <= 4096, !path.utf8.contains(0), !path.hasSuffix("/"),
+              !path.contains("//"), !path.split(separator:"/").contains(where:{ $0 == "." || $0 == ".." }) else {
+            try reportCocoaError(error,code:514)
+            return
+        }
+        guard path.hasPrefix("/App/"), !collection.directories.contains(path), !sql.contains(path) else {
+            try reportCocoaError(error,code:513)
+            return
+        }
+        guard collection.directories.contains((path as NSString).deletingLastPathComponent) else {
+            try reportCocoaError(error,code:4)
+            return
+        }
+        guard options != 2 || collection.files[path] == nil else {
+            try reportCocoaError(error,code:516)
+            return
+        }
+        guard let bytes = collection.data[object] else { throw Stop("未知の NSData") }
+        guard collection.storeFile(bytes,at:path) else {
+            try reportCocoaError(error,code:640)
+            return
+        }
+        cpu.x[0] = 1
+    }
+
     func guestDirectory(_ directory:Int) -> String? {
         [5:"/App/Library",9:"/App/Documents",13:"/App/Library/Caches",14:"/App/Library/Application Support"][directory]
     }
@@ -722,6 +759,9 @@ extension UIKitGuest {
             }
             return false
         }
+        // A large guest can accumulate one full permitted HTTP response.
+        // Retain the shared transfer budget across all buffers and requests.
+        let mutableDataLimit = cpu.heapLimit >= 64<<20 ? 2<<20 : 1<<20
         switch (kind,selector) {
         case ("NSData","isEqualToData:"), ("NSMutableData","isEqualToData:"),
              ("NSData","isEqual:"), ("NSMutableData","isEqual:"):
@@ -733,7 +773,7 @@ extension UIKitGuest {
         case ("NSMutableData","dataWithLength:"), ("NSMutableData","initWithLength:"),
              ("NSMutableData","dataWithCapacity:"), ("NSMutableData","initWithCapacity:"), ("NSMutableData","data"):
             let size = selector.hasSuffix("Length:") ? arg : 0
-            guard (0...1048576).contains(size), size <= cpu.remainingTransfer else { throw Stop("可変データの上限") }
+            guard (0...mutableDataLimit).contains(size), size <= cpu.remainingTransfer else { throw Stop("可変データの上限") }
             cpu.remainingTransfer -= size
             let value = try selector.hasPrefix("init") ? object : make(kind)
             collection.data[value] = Data(count:size)
@@ -763,16 +803,16 @@ extension UIKitGuest {
             }
             switch selector {
             case "setLength:", "increaseLengthBy:":
-                guard (0...1048576).contains(arg) else { throw Stop("可変データの上限") }
+                guard (0...mutableDataLimit).contains(arg) else { throw Stop("可変データの上限") }
                 let count = selector == "setLength:" ? arg : bytes.count+arg
                 let growth = max(0,count-bytes.count)
-                guard count <= 1048576, growth <= cpu.remainingTransfer else { throw Stop("可変データの上限") }
+                guard count <= mutableDataLimit, growth <= cpu.remainingTransfer else { throw Stop("可変データの上限") }
                 cpu.remainingTransfer -= growth
                 bytes.count = count
             case "appendData:", "setData:":
                 guard var source = collection.data[arg] else { throw Stop("未知の NSData") }
                 let prefix = selector == "appendData:" ? bytes.count : 0
-                guard source.count <= 1048576-prefix, source.count <= cpu.remainingTransfer else {
+                guard source.count <= mutableDataLimit-prefix, source.count <= cpu.remainingTransfer else {
                     throw Stop("可変データの上限")
                 }
                 cpu.remainingTransfer -= source.count
@@ -783,7 +823,7 @@ extension UIKitGuest {
                 }
                 if selector == "appendData:" { bytes.append(source) } else { bytes = source }
             case "appendBytes:length:":
-                guard second >= 0, second <= min(cpu.remainingTransfer,1048576-bytes.count) else { throw Stop("可変データの上限") }
+                guard second >= 0, second <= min(cpu.remainingTransfer,mutableDataLimit-bytes.count) else { throw Stop("可変データの上限") }
                 cpu.remainingTransfer -= second
                 for i in 0..<second { bytes.append(UInt8(try cpu.read(arg &+ i,1))) }
             case "copy","copyWithZone:","mutableCopy","mutableCopyWithZone:":
@@ -874,6 +914,8 @@ extension UIKitGuest {
         case ("NSData","length"):
             guard let bytes = collection.data[object] else { throw Stop("未知の NSData") }
             cpu.x[0] = bytes.count
+        case ("NSData","writeToURL:options:error:"):
+            try writeGuestData(object,to:arg,options:second,error:cpu.x[4])
         case ("NSData","writeToFile:atomically:"), ("NSData","writeToURL:atomically:"):
             let path = try selector.hasPrefix("writeToURL") ? collection.filePaths[arg] : text(arg)
             guard let path, let bytes = collection.data[object], path.hasPrefix("/App/"),
@@ -1984,6 +2026,13 @@ extension UIKitGuest {
             default: order = left.compare(right)
             }
             cpu.x[0] = order.rawValue
+        case ("NSString","intValue"), ("NSMutableString","intValue"):
+            let value = try text(object) as NSString
+            cpu.x[0] = Int(UInt32(bitPattern:value.intValue))
+        case ("NSString","integerValue"), ("NSMutableString","integerValue"),
+             ("NSString","longLongValue"), ("NSMutableString","longLongValue"):
+            let value = try text(object) as NSString
+            cpu.x[0] = Int(value.longLongValue)
         case ("NSString","lowercaseString"): cpu.x[0] = try property(text(object).lowercased())
         case ("NSString","uppercaseString"): cpu.x[0] = try property(text(object).uppercased())
         case ("NSString","componentsSeparatedByString:"): cpu.x[0] = try property(text(object).components(separatedBy:text(arg)))
@@ -4092,7 +4141,7 @@ extension UIKitGuest {
                 }
             }
             cpu.x[0] = 0
-        case ("NSMutableArray","removeObjectAtIndex:"):
+        case ("NSMutableArray","removeObjectAtIndex:"), ("NSMutableOrderedSet","removeObjectAtIndex:"):
             guard collection.arrays[object]?.indices.contains(arg) == true else { throw Stop("配列の範囲外") }
             collection.arrays[object]?.remove(at:arg)
         case ("NSMutableArray","insertObject:atIndex:"):

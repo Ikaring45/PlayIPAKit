@@ -242,6 +242,28 @@ final class GuestDataTaskTests: XCTestCase {
         XCTAssertEqual(g.network.requests,0)
     }
 
+    func testLargeGuestCanAccumulateOneFullHTTPResponseWithinTransferBudget() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32<<20)))
+        let buffer = try g.make("NSMutableData"), data = try g.make("NSData")
+        let limit = 2<<20, first = 1_896_694
+        g.collection.data[buffer] = Data()
+        g.collection.data[data] = Data(repeating:7,count:first)
+        let budget = g.cpu.remainingTransfer
+        try send(g,buffer,"appendData:",data)
+        XCTAssertEqual(g.collection.data[buffer]?.count,first)
+        g.collection.data[data] = Data(repeating:11,count:limit-first)
+        try send(g,buffer,"appendData:",data)
+        XCTAssertEqual(g.collection.data[buffer]?.count,limit)
+        XCTAssertEqual(g.collection.data[buffer]?.last,11)
+        XCTAssertEqual(g.cpu.remainingTransfer,budget-limit)
+        XCTAssertThrowsError(try send(g,buffer,"appendData:",data))
+        XCTAssertEqual(g.collection.data[buffer]?.count,limit)
+        g.cpu.remainingTransfer = 4
+        XCTAssertThrowsError(try send(g,buffer,"setData:",data))
+        XCTAssertEqual(g.cpu.remainingTransfer,4)
+        XCTAssertEqual(g.collection.data[buffer]?.count,limit)
+    }
+
     func testAppendDataUsesCurrentBytesAndHandlesSelfAppend() throws {
         let g = try guest()
         let first = try g.make("NSMutableData"), second = try g.make("NSMutableData")

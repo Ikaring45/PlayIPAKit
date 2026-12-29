@@ -3,6 +3,19 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestOrderedProjectionTests: XCTestCase {
+    func testMutableOrderedSetRemovesByIndexWithoutChangingSnapshot() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let set = try g.make("NSMutableOrderedSet")
+        let values = try ["first","middle","last"].map { try g.modelText($0) }
+        g.collection.arrays[set] = values
+        XCTAssertTrue(try g.foundation("array",set,"NSMutableOrderedSet",0))
+        let copy = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("removeObjectAtIndex:",set,"NSMutableOrderedSet",1))
+        XCTAssertThrowsError(try g.foundation("removeObjectAtIndex:",set,"NSMutableOrderedSet",2))
+        XCTAssertEqual(g.collection.arrays[set],[values[0],values[2]])
+        XCTAssertEqual(g.collection.arrays[copy],values)
+    }
+
     func testOrderedSetAlgebraPreservesLeftOrderAndAppendsOnlyNewValues() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let l = try g.make("NSMutableOrderedSet"), r = try g.make("NSOrderedSet")

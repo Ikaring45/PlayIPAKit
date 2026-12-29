@@ -905,8 +905,13 @@ final class UIKitGuest {
     func make(_ type: String) throws -> Int {
         guard objects.count < cpu.handleLimit else { throw Stop("オブジェクト数超過") }
         let size:Int
-        if let cls = classIDs[type] { size = max(512,try instanceSize(cls)) }
-        else {
+        if let cls = classIDs[type] {
+            // instanceSize includes realized superclass growth. Give known
+            // small records a 256-byte floor for bridge bookkeeping and keep
+            // the conservative slot for classes without a usable declaration.
+            let bytes = try instanceSize(cls)
+            size = bytes < 16 ? 512 : max(256,(bytes+15) & ~15)
+        } else {
             // Only compact built-in types whose payload lives in the bridge.
             // Fast enumeration exposes an eight-byte mutation word at +128.
             switch type {
@@ -3868,7 +3873,10 @@ final class UIKitGuest {
                 let result = try make("NSArray")
                 collection.arrays[result] = children[id] ?? []
                 cpu.x[0] = result
-            case "addSubview:": try attachView(arg,to:id)
+            case "addSubview:":
+                // A wrapper may be initialized before its content controller
+                // has a view. Keep the wrapper empty until a real child arrives.
+                if arg != 0 { try attachView(arg,to:id) }
             case "removeFromSuperview": detachView(id)
             case "superview": cpu.x[0] = attributes[id]?["superview"] ?? 0
             case "makeKeyAndVisible", "makeKeyWindow": try showGuestWindow(id,makeKey:true)

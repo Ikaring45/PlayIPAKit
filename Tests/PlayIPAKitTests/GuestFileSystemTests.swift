@@ -3,6 +3,61 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestFileSystemTests: XCTestCase {
+    private func write(_ g:UIKitGuest,_ data:Int,_ url:Int,_ options:Int,_ error:Int) throws -> Int {
+        g.cpu.x[0] = data
+        g.cpu.x[2] = url
+        g.cpu.x[3] = options
+        g.cpu.x[4] = error
+        try g.dispatch("_objc_msgSend$writeToURL:options:error:")
+        return g.cpu.x[0]
+    }
+
+    func testGuestURLWriteExclusiveCreationAndAtomicReplacement() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let bytes = try g.make("NSData"), url = try g.make("NSURL"), error = try g.cpu.reserve(8)
+        let path = "/App/tmp/record"
+        g.collection.filePaths[url] = path
+        g.collection.data[bytes] = Data([1,2,3])
+        try g.cpu.write(error,1234,8)
+        XCTAssertEqual(try write(g,bytes,url,2,error),1)
+        XCTAssertEqual(try g.cpu.read(error,8),1234)
+        g.collection.data[bytes] = Data([42])
+        XCTAssertEqual(try write(g,bytes,url,2,error),0)
+        let conflict = try g.cpu.read(error,8)
+        XCTAssertEqual(g.type(conflict),"NSError")
+        XCTAssertEqual(g.attributes[conflict]?["code"],516)
+        XCTAssertEqual(g.collection.files[path],Data([1,2,3]))
+        XCTAssertEqual(try write(g,bytes,url,1,0),1)
+        XCTAssertTrue(try g.foundation("dataWithContentsOfURL:",0,"NSData",url))
+        XCTAssertEqual(g.collection.data[g.cpu.x[0]],Data([42]))
+        g.collection.data[bytes] = Data()
+        XCTAssertEqual(try write(g,bytes,url,0,0),1)
+        XCTAssertEqual(g.collection.files[path],Data())
+    }
+
+    func testGuestURLWriteRejectsBadOptionsAndInvalidDestinationsWithoutMutation() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let bytes = try g.make("NSData"), url = try g.make("NSURL"), error = try g.cpu.reserve(8)
+        g.collection.data[bytes] = Data([42])
+        let path = "/App/tmp/record"
+        g.collection.files[path] = Data([1])
+        let before = g.collection.files
+        let cases:[(String?,Int,Int)] = [
+            (nil,0,518), ("/outside",0,513), ("/App/tmp/../record",0,514),
+            ("/App/tmp",0,513), ("/App/missing/record",1,4), (path,3,3328), (path,4,3328)
+        ]
+        for (destination,options,code) in cases {
+            g.collection.filePaths[url] = destination
+            try g.cpu.write(error,0,8)
+            XCTAssertEqual(try write(g,bytes,url,options,error),0)
+            let failure = try g.cpu.read(error,8)
+            XCTAssertEqual(g.type(failure),"NSError")
+            XCTAssertEqual(g.attributes[failure]?["code"],code)
+            XCTAssertEqual(try write(g,bytes,url,options,0),0)
+            XCTAssertEqual(g.collection.files,before)
+        }
+    }
+
     private func string(_ g:UIKitGuest,_ value:String) throws -> Int {
         let id = try g.make("NSString")
         g.stringValues[id] = value

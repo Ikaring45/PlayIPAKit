@@ -21,4 +21,25 @@ final class GuestGeometryValueTests:XCTestCase {
             XCTAssertThrowsError(try g.dispatch("_objc_msgSend$"+wrong+"Value"))
         }
     }
+
+    func testNumberInitializationPreservesWidthAndSign() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let raw = try g.make("NSNumber")
+        for (name,input,expected,code) in [
+            ("UnsignedInt",-1,4294967295,73), ("Int",4294967295,-1,105),
+            ("UnsignedChar",259,3,67), ("Short",65535,-1,115),
+            ("UnsignedLongLong",-1,-1,81), ("Integer",-2,-2,113)
+        ] {
+            g.cpu.x[0] = raw
+            g.cpu.x[2] = input
+            try g.dispatch("_objc_msgSend$initWith"+name+":")
+            let result = g.cpu.x[0]
+            XCTAssertEqual(try g.numberValue(result),expected)
+            XCTAssertEqual(g.collection.numberTypes[result],UInt8(code))
+        }
+        g.cpu.x[0] = raw
+        g.cpu.fp[0] = Int(2.75.bitPattern)
+        try g.dispatch("_objc_msgSend$initWithDouble:")
+        XCTAssertEqual(g.collection.floating[g.cpu.x[0]],2.75)
+    }
 }

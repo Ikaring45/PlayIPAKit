@@ -3120,6 +3120,16 @@ extension UIKitGuest {
             guard let raw = attributes[object]?["guestPointer"] else { throw Stop("NSValue 型不一致") }
             cpu.x[0] = raw
         case ("NSValue","copy"), ("NSValue","copyWithZone:"): cpu.x[0] = object
+        case ("NSNumber","initWithLong:"), ("NSNumber","initWithUnsignedLong:"),
+             ("NSNumber","initWithChar:"), ("NSNumber","initWithUnsignedChar:"),
+             ("NSNumber","initWithShort:"), ("NSNumber","initWithUnsignedShort:"),
+             ("NSNumber","initWithInt:"), ("NSNumber","initWithUnsignedInt:"),
+             ("NSNumber","initWithBool:"), ("NSNumber","initWithInteger:"),
+             ("NSNumber","initWithUnsignedInteger:"), ("NSNumber","initWithLongLong:"),
+             ("NSNumber","initWithUnsignedLongLong:"), ("NSNumber","initWithDouble:"), ("NSNumber","initWithFloat:"):
+            // NSNumber is a class cluster. Use the same typed result as the
+            // matching constructor, including truncation and signedness.
+            return try foundation("number"+selector.dropFirst(4),object,kind,arg)
         case ("NSNumber","numberWithDouble:"), ("NSNumber","numberWithFloat:"),
              ("NSUserDefaults","setDouble:forKey:"), ("NSUserDefaults","setFloat:forKey:"):
             let value = try make("NSNumber")

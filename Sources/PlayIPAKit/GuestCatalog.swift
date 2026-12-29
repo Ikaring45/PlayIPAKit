@@ -1,7 +1,6 @@
 import Foundation
 
-// A narrow reader for raster facets in a BOM asset catalog. Unsupported
-// layouts, appearances, codecs or malformed blocks never become guest images.
+// A narrow reader for raster and raw data facets in a BOM asset catalog.
 final class GuestCatalog {
     private enum Failure:Error { case invalid }
 
@@ -149,6 +148,41 @@ final class GuestCatalog {
             }
         }
         return nil
+    }
+
+    func dataAsset(named name:String) -> (data:Data, typeIdentifier:String?)? {
+        guard var key = facets[name] else { return nil }
+        key[format.scale] = 1
+        guard let record = records[key] else { return nil }
+        do {
+            try record.check(0,"ISTC")
+            try record.check(24,"ATAD")
+            guard try record.uint(36) == 1000, try record.uint(20) == 100 else { return nil }
+            let metadata = try record.part(184,record.uint(168))
+            let blob = try record.part(184+metadata.bytes.count,record.uint(180))
+            try blob.check(0,"DWAR")
+            let size = try blob.uint(8)
+            guard try blob.uint(4) == 1, size <= 4<<20, size == blob.bytes.count-12 else { return nil }
+
+            // Tag 1005 includes the terminating NUL in its 64-bit byte count.
+            var identifier:String?
+            var pos = 0
+            for _ in 0..<128 {
+                if pos == metadata.bytes.count { break }
+                let tag = try metadata.uint(pos)
+                let value = try metadata.part(pos+8,metadata.uint(pos+4))
+                pos += 8+value.bytes.count
+                guard tag == 1005 else { continue }
+                let count = try value.uint(0,8)
+                guard identifier == nil, (2...1024).contains(count), count == value.bytes.count-8,
+                      value.bytes.last == 0 else { return nil }
+                let bytes = try value.part(8,count-1).bytes
+                guard !bytes.contains(0), let text = String(data:bytes,encoding:.utf8) else { return nil }
+                identifier = text
+            }
+            guard pos == metadata.bytes.count else { return nil }
+            return (Data(try blob.part(12,size).bytes),identifier)
+        } catch { return nil }
     }
 
     private func decode(_ record:Block,scale:Int) throws -> GuestRaster {

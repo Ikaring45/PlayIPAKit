@@ -33,6 +33,43 @@ extension UIKitGuest {
         var alignment = [Int](repeating:0,count:4)
         var resizingMode = 0
     }
+    func dataAssetMessage(_ selector:String,_ id:Int,_ arg:Int) throws -> Bool {
+        switch selector {
+        case "initWithName:", "initWithName:bundle:":
+            let bundle = selector == "initWithName:" ? 0 : cpu.x[3]
+            let name = try text(arg)
+            guard !name.isEmpty, name.utf8.count <= 255, !name.contains("\\"), !name.contains("\0"),
+                  name.split(separator:"/",omittingEmptySubsequences:false).allSatisfy({
+                      !$0.isEmpty && $0 != "." && $0 != ".."
+                  }) else { cpu.x[0] = 0; return true }
+            var prefix = ""
+            if bundle != 0 && bundle != mainBundle {
+                guard type(bundle) == "NSBundle", let last = collection.filePaths[bundle]?.split(separator:"/").last,
+                      last.hasSuffix(".bundle") else { cpu.x[0] = 0; return true }
+                prefix = String(last)
+            }
+            let key = prefix+"/Assets.car"
+            if let bytes = collection.bundles[key], attemptedCatalogs.insert(key).inserted {
+                catalogs[key] = GuestCatalog(bytes)
+            }
+            guard let entry = catalogs[key]?.dataAsset(named:name) else { cpu.x[0] = 0; return true }
+            guard entry.data.count <= cpu.remainingTransfer else { throw Stop("データアセットの転送上限") }
+            cpu.remainingTransfer -= entry.data.count
+            let data = try make("NSData")
+            collection.data[data] = entry.data
+            let label = try modelText(name)
+            let uti = try modelText(entry.typeIdentifier ?? "public.data")
+            attributes[id,default:[:]]["name"] = label
+            attributes[id]?["data"] = data
+            attributes[id]?["typeIdentifier"] = uti
+            cpu.x[0] = id
+        case "name", "data", "typeIdentifier": cpu.x[0] = attributes[id]?[selector] ?? 0
+        case "copy", "copyWithZone:": cpu.x[0] = id
+        default: return false
+        }
+        return true
+    }
+
     private func namedPicture(_ key:Int,_ bundle:Int) throws -> Int {
         let name = try text(key)
         guard !name.isEmpty, name.utf8.count <= 255, !name.contains("\\"), !name.contains("\0"),

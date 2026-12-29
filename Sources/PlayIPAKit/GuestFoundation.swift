@@ -266,6 +266,7 @@ extension UIKitGuest {
         }
         if kind == "UICollectionViewFlowLayout", try flowLayoutMessage(selector,object,arg) { return true }
         if kind == "UIView", try viewAnimation(selector,arg) { return true }
+        if kind == "NSDataAsset", try dataAssetMessage(selector,object,arg) { return true }
         if kind == "UIImage" || kind == "UIImageView" {
             if try pictureCall(selector,object,kind,arg) { return true }
         }

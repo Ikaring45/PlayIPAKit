@@ -293,13 +293,18 @@ extension UIKitGuest {
         throw Stop("データソースの転送上限")
     }
 
+    func supportsVerticalCollectionLayout(_ layout:Int) throws -> Bool {
+        guard (attributes[layout]?["scrollDirection"] ?? 0) == 0 else { return false }
+        if attributes[layout]?["compositionSection"] != nil { return true }
+        return try inheritsSuffix(type(layout),"CollectionViewFlowLayout")
+    }
+
     func loadInitialGuestCells(_ view:Int) throws {
         guard let source = attributes[view]?["pendingInitialReload"],
               attributes[view]?["dataSource"] == source, attributes[view]?["reloading"] == nil,
               let frame = viewFrames[view], frame[2] > 0, frame[3] > 0,
               classIDs[type(source)] != nil, let layout = attributes[view]?["collectionViewLayout"],
-              (attributes[layout]?["scrollDirection"] ?? 0) == 0,
-              try inheritsSuffix(type(layout),"CollectionViewFlowLayout"), try collectionIsOnScreen(view) else { return }
+              try supportsVerticalCollectionLayout(layout), try collectionIsOnScreen(view) else { return }
         let cmd = cpu.x[1]
         defer { cpu.x[1] = cmd }
         // Some subclasses initialize an asynchronous backing store before
@@ -322,7 +327,7 @@ extension UIKitGuest {
         try reloadGuestCells(view,initial:true)
     }
 
-    // Vertical flow. Only visible cells are materialized, and all
+    // Vertical collections. Only visible cells are materialized, and all
     // titles, images and subviews must come from the guest's own callbacks.
     func reloadGuestCells(_ view:Int,usingCachedCounts:Bool = false,initial:Bool = false) throws {
         guard attributes[view]?["reloading"] == nil else { throw Stop("セル再読み込みの再入") }
@@ -353,18 +358,29 @@ extension UIKitGuest {
         attributes[view]?["contentSize1"] = 0
         guard let source = attributes[view]?["dataSource"] else { return }
         guard classIDs[type(source)] != nil, let layout = attributes[view]?["collectionViewLayout"],
-              try inheritsSuffix(type(layout),"CollectionViewFlowLayout"),
-              (attributes[layout]?["scrollDirection"] ?? 0) == 0 else {
-            throw Stop("ゲストのデータソースと縦方向の Flow Layout が必要です")
+              try supportsVerticalCollectionLayout(layout) else {
+            throw Stop("ゲストのデータソースと対応する縦方向のレイアウトが必要です")
         }
         func number(_ ref:Int,_ key:String,_ fallback:Double = 0) -> Double {
             guard let bits = attributes[ref]?[key] else { return fallback }
             return Double(bitPattern:UInt64(truncatingIfNeeded:bits))
         }
-        let defaultWidth = number(layout,"itemSize0",50), defaultHeight = number(layout,"itemSize1",50)
-        let gap = number(layout,"minimumInteritemSpacing0",10), line = number(layout,"minimumLineSpacing0",10)
-        let insets = (0..<4).map { number(layout,"sectionInset"+String($0)) }
         let frame = viewFrames[view] ?? [0,0,0,0]
+        let compositional = attributes[layout]?["compositionSection"] != nil
+        let hasBounds = frame[2] > 0 && frame[3] > 0
+        let gap = compositional ? 0 : number(layout,"minimumInteritemSpacing0",10)
+        let line = number(layout,"minimumLineSpacing0",compositional ? 0 : 10)
+        let insets = (0..<4).map { number(layout,"sectionInset"+String($0)) }
+        var defaultWidth = number(layout,"itemSize0",50), defaultHeight = number(layout,"itemSize1",50)
+        if compositional && hasBounds {
+            guard let size = try compositionalItemSize(layout,width:frame[2]-insets[1]-insets[3],
+                                                      height:frame[3]-insets[0]-insets[2]),
+                  size.width > 0, size.width < 100000, size.height > 0, size.height < 100000 else {
+                throw Stop("構成レイアウトのセル寸法が不正です")
+            }
+            defaultWidth = size.width
+            defaultHeight = size.height
+        }
         let offsetX = number(view,"contentOffset0"), offsetY = number(view,"contentOffset1")
         guard defaultWidth > 0, defaultHeight > 0, line >= 0, gap >= 0, abs(offsetX) < 100000, abs(offsetY) < 100000 else {
             throw Stop("セルの寸法またはスクロール位置が不正です")
@@ -386,7 +402,7 @@ extension UIKitGuest {
         // Do not consult a delegate for display while the collection is
         // detached or hidden. A subsequent visible layout uses cached counts.
         let viewport = try delegate == nil ? bounds : collectionVisibleBounds(view)
-        let canDisplay = frame[2] > 0 && frame[3] > 0 && viewport != nil
+        let canDisplay = hasBounds && viewport != nil
         var sizeMethod:CollectionCallback?, displayMethod:CollectionCallback?
         var checkedSize = false, checkedDisplay = false
         func checkBindings() throws {
@@ -408,8 +424,10 @@ extension UIKitGuest {
             guard count >= 0, count <= 4096-total else { throw Stop("コレクションの項目数の上限") }
             total += count
             attributes[view]?["items"+String(section)] = count
-            guard canDisplay, let viewport else { continue }
-            if count > 0, let delegate, !checkedSize {
+            // A single-item compositional group has known geometry even
+            // before attachment. Flow delegate callbacks still need visibility.
+            guard canDisplay || (compositional && hasBounds) else { continue }
+            if !compositional, count > 0, let delegate, !checkedSize {
                 checkedSize = true
                 sizeMethod = try collectionCallback(delegate,view,"collectionView:layout:sizeForItemAtIndexPath:")
                 try checkBindings()
@@ -427,13 +445,15 @@ extension UIKitGuest {
                         throw Stop("デリゲートが不正なセル寸法を返しました")
                     }
                 }
-                if item > 0 && x + width > frame[2] - insets[3] {
+                // Each group occupies its own row, including narrow groups.
+                if item > 0 && (compositional || x + width > frame[2] - insets[3]) {
                     x = insets[1]; y += rowHeight + line; rowHeight = 0
                 }
                 flowRects[view,default:[:]][section*4096+item] = [x,y,width,height]
                 let rect = [x-offsetX,y-offsetY,width,height]
                 x += width + gap
                 rowHeight = max(rowHeight,height)
+                guard let viewport else { continue }
                 let clip = GuestLabel.intersection(rect,viewport)
                 guard clip[2] > 0, clip[3] > 0 else { continue }
                 if cellMethod == nil { cellMethod = try collectionCallback(source,view,cellSelector) }

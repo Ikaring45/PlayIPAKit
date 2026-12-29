@@ -121,12 +121,12 @@ extension UIKitGuest {
             }
             // The backing image fills the layer's bounds. Paths and child
             // coordinates additionally account for the local bounds origin.
-            if (depth > 0 || !ownerDrewContents), let ref = fields["layerContents"], let picture = pictures[ref],
-               let surface = try contentsSurface(picture,fields,size:size,placement:placement,clip:area,opacity:alpha) {
-                budget.surfaces -= 1
+            if (depth > 0 || !ownerDrewContents), let ref = fields["layerContents"], let picture = pictures[ref] {
+                let slices = try contentsSurfaces(picture,fields,size:size,placement:placement,clip:area,opacity:alpha)
+                budget.surfaces -= slices.count
                 guard budget.surfaces >= 0 else { throw Stop("描画レイヤー数超過") }
-                try budget.charge(picture)
-                result.append(surface)
+                if !slices.isEmpty { try budget.charge(picture) }
+                result.append(contentsOf:slices)
             }
             if let path = fields["path"], let commands = paths.elements[path], !commands.isEmpty,
                let surface = try vectorSurface(fields,commands,placement:local(placement),clip:area,opacity:alpha,budget:&budget) {

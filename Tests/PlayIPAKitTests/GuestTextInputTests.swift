@@ -14,6 +14,34 @@ final class GuestTextInputTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testTextFieldAccessoriesTrackFocusModeAndWidth() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let field = try g.make("UITextField"), left = try g.make("UIButton"), right = try g.make("UIView")
+        g.viewFrames[field] = [0,0,200,36]
+        g.viewFrames[left] = [0,0,24,24]
+        g.viewFrames[right] = [0,0,40,32]
+        try send(g,field,"setLeftView:",left)
+        try send(g,field,"setLeftViewMode:",3)
+        try send(g,field,"setRightView:",right)
+        try send(g,field,"setRightViewMode:",1)
+        XCTAssertEqual(try send(g,field,"leftView"),left)
+        XCTAssertEqual(g.viewFrames[left],[0,6,24,24])
+        XCTAssertNil(g.attributes[right]?["superview"])
+        XCTAssertEqual(try send(g,field,"becomeFirstResponder"),1)
+        XCTAssertEqual(g.attributes[right]?["superview"],field)
+        XCTAssertEqual(g.viewFrames[right],[160,2,40,32])
+        for (i,value) in [0.0,0,200,36].enumerated() { g.cpu.fp[i] = Int(value.bitPattern) }
+        try send(g,field,"editingRectForBounds:")
+        XCTAssertEqual(g.cpu.fp.prefix(4).map { Double(bitPattern:UInt64($0)) },[24,0,136,36])
+        var remaining = 128
+        try g.applyFrame(field,"UITextField",[0,0,300,36],0,&remaining)
+        XCTAssertEqual(g.viewFrames[right],[260,2,40,32])
+        XCTAssertEqual(try send(g,field,"resignFirstResponder"),1)
+        XCTAssertNil(g.attributes[right]?["superview"])
+        try send(g,field,"setLeftView:",0)
+        XCTAssertNil(g.attributes[left]?["superview"])
+    }
+
     // The fixture's guest IMPs record the actual delegate arguments and
     // target/action deliveries. Two words on the delegate control vetoes.
     private func fixture(_ kind:String) throws -> (UIKitGuest,Int,Int) {
@@ -35,6 +63,9 @@ final class GuestTextInputTests: XCTestCase {
         start("textFieldShouldReturn:")
         increment(72)
         code += [0xf9400c00,0xd65f03c0] // Return the flag at +24.
+        start("textFieldShouldClear:")
+        increment(120)
+        code += [0xf9400800,0xd65f03c0] // Share the text-change veto at +16.
         for (name,offset) in [("changed:",32),("textFieldDidBeginEditing:",80),
                               ("textFieldDidEndEditing:",88),("exited:",96),
                               ("searchBarTextDidBeginEditing:",80),("searchBarTextDidEndEditing:",88),
@@ -145,5 +176,73 @@ final class GuestTextInputTests: XCTestCase {
         XCTAssertEqual(try g.text(send(g,field,"text")),"abc")
         XCTAssertTrue(try g.editGuestTextInput(.resign))
         XCTAssertFalse(g.guestTextInputSecure)
+    }
+
+    func testInputTraitDefaultsAndRoundTripThroughSearchField() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let plain = try g.make("UITextField"), bar = try g.make("UISearchBar")
+        let search = try send(g,bar,"searchTextField")
+        let traits:[(String,Int,Int,Int)] = [
+            ("keyboardType",0,0,7), ("returnKeyType",0,6,9),
+            ("autocorrectionType",0,0,1), ("autocapitalizationType",2,0,3),
+            ("spellCheckingType",0,0,2), ("keyboardAppearance",0,0,1),
+            ("enablesReturnKeyAutomatically",0,0,1), ("clearButtonMode",0,1,3),
+            ("borderStyle",0,0,3), ("clearsOnBeginEditing",0,0,1)
+        ]
+        for (name,plainDefault,searchDefault,value) in traits {
+            let setter = "set" + name.prefix(1).uppercased() + name.dropFirst() + ":"
+            XCTAssertEqual(try send(g,plain,name),plainDefault,name)
+            XCTAssertEqual(try send(g,search,name),searchDefault,name)
+            try send(g,bar,setter,value)
+            XCTAssertEqual(try send(g,search,name),value,name)
+            XCTAssertEqual(try send(g,plain,name),plainDefault,name)
+            try send(g,plain,setter,value)
+            XCTAssertEqual(try send(g,plain,name),value,name)
+            try send(g,search,setter,searchDefault)
+            XCTAssertEqual(try send(g,bar,name),searchDefault,name)
+        }
+        XCTAssertFalse(try g.textInputCall("setUnknownTrait:",plain,"UITextField",123))
+        XCTAssertNil(g.attributes[plain]?["unknownTrait"])
+    }
+
+    func testContentTypeCopiesMutableStringAndCanBeCleared() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), bar = try g.make("UISearchBar")
+        let field = try send(g,bar,"searchTextField"), name = try g.make("NSMutableString")
+        XCTAssertEqual(try send(g,bar,"textContentType"),0)
+        g.stringValues[name] = "name"
+        try send(g,field,"setTextContentType:",name)
+        g.stringValues[name] = "changed"
+        XCTAssertEqual(try g.text(send(g,bar,"textContentType")),"name")
+        g.image.imports[8192] = "_UITextContentTypeEmailAddress"
+        try send(g,bar,"setTextContentType:",8192)
+        XCTAssertEqual(try send(g,field,"textContentType"),8192)
+        try send(g,bar,"setTextContentType:",0)
+        XCTAssertEqual(try send(g,field,"textContentType"),0)
+        XCTAssertThrowsError(try send(g,field,"setTextContentType:",bar))
+    }
+
+    func testClearOnFocusHonorsDelegateAndEmptyReturnIsDisabled() throws {
+        let (g,field,d) = try fixture("UITextField")
+        try send(g,field,"setPlaceholder:",g.modelText("Type"))
+        try send(g,field,"setText:",g.modelText("old"))
+        try send(g,field,"setClearsOnBeginEditing:",1)
+        try send(g,field,"setEnablesReturnKeyAutomatically:",1)
+        try g.cpu.write(d+16,0,8)
+        XCTAssertTrue(try g.focusGuestTextInput(field))
+        XCTAssertEqual(g.guestTextInputValue(),"old")
+        XCTAssertTrue(try g.editGuestTextInput(.resign))
+        try g.cpu.write(d+16,1,8)
+        XCTAssertTrue(try g.focusGuestTextInput(field))
+        XCTAssertEqual(try g.cpu.read(d+120,8),2)
+        XCTAssertEqual(g.guestTextInputValue(),"")
+        XCTAssertEqual(g.labels[field]?.text,"Type")
+        try g.cpu.write(d+24,1,8)
+        XCTAssertFalse(try g.editGuestTextInput(.submit))
+        XCTAssertEqual(try g.cpu.read(d+72,8),0)
+        XCTAssertTrue(try g.editGuestTextInput(.insert("new")))
+        XCTAssertTrue(try g.focusGuestTextInput(field))
+        XCTAssertEqual(g.guestTextInputValue(),"new")
+        XCTAssertTrue(try g.editGuestTextInput(.submit))
+        XCTAssertEqual(try g.cpu.read(d+72,8),1)
     }
 }

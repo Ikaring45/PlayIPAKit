@@ -93,7 +93,7 @@ extension UIKitGuest {
             throw Stop("空のコレクションへの初回挿入のみ対応しています")
         }
         guard let source = before["dataSource"], classIDs[type(source)] != nil,
-              let layout = before["collectionViewLayout"], try inheritsSuffix(type(layout),"CollectionViewFlowLayout"),
+              let layout = before["collectionViewLayout"], try supportsVerticalCollectionLayout(layout),
               (attributes[layout]?["scrollDirection"] ?? 0) == 0 else {
             throw Stop("ゲストのデータソースと縦方向の Flow Layout が必要です")
         }

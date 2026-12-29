@@ -76,6 +76,7 @@ extension UIKitGuest {
             }
         }
         viewFrames[id] = rect
+        if attributes[id]?["inputKind"] != nil { try placeInputAccessories(id) }
         if kind == "UILabel" || kind == "UIButton" || labels[id] != nil {
             labels[id,default:GuestLabel()].rect = rect
         }

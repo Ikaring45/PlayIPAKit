@@ -181,6 +181,25 @@ final class GuestRuntimeTests: XCTestCase {
         }
     }
 
+    func testFoundationMutableCopyWithZoneKeepsIndependentArrayStorage() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let item = try g.make("NSObject")
+        for type in ["NSArray","NSMutableArray"] {
+            let original = try g.make(type)
+            g.collection.arrays[original] = [item]
+            g.cpu.x[0] = original
+            g.cpu.x[2] = 0
+            try g.dispatch("_objc_msgSend$mutableCopyWithZone:")
+            let copy = g.cpu.x[0]
+            XCTAssertNotEqual(copy,original)
+            XCTAssertEqual(g.type(copy),"NSMutableArray")
+            XCTAssertEqual(g.collection.arrays[copy],[item])
+            try g.dispatch("_objc_msgSend$removeAllObjects")
+            XCTAssertEqual(g.collection.arrays[copy],[])
+            XCTAssertEqual(g.collection.arrays[original],[item])
+        }
+    }
+
     func testSwiftObjectiveCProtocolCastChecksEveryRequirement() throws {
         var bytes = Data(count:128)
         let base = 4096
@@ -3092,6 +3111,16 @@ final class GuestRuntimeTests: XCTestCase {
         }
         XCTAssertEqual(try cast(metadata,flags:0),1)
         XCTAssertEqual(try g.cpu.read(dest,8),object)
+        // A separately resolved ObjC protocol existential has its own
+        // metadata address but the same guest protocol descriptor.
+        let standalone = try g.cpu.reserve(32)
+        g.ui.objcExistentials[standalone] = base+576
+        XCTAssertEqual(try cast(standalone,flags:0),1)
+        XCTAssertEqual(try g.cpu.read(dest,8),object)
+        g.cpu.x[0] = metadata
+        g.cpu.x[1] = standalone
+        try g.dispatch("_swift_dynamicCastMetatype")
+        XCTAssertEqual(g.cpu.x[0],metadata)
         let existential = try g.cpu.read(metadata+80,8)
         XCTAssertEqual(try cast(existential),1)
         XCTAssertEqual(try g.cpu.read(dest,8),object)

@@ -128,6 +128,26 @@ final class GuestLayerContentsTests:XCTestCase {
         XCTAssertEqual(right.visibleRect,[0,0,80,80])
     }
 
+    func testContentsCenterKeepsCornersAndClipsEverySlice() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let root = try g.make("UIView"), backing = try g.backingLayer(root)
+        g.viewFrames[root] = [0,0,80,60]
+        let raster = try XCTUnwrap(GuestRaster(width:8,height:8))
+        let ref = try g.registerPicture(raster,scale:1)
+        try send(g,backing,"setContents:",ref)
+        for (i,x) in [0.25,0.25,0.5,0.5].enumerated() { g.cpu.fp[i] = Int(x.bitPattern) }
+        try send(g,backing,"setContentsCenter:")
+        let rows = try g.displayedLabels(in:root)
+        XCTAssertEqual(rows.count,9)
+        guard rows.count == 9 else { return }
+        XCTAssertEqual(rows[0].visibleRect,[0,0,2,2])
+        XCTAssertEqual(rows[4].visibleRect,[2,2,76,56])
+        XCTAssertEqual(rows[8].visibleRect,[78,58,2,2])
+        XCTAssertTrue(rows.allSatisfy { $0.picture == g.pictures[ref] })
+        let area = rows.reduce(0.0) { $0 + $1.visibleRect[2]*$1.visibleRect[3] }
+        XCTAssertEqual(area,4800,accuracy:1e-8)
+    }
+
     func testSharedLayerAndPixelBudgets() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let root = try g.make("UIView"), backing = try g.backingLayer(root)

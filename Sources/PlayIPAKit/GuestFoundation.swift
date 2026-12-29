@@ -257,7 +257,35 @@ extension UIKitGuest {
         }
     }
 
+    // An NSString literal can have a bind at its first word. That bind is
+    // the class of every such object. Only a linked key uses the symbol itself.
+    func guestStringKey(_ ref:Int) throws -> String {
+        guard let symbol = image.imports[ref] else { return try text(ref) }
+        if let section = image.sections["__cfstring"], ref >= section.address,
+           ref-section.address < section.size, (ref-section.address) % 32 == 0 {
+            return try text(ref)
+        }
+        // Framework literals may live outside the main image's sections.
+        if symbol == "___CFConstantStringClassReference" { return try text(ref) }
+        return symbol
+    }
+
+    private func notificationKey(_ ref:Int) throws -> (name:String,symbol:String?) {
+        let key = try guestStringKey(ref)
+        if image.imports[ref] == key, key.hasPrefix("_"), key.hasSuffix("Notification") {
+            return (String(key.dropFirst()),key)
+        }
+        return (key,nil)
+    }
+
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        // Foundation collections allocate in the guest heap. A zone argument
+        // does not change the contents or mutability of the returned copy.
+        if selector == "mutableCopyWithZone:",
+           ["NSArray","NSMutableArray","NSDictionary","NSMutableDictionary",
+            "NSSet","NSMutableSet","NSCountedSet","NSString","NSMutableString"].contains(kind) {
+            return try foundation("mutableCopy",object,kind,0)
+        }
         if kind == "GuestAppearanceProxy" || (kind == "UIView" && selector == "appearance") {
             if try appearanceCall(selector,object,arg) { return true }
         }
@@ -360,7 +388,10 @@ extension UIKitGuest {
         if kind == "NSIndexPath" || kind == "UICollectionViewCell" || kind == "UICollectionReusableView" {
             if try collectionElementMessage(selector,object,kind,arg) { return true }
         }
-        if kind == "UICollectionViewFlowLayout", try flowLayoutMessage(selector,object,arg) { return true }
+        if kind.hasPrefix("NSCollectionLayout") || kind == "UICollectionViewCompositionalLayout",
+           try compositionalLayoutMessage(selector,object,kind,arg) { return true }
+        if kind == "UICollectionViewFlowLayout" || kind == "UICollectionViewCompositionalLayout",
+           try flowLayoutMessage(selector,object,arg) { return true }
         if kind == "UIView", try viewAnimation(selector,arg) { return true }
         if kind == "NSDataAsset", try dataAssetMessage(selector,object,arg) { return true }
         if kind == "UIImage" || kind == "UIImageView" {
@@ -2106,7 +2137,7 @@ extension UIKitGuest {
             attributes[locale] = ["localeIdentifier":arg]
             cpu.x[0] = locale
         case ("NSLocale","objectForKey:"):
-            let key = try image.imports[arg] ?? text(arg)
+            let key = try guestStringKey(arg)
             let locale = NSLocale(localeIdentifier:try text(attributes[object]?["localeIdentifier"] ?? 0))
             let options:[String:NSLocale.Key] = [
                 "CountryCode":.countryCode,"LanguageCode":.languageCode,"ScriptCode":.scriptCode,
@@ -2132,11 +2163,11 @@ extension UIKitGuest {
             cpu.x[0] = collection.center
         case ("NSNotificationCenter","addObserver:selector:name:object:"):
             guard object == collection.center, collection.observers.count < 4096 else { throw Stop("通知登録上限") }
-            let name = try cpu.x[4] == 0 ? nil : (image.imports[cpu.x[4]] ?? text(cpu.x[4]))
+            let name = try cpu.x[4] == 0 ? nil : notificationKey(cpu.x[4]).name
             collection.observers.append((arg,second,name,cpu.x[5]))
         case ("NSNotificationCenter","addObserverForName:object:queue:usingBlock:"):
             guard object == collection.center, collection.observers.count < 4096 else { throw Stop("通知登録上限") }
-            let name = try arg == 0 ? nil : (image.imports[arg] ?? text(arg))
+            let name = try arg == 0 ? nil : notificationKey(arg).name
             let (entry,copy) = try copyGuestBlock(cpu.x[5])
             let token = try make("NSObject")
             attributes[token] = ["block":copy,"queue":cpu.x[4]]
@@ -2144,11 +2175,7 @@ extension UIKitGuest {
             cpu.x[0] = token
         case ("NSNotificationCenter","postNotificationName:object:userInfo:"), ("NSNotificationCenter","postNotificationName:object:"):
             guard object == collection.center, arg != 0 else { throw Stop("通知の送信先または名前が不正です") }
-            let name = try image.imports[arg] ?? text(arg)
-            // A linked notification symbol has a leading Mach-O underscore.
-            // Keep ordinary guest string names (including "_...") literal.
-            let importedName = image.imports[arg] != nil && name.hasPrefix("_") && name.hasSuffix("Notification")
-                ? String(name.dropFirst()) : nil
+            let (name,importedName) = try notificationKey(arg)
             let notification = try make("NSNotification")
             attributes[notification] = ["name":arg,"object":second,"userInfo":selector.hasSuffix("userInfo:") ? cpu.x[4] : 0]
             var queued = [(block:Int,queue:Int)]()
@@ -2172,14 +2199,31 @@ extension UIKitGuest {
                 } else { throw Stop("通知の受信クラスが見つかりません") }
             }
             if !queued.isEmpty { try deliverQueuedNotifications(queued,notification) }
-        case ("NSNotification","name"), ("NSNotification","object"), ("NSNotification","userInfo"):
+        case ("NSNotification","name"):
+            let ref = attributes[object]?["name"] ?? 0
+            if let cached = attributes[object]?["nameString"] { cpu.x[0] = cached }
+            else if let key = try image.imports[ref] == nil ? nil : notificationKey(ref), key.symbol != nil {
+                let value = try modelText(key.name)
+                attributes[object]?["nameString"] = value
+                cpu.x[0] = value
+            } else { cpu.x[0] = ref }
+        case ("NSNotification","object"), ("NSNotification","userInfo"):
             cpu.x[0] = attributes[object]?[selector] ?? 0
-        case ("NSNotificationCenter","removeObserver:"):
-            if let copy = attributes[arg]?["block"], collection.observers.contains(where:{ $0.target == arg }) {
+        case ("NSNotificationCenter","removeObserver:"), ("NSNotificationCenter","removeObserver:name:object:"):
+            let scoped = selector == "removeObserver:name:object:"
+            let key = try scoped && second != 0 ? notificationKey(second) : nil
+            let sender = scoped ? cpu.x[4] : 0
+            let before = collection.observers.count
+            collection.observers.removeAll { observer in
+                guard observer.target == arg, sender == 0 || sender == observer.sender else { return false }
+                guard let key else { return true }
+                return observer.name == key.name || (key.symbol != nil && observer.name == key.symbol)
+            }
+            if before != collection.observers.count, let copy = attributes[arg]?["block"],
+               !collection.observers.contains(where:{ $0.target == arg }) {
                 try releaseCopiedBlock(copy)
                 attributes[arg] = nil
             }
-            collection.observers.removeAll { $0.target == arg }
         case ("UNUserNotificationCenter","currentNotificationCenter"):
             if notificationCenter == 0 { notificationCenter = try make(kind) }
             cpu.x[0] = notificationCenter
@@ -3506,7 +3550,9 @@ extension UIKitGuest {
         case ("NSMutableArray","copy"), ("NSMutableArray","copyWithZone:"),
              ("NSArray","mutableCopy"), ("NSMutableArray","mutableCopy"):
             let array = try make(selector == "mutableCopy" ? "NSMutableArray" : "NSArray")
-            collection.arrays[array] = collection.arrays[object] ?? []
+            let elements = collection.arrays[object] ?? []
+            try charge(elements.count)
+            collection.arrays[array] = elements
             cpu.x[0] = array
         case ("NSArray","array"), ("NSMutableArray","array"), ("NSMutableArray","arrayWithCapacity:"):
             cpu.x[0] = try make(kind)

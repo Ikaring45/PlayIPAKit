@@ -20,6 +20,19 @@ final class GuestPairLongTests:XCTestCase {
         return cpu
     }
 
+    func testNarrowReadsAllSourceLanesBeforeWritingAliasedDestination() throws {
+        let words = try run(0x0ea12800,0x0123456789abcdef,Int(bitPattern:0xfedcba9887654321))
+        XCTAssertEqual(words.fp[0],Int(bitPattern:0x8765432189abcdef))
+        XCTAssertEqual(words.fpHigh[0],0)
+        let halves = try run(0x0e612841,0x123456781234abcd,Int(bitPattern:0xfedcba9812345678))
+        XCTAssertEqual(halves.fp[1],Int(bitPattern:0xba9856785678abcd))
+        let bytes = try run(0x0e212883,0x0102030405060708,0x1112131415161718)
+        XCTAssertEqual(bytes.fp[3],0x1214161802040608)
+        let upper = try run(0x4ea128c5,-1,0x1234567800112233,prior:91)
+        XCTAssertEqual(upper.fp[5],91)
+        XCTAssertEqual(upper.fpHigh[5],0x00112233ffffffff)
+    }
+
     func testWidenShiftsAndVectorConversion() throws {
         let widened = try run(0x2f20a400,Int(bitPattern:0xffffffff12345678),-1)
         XCTAssertEqual(widened.fp[0],0x12345678)

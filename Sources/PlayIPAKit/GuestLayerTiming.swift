@@ -63,7 +63,7 @@ extension UIKitGuest {
         case "valueForKey:", "setValue:forKey:":
             let write = selector == "setValue:forKey:"
             let keyRef = write ? cpu.x[3] : arg
-            let key = try image.imports[keyRef] ?? text(keyRef)
+            let key = try guestStringKey(keyRef)
             switch key {
             case "_kCATransactionDisableActions", "disableActions":
                 if write { top.disabled = try (animationNumber(arg) ?? 0) != 0 }

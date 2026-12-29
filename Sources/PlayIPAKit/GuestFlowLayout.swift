@@ -37,6 +37,17 @@ extension UIKitGuest {
         case "collectionView" where !setting:
             cpu.x[0] = attributes[layout]?["collectionView"] ?? 0
             return true
+        case "collectionViewContentSize" where !setting:
+            let view = attributes[layout]?["collectionView"] ?? 0
+            for i in 0..<2 {
+                cpu.fp[i] = attributes[view]?["contentSize"+String(i)] ?? 0
+                cpu.fpHigh[i] = 0
+            }
+            return true
+        case "layoutAttributesForItemAtIndexPath:" where !setting:
+            let view = attributes[layout]?["collectionView"] ?? 0
+            cpu.x[0] = try itemLayoutAttributes(view,arg)
+            return true
         case "invalidateLayout" where !setting:
             invalidateFlowLayout(layout)
             return true
@@ -113,6 +124,11 @@ extension UIKitGuest {
             if setting {
                 let valid = cpu.fp.prefix(n).allSatisfy { Double(bitPattern:UInt64(bitPattern:Int64($0))).isFinite }
                 guard valid else { throw Stop("スクロール領域が不正です") }
+                if field == "contentOffset", let layout = attributes[view]?["collectionViewLayout"],
+                   attributes[layout]?["compositionSection"] != nil,
+                   (0..<n).contains(where:{ (attributes[view]?[field+String($0)] ?? 0) != cpu.fp[$0] }) {
+                    requestCompositionReload(view)
+                }
                 for i in 0..<n { attributes[view,default:[:]][field+String(i)] = cpu.fp[i] }
                 attributes[view,default:[:]]["layoutDirty"] = 1
             } else {
@@ -155,7 +171,7 @@ extension UIKitGuest {
             try collectionCellsMessage(selector,view,arg)
         case "initWithFrame:collectionViewLayout:", "setCollectionViewLayout:":
             guard objects[arg] != nil, arg != view,
-                  try inheritsSuffix(type(arg),"CollectionViewFlowLayout") || inheritsSuffix(type(arg),"CollectionViewLayout"),
+                  try attributes[arg]?["compositionSection"] != nil || inheritsSuffix(type(arg),"CollectionViewFlowLayout") || inheritsSuffix(type(arg),"CollectionViewLayout"),
                   attributes[arg]?["collectionView"] == nil || attributes[arg]?["collectionView"] == view else {
                 throw Stop("コレクションビューのレイアウトが不正です")
             }
@@ -205,8 +221,15 @@ extension UIKitGuest {
         return true
     }
 
+    private func requestCompositionReload(_ view:Int) {
+        guard let source = attributes[view]?["dataSource"], attributes[view]?["reloading"] == nil,
+              attributes[view]?["pendingInitialReload"] == nil, (attributes[view]?["sections"] ?? 0) > 0 else { return }
+        attributes[view]?["pendingVisibleReload"] = source
+    }
+
     private func invalidateFlowLayout(_ layout:Int) {
         if let view = attributes[layout]?["collectionView"] {
+            if attributes[layout]?["compositionSection"] != nil { requestCompositionReload(view) }
             attributes[view,default:[:]]["layoutDirty"] = 1
         }
     }

@@ -94,7 +94,7 @@ extension UIKitGuest {
         case "functionWithName:","functionWithControlPoints::::","initWithControlPoints::::":
             let points:[Float]
             if selector == "functionWithName:" {
-                let name = try image.imports[arg] ?? text(arg)
+                let name = try guestStringKey(arg)
                 switch name {
                 case "_kCAMediaTimingFunctionLinear","linear": points = [0,0,1,1]
                 case "_kCAMediaTimingFunctionEaseIn","easeIn": points = [0.42,0,1,1]

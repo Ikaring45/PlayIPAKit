@@ -3,6 +3,47 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestLayerLayoutTests: XCTestCase {
+    func testCornerMaskDefaultsToAllCornersAndSurvivesGeometryUpdates() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let layer = try g.make("CALayer")
+        XCTAssertTrue(try g.layerCall("maskedCorners",layer,"CALayer",0))
+        XCTAssertEqual(g.cpu.x[0],15)
+        XCTAssertTrue(try g.layerCall("setMaskedCorners:",layer,"CALayer",5))
+        g.cpu.fp[0] = Int(12.0.bitPattern)
+        XCTAssertTrue(try g.layerCall("setCornerRadius:",layer,"CALayer",0))
+        XCTAssertTrue(try g.layerCall("maskedCorners",layer,"CALayer",0))
+        XCTAssertEqual(g.cpu.x[0],5)
+    }
+
+    func testLayerConversionAcrossMixedBackingLayersAndDetachedChildren() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let root = try g.make("UIView"), child = try g.make("UIView")
+        try g.attachView(child,to:root)
+        g.viewFrames[root] = [7,9,300,400]
+        g.viewFrames[child] = [30,40,60,80]
+        g.attributes[child,default:[:]]["bounds1"] = Int(10.0.bitPattern)
+        let a = try g.backingLayer(root), b = try g.backingLayer(child)
+        let c = try g.make("CALayer")
+        g.viewFrames[c] = [6,5,100,100]
+        g.attributes[c,default:[:]]["layerParent"] = a
+        func convert(_ selector:String,_ id:Int,_ other:Int,_ values:[Double]) throws -> [Double] {
+            for i in values.indices { g.cpu.fp[i] = Int(truncatingIfNeeded:values[i].bitPattern) }
+            XCTAssertTrue(try g.layerCall(selector,id,"CALayer",other))
+            return g.cpu.fp.prefix(values.count).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+        }
+        XCTAssertEqual(try convert("convertPoint:toLayer:",b,c,[1,2]),[25,27])
+        let back = try convert("convertPoint:fromLayer:",b,c,[25,27])
+        XCTAssertEqual(back[0],1,accuracy:1e-10)
+        XCTAssertEqual(back[1],2,accuracy:1e-10)
+        XCTAssertEqual(try convert("convertRect:toLayer:",b,0,[1,2,3,4]),[38,41,3,4])
+        g.attributes[b,default:[:]]["layerMatrix0"] = Int(2.0.bitPattern)
+        XCTAssertEqual(try convert("convertRect:toLayer:",b,a,[1,2,3,4]),[2,32,6,4])
+        XCTAssertTrue(try g.layerCall("superlayer",b,"CALayer",0))
+        XCTAssertEqual(g.cpu.x[0],a)
+        g.attributes[c]?["layerParent"] = c
+        XCTAssertThrowsError(try g.layerCall("convertPoint:toLayer:",b,"CALayer",c))
+    }
+
     private func fixture(reenter:Bool = false) throws -> (UIKitGuest,Int,Int) {
         // Guest -layoutSublayers increments a counter on its receiver.
         var words:[UInt32] = [0xf9400408,0x91000508,0xf9000408]

@@ -30,23 +30,23 @@ extension UIKitGuest {
     // Map a real guest CGImage to the layer's bounds. Keep the full image
     // geometry, then clip the selected part, so a partially visible image
     // never gets scaled to the smaller intersection.
-    func contentsSurface(_ picture:GuestPicture,_ fields:[String:Int],size:(Double,Double),
-                         placement p:LayerPlacement,clip:[Double],opacity:Double) throws -> GuestLabel? {
+    func contentsSurfaces(_ picture:GuestPicture,_ fields:[String:Int],size:(Double,Double),
+                         placement p:LayerPlacement,clip:[Double],opacity:Double) throws -> [GuestLabel] {
         let (w,h) = size
-        guard w > 0, h > 0 else { return nil }
+        guard w > 0, h > 0 else { return [] }
         let bounds = [p.x,p.y,w*p.sx,h*p.sy]
         let area = GuestLabel.intersection(clip,bounds)
-        guard area[2] > 0, area[3] > 0 else { return nil }
+        guard area[2] > 0, area[3] > 0 else { return [] }
         func value(_ key:String,_ fallback:Double) -> Double {
             guard let bits = fields[key] else { return fallback }
             return Double(bitPattern:UInt64(truncatingIfNeeded:bits))
         }
         let full = [0.0,0.0,1.0,1.0]
         let crop = full.indices.map { value("contentsRect"+String($0),full[$0]) }
-        guard crop[2] > 0, crop[3] > 0 else { return nil }
-        guard full.indices.allSatisfy({ value("contentsCenter"+String($0),full[$0]) == full[$0] }),
-              crop[0] >= 0, crop[1] >= 0, crop[0]+crop[2] <= 1, crop[1]+crop[3] <= 1 else {
-            throw Stop("未対応のレイヤー画像の分割または切り出し範囲")
+        guard crop[2] > 0, crop[3] > 0 else { return [] }
+        let center = full.indices.map { value("contentsCenter"+String($0),full[$0]) }
+        guard crop.allSatisfy({ $0.isFinite }), center.allSatisfy({ $0.isFinite }) else {
+            throw Stop("レイヤー画像の切り出し範囲が不正です")
         }
         let gravity:String
         if let ref = fields["contentsGravity"], ref != 0 {
@@ -72,18 +72,47 @@ extension UIKitGuest {
         default: throw Stop("未対応のレイヤー画像配置")
         }
         let x = p.x+(w-width)*ax*p.sx, y = p.y+(h-height)*ay*p.sy
-        let dw = width*p.sx/crop[2], dh = height*p.sy/crop[3]
-        let rect = [x-dw*crop[0],y-dh*crop[1],dw,dh]
-        guard rect.allSatisfy({ abs($0) <= 10_000_000 }) else { throw Stop("レイヤー画像の表示範囲超過") }
-        let visible = GuestLabel.intersection(area,[x,y,width*p.sx,height*p.sy])
-        guard visible[2] > 0, visible[3] > 0 else { return nil }
-        var label = GuestLabel()
-        label.picture = picture
-        label.rect = rect
-        label.clipRect = visible
-        label.opacity = opacity
-        label.accessibilityHidden = true
-        return label
+        // Keep each edge at its native size. If the destination is smaller
+        // than both caps combined, shrink the two caps proportionately.
+        // Each segment references the same image, clipped to its own slice.
+        func spans(_ axis:Int,_ length:Double,_ start:Double,_ pixels:Int,_ factor:Double) -> [(Double,Double,Double,Double)] {
+            let lo = crop[axis], hi = lo+crop[axis+2]
+            let a = min(hi,max(lo,center[axis]))
+            let b = min(hi,max(a,center[axis]+center[axis+2]))
+            let leading = (a-lo)*Double(pixels)/scale
+            let trailing = (hi-b)*Double(pixels)/scale
+            let caps = leading + trailing
+            let k = caps > 0 ? (a == b ? length/caps : min(1,length/caps)) : 1
+            let src = [lo,a,b,hi], dst = [0,leading*k,length-trailing*k,length]
+            var parts = [(Double,Double,Double,Double)]()
+            for i in 0..<3 {
+                let lower = max(0,src[i]), upper = min(1,src[i+1])
+                guard upper > lower, dst[i+1] > dst[i] else { continue }
+                let extent = factor*(dst[i+1]-dst[i])/(src[i+1]-src[i])
+                let origin = start + dst[i]*factor-src[i]*extent
+                parts.append((origin,extent,origin+lower*extent,(upper-lower)*extent))
+            }
+            return parts
+        }
+        let columns = spans(0,width,x,picture.width,p.sx)
+        let rows = spans(1,height,y,picture.height,p.sy)
+        var result = [GuestLabel]()
+        for row in rows {
+            for column in columns {
+                let rect = [column.0,row.0,column.1,row.1]
+                guard rect.allSatisfy({ abs($0) <= 10_000_000 }) else { throw Stop("レイヤー画像の表示範囲超過") }
+                let visible = GuestLabel.intersection(area,[column.2,row.2,column.3,row.3])
+                guard visible[2] > 0, visible[3] > 0 else { continue }
+                var label = GuestLabel()
+                label.picture = picture
+                label.rect = rect
+                label.clipRect = visible
+                label.opacity = opacity
+                label.accessibilityHidden = true
+                result.append(label)
+            }
+        }
+        return result
     }
 
     func invalidateLayerBounds(_ layer:Int) throws {
@@ -136,9 +165,70 @@ extension UIKitGuest {
         }
     }
 
+    private func convertLayerGeometry(_ selector:String,_ layer:Int,_ other:Int) throws {
+        func shift(_ x:Double,_ y:Double) -> [Double] {
+            var matrix = LayerMatrix.identity
+            matrix[12] = x
+            matrix[13] = y
+            return matrix
+        }
+        func space(_ start:Int) throws -> [Double] {
+            var current = start, matrix = LayerMatrix.identity, child = false
+            var visited = Set<Int>()
+            while current != 0 {
+                guard visited.count < 128, visited.insert(current).inserted else { throw Stop("レイヤー階層が不正です") }
+                let view = attributes[current]?["owner"] ?? current
+                let backing = attributes[view]?["layer"] ?? current
+                let frame = viewFrames[view] ?? labels[view]?.rect ?? [0,0,0,0]
+                func value(_ id:Int,_ key:String,_ fallback:Double = 0) -> Double {
+                    Double(bitPattern:UInt64(truncatingIfNeeded:attributes[id]?[key] ?? Int(fallback.bitPattern)))
+                }
+                let ax = value(backing,"anchor0",0.5)*frame[2], ay = value(backing,"anchor1",0.5)*frame[3]
+                matrix = LayerMatrix.product(matrix,shift(-value(view,"bounds0")-ax,-value(view,"bounds1")-ay))
+                if child { matrix = LayerMatrix.product(matrix,storedMatrix(backing,"sublayerMatrix")) }
+                matrix = LayerMatrix.product(matrix,storedMatrix(backing,"layerMatrix"))
+                matrix = LayerMatrix.product(matrix,shift(frame[0]+ax,frame[1]+ay))
+                current = attributes[backing]?["layerParent"] ?? attributes[view]?["superview"] ?? 0
+                child = true
+            }
+            return matrix
+        }
+        let to = selector.hasSuffix("toLayer:")
+        let source = try space(to ? layer : other), target = try space(to ? other : layer)
+        let t = LayerMatrix.product(source,LayerMatrix.inverse(target))
+        let v = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+        func point(_ x:Double,_ y:Double) throws -> CGPoint {
+            let w = x*t[3]+y*t[7]+t[15]
+            let p = CGPoint(x:(x*t[0]+y*t[4]+t[12])/w,y:(x*t[1]+y*t[5]+t[13])/w)
+            guard p.x.isFinite, p.y.isFinite else { throw Stop("レイヤー座標が不正です") }
+            return p
+        }
+        let origin = try point(v[0],v[1])
+        var values = [Double(origin.x),Double(origin.y)]
+        if selector.hasPrefix("convertRect:") {
+            var box = CGRect(origin:origin,size:.zero)
+            for i in 1...3 {
+                let p = try point(v[0]+(i & 1 == 0 ? 0 : v[2]),v[1]+(i & 2 == 0 ? 0 : v[3]))
+                box = box.union(CGRect(origin:p,size:.zero))
+            }
+            values = [Double(box.minX),Double(box.minY),Double(box.width),Double(box.height)]
+        }
+        for (i,value) in values.enumerated() {
+            cpu.fp[i] = Int(truncatingIfNeeded:value.bitPattern)
+            cpu.fpHigh[i] = 0
+        }
+    }
+
     func layerCall(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
         if kind == "CAShapeLayer", try shapeCall(selector,id,arg) { return true }
         switch selector {
+        case "convertPoint:toLayer:", "convertPoint:fromLayer:", "convertRect:toLayer:", "convertRect:fromLayer:":
+            try convertLayerGeometry(selector,id,arg)
+        case "superlayer":
+            if let parent = attributes[id]?["layerParent"] { cpu.x[0] = parent }
+            else if let view = attributes[id]?["owner"], let parent = attributes[view]?["superview"], parent != 0 {
+                cpu.x[0] = try backingLayer(parent)
+            } else { cpu.x[0] = 0 }
         // Rasterization and edge antialiasing are rendering hints. The guest
         // keeps the requested values even when the host redraws the path.
         case "setShouldRasterize:","setDrawsAsynchronously:","setNeedsDisplayOnBoundsChange:",
@@ -293,6 +383,8 @@ extension UIKitGuest {
             let alpha = Double(bitPattern:UInt64(truncatingIfNeeded:attributes[target]?["alpha"] ?? Int(1.0.bitPattern)))
             cpu.fp[0] = selector == "opacity" ? Int(Float(alpha).bitPattern) : (attributes[id]?["setShadowOpacity:"] ?? 0)
             cpu.fpHigh[0] = 0
+        case "setMaskedCorners:": attributes[id,default:[:]]["maskedCorners"] = arg & 15
+        case "maskedCorners": cpu.x[0] = attributes[id]?["maskedCorners"] ?? 15
         case "setLineWidth:", "setCornerRadius:", "setBorderWidth:", "setShadowRadius:", "setZPosition:", "setContentsScale:":
             let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
             guard value.isFinite else { throw Stop("不正なレイヤー寸法") }

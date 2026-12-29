@@ -733,6 +733,19 @@ final class GuestCPU {
                 }
                 fp[d] = negativeMask(fp[n])
                 fpHigh[d] = op & 0x40000000 == 0 ? 0 : negativeMask(fpHigh[n])
+            // XTN/XTN2. Read both halves first since Vd may alias Vn.
+            // Each destination element gets the low bits without saturation.
+            case _ where op & 0xbf3ffc00 == 0x0e212800 && op & 0xc00000 != 0xc00000:
+                let width = 8 << ((op >> 22) & 3)
+                let mask = (1 << width)-1
+                var result = 0
+                for index in 0..<(64/width) {
+                    let bit = index*width*2
+                    let source = bit < 64 ? fp[n] : fpHigh[n]
+                    result |= ((source >> (bit & 63)) & mask) << (index*width)
+                }
+                if op & 0x40000000 == 0 { fp[d] = result; fpHigh[d] = 0 }
+                else { fpHigh[d] = result }
             case _ where op & 0xbffffc00 == 0x0e617800:
                 let raw = op & 0x40000000 == 0 ? fp[n] : fpHigh[n]
                 func widen(_ bits:Int) -> Int {

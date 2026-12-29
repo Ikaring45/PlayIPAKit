@@ -1166,6 +1166,7 @@ final class UIKitGuest {
         "UIViewController":"UIResponder","UINavigationController":"UIViewController",
         "UITabBarController":"UIViewController","UITableViewController":"UIViewController",
         "UICollectionViewController":"UIViewController","UICollectionView":"UIScrollView",
+        "UICollectionViewCompositionalLayout":"UICollectionViewLayout",
         "UICollectionViewFlowLayout":"UICollectionViewLayout","UICollectionViewLayout":"NSObject",
         "UICollectionViewCell":"UICollectionReusableView","UICollectionReusableView":"UIView",
         "UICollectionViewLayoutAttributes":"NSObject","UICollectionViewLayoutInvalidationContext":"NSObject",
@@ -1964,7 +1965,8 @@ final class UIKitGuest {
             let dynamic = try image.imports[arg] == "_$sypN" ? cpu.read(source &+ 24,8) : arg
             guard flags & ~15 == 0, dynamic != 0,
                   image.imports[dynamic] == "_$syXlN" || classes[dynamic] != nil ||
-                  ui.bridgedClasses.values.contains(dynamic) || ui.existentialTypes.values.contains(dynamic) || ui.constrainedTypes[dynamic] != nil
+                  ui.bridgedClasses.values.contains(dynamic) || ui.existentialTypes.values.contains(dynamic) ||
+                  ui.objcExistentials[dynamic] != nil || ui.constrainedTypes[dynamic] != nil
             else { throw Stop("未対応の Swift キャスト元") }
             let object = try cpu.read(source,8)
             guard object != 0, type(object) != "?" || isStableBlock(object) else { throw Stop("Swift キャスト元が無効です") }
@@ -1992,7 +1994,7 @@ final class UIKitGuest {
                 }
             } else if let spec = ui.constrainedTypes[target] {
                 success = try matches(object,spec.superclass) && conforms(object,to:spec.proto)
-            } else if let proto = ui.existentialTypes.first(where:{ $0.value == target })?.key {
+            } else if let proto = ui.objcExistentials[target] ?? ui.existentialTypes.first(where:{ $0.value == target })?.key {
                 success = try conforms(object,to:proto)
             } else if image.imports[target] == "_$syXlN" { success = true }
             else if classes[target] != nil || ui.bridgedClasses.values.contains(target) ||
@@ -2006,7 +2008,7 @@ final class UIKitGuest {
             let target = cpu.x[1]
             if let spec = ui.constrainedTypes[target] {
                 cpu.x[0] = try matches(id,spec.superclass) && conforms(id,to:spec.proto) ? id : 0
-            } else if let proto = ui.existentialTypes.first(where:{ $0.value == target })?.key {
+            } else if let proto = ui.objcExistentials[target] ?? ui.existentialTypes.first(where:{ $0.value == target })?.key {
                 cpu.x[0] = try conforms(id,to:proto) ? id : 0
             } else {
                 cpu.x[0] = try matches(id,target) ? id : 0
@@ -2163,7 +2165,7 @@ final class UIKitGuest {
             guard id != 0, id == localCFNotificationCenter || darwin else { throw Stop("ゲスト外の通知センター") }
             let ref = cpu.x[1]
             func name(_ pointer:Int) throws -> String? {
-                try pointer == 0 ? nil : (image.imports[pointer] ?? text(pointer))
+                try pointer == 0 ? nil : guestStringKey(pointer)
             }
             switch symbol {
             case "_CFNotificationCenterAddObserver":

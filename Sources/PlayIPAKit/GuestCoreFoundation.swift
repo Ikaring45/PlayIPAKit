@@ -7,6 +7,7 @@ struct GuestCoreFoundation {
     var addresses = [String:Int]()
     var threadFunctions = [String:Int]()
     static let names:Set<String> = [
+        "CFDataCreateCopy","CFDataCreateMutableCopy",
         "CFDataCreateMutable","CFDataAppendBytes","CFDataGetBytePtr","CFDataGetMutableBytePtr",
         "CFDataGetLength","CFDataSetLength","CFDataIncreaseLength","CFDataGetBytes",
         "CFRelease","CFRetain","CFDataCreate","CFDataCreateWithBytesNoCopy",
@@ -58,6 +59,27 @@ extension UIKitGuest {
             } else { throw Stop("未対応の Core Foundation 関数または定数") }
             virtualCF.addresses[name] = slot
             cpu.x[0] = slot
+        case "_CFDataCreateCopy","_CFDataCreateMutableCopy":
+            let mutable = symbol == "_CFDataCreateMutableCopy"
+            let source = mutable ? x[2] : x[1], capacity = mutable ? x[1] : 0
+            let kind = type(source)
+            guard x[0] == 0, (0...1048576).contains(capacity),
+                  kind == "NSData" || kind == "NSMutableData",
+                  var value = collection.data[source], value.count <= 1048576,
+                  capacity == 0 || value.count <= capacity else {
+                throw Stop("CFData のコピー元、容量またはアロケータが不正です")
+            }
+            // A borrowed mutable buffer may have been edited by guest stores.
+            // Snapshot those bytes without sharing its guest-memory address.
+            if kind == "NSMutableData", let base = attributes[source]?["bytes"] {
+                guard value.count <= cpu.remainingTransfer else { throw Stop("CFData の転送上限") }
+                cpu.remainingTransfer -= value.count
+                for i in value.indices { value[i] = UInt8(try cpu.read(base &+ i,1)) }
+            }
+            let copy = try make(mutable ? "NSMutableData" : "NSData")
+            collection.data[copy] = value
+            if mutable { attributes[copy,default:[:]]["dataCapacity"] = capacity }
+            cpu.x[0] = copy
         case "_CFDataCreateMutable":
             guard x[0] == 0, (0...1048576).contains(x[1]) else {
                 throw Stop("CFMutableData の容量またはアロケータが未対応です")

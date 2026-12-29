@@ -3116,7 +3116,8 @@ final class UIKitGuest {
             try cpu.write(out &+ 16,0,8)
             try cpu.write(out &+ 24,0,8)
             cpu.x[0] = 1
-        case "_CFDataCreateMutable","_CFDataAppendBytes","_CFDataGetBytePtr","_CFDataGetMutableBytePtr",
+        case "_CFDataCreateCopy","_CFDataCreateMutableCopy",
+             "_CFDataCreateMutable","_CFDataAppendBytes","_CFDataGetBytePtr","_CFDataGetMutableBytePtr",
              "_CFDataGetLength","_CFDataSetLength","_CFDataIncreaseLength","_CFDataGetBytes",
              "_dlopen","_dlsym","_dlclose","_CFDataCreate","_CFDataCreateWithBytesNoCopy",
              "_CFPropertyListCreateWithData","_CFPropertyListCreateFromXMLData",

@@ -1535,6 +1535,12 @@ final class UIKitGuest {
              "_CGContextRestoreGState", "_CGContextSetFillColorWithColor",
              "_CGContextFillRect", "_UIRectFill", "_UIImagePNGRepresentation":
             try graphicsFunction(symbol,id)
+        case "_CGColorSpaceCreateDeviceRGB", "_CGColorSpaceCreateDeviceGray",
+             "_CGColorSpaceRetain", "_CGColorSpaceRelease", "_CGColorSpaceGetModel",
+             "_CGColorSpaceGetNumberOfComponents", "_CGColorCreate", "_CGColorCreateCopy",
+             "_CGColorCreateCopyWithAlpha", "_CGColorGetComponents", "_CGColorGetNumberOfComponents",
+             "_CGColorGetColorSpace", "_CGColorEqualToColor":
+            try colorFunction(symbol,id)
         case "_CGColorGetAlpha":
             if id == 0 { cpu.fp[0] = 0 }
             else {

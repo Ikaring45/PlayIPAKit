@@ -411,8 +411,7 @@ extension UIKitGuest {
     // Drawing and action validation use the same tree, including hidden ancestors.
     func displayedLabels(in root:Int) throws -> [GuestLabel] {
         var result = [GuestLabel]()
-        var videoCount = 0, pixelBudget = 32_000_000
-        var vectorBudget = GuestVectorBudget()
+        var videoCount = 0, budget = GuestLayerBudget()
         var seen = Set<Int>()
         func visit(_ id:Int,_ parent:LayerPlacement,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?,_ opacity:Double,_ axHidden:Bool) throws {
             guard depth <= 64, seen.count < 4096, seen.insert(id).inserted else {
@@ -437,6 +436,8 @@ extension UIKitGuest {
                 let bounds = [own.x,own.y,width*own.sx,height*own.sy]
                 inherited = clip.map { GuestLabel.intersection($0,bounds) } ?? bounds
             }
+            let contents = backing.flatMap { attributes[$0]?["layerContents"] }
+            var ownerDrewContents = false
             if depth > 0, var label = labels[id] {
                 label.clipRect = inherited
                 label.opacity = opacity * alpha
@@ -468,8 +469,8 @@ extension UIKitGuest {
                     label.background = try displayColor(color)
                 }
                 if !isHidden, let ref = attributes[id]?["image"], let source = pictures[ref] {
-                    pixelBudget -= source.width * source.height
-                    guard pixelBudget >= 0 else { throw Stop("画像の合計画素数の上限") }
+                    try budget.charge(source)
+                    ownerDrewContents = contents == ref
                     label.picture = source
                     label.imageMode = attributes[id]?["setContentMode:"] ?? 0
                 }
@@ -478,8 +479,8 @@ extension UIKitGuest {
                 // constraint indices, clipping and hit testing all stay intact.
                 if !isHidden, let ref = attributes[id]?["buttonBackground"+String(state)] ?? attributes[id]?["buttonBackground0"],
                    let source = pictures[ref] {
-                    pixelBudget -= source.width * source.height
-                    guard pixelBudget >= 0 else { throw Stop("画像の合計画素数の上限") }
+                    try budget.charge(source)
+                    if label.picture == nil, contents == ref { ownerDrewContents = true }
                     label.buttonBackground = source
                 }
                 if let color = attributes[id]?["titleColor"+String(state)] ?? attributes[id]?["titleColor0"] {
@@ -492,9 +493,9 @@ extension UIKitGuest {
             }
             let descendants = try displayPlacement(own,layer:backing,x:0,y:0,width:width,height:height,sublayers:true)
             if !isHidden, let backing {
-                if attributes[backing]?["path"] != nil || layerChildren[backing]?.isEmpty == false {
-                    try appendVectorLayers(backing,own:own,descendants:descendants,clip:inherited,
-                                           opacity:opacity * alpha,to:&result,budget:&vectorBudget)
+                if contents != nil || attributes[backing]?["path"] != nil || layerChildren[backing]?.isEmpty == false {
+                    try appendGuestLayers(backing,own:own,size:(width,height),descendants:descendants,clip:inherited,
+                                          opacity:opacity * alpha,ownerDrewContents:ownerDrewContents,to:&result,budget:&budget)
                 }
                 for layer in [backing] + (layerChildren[backing] ?? []) {
                     guard attributes[layer]?["player"] != nil, attributes[layer]?["setHidden:"] != 1,

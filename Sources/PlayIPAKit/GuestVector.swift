@@ -10,15 +10,20 @@ struct GuestVector {
     let start:Double, end:Double
 }
 
-struct GuestVectorBudget {
-    var layers = 8192, surfaces = 512, elements = 131072
+struct GuestLayerBudget {
+    var layers = 8192, surfaces = 512, elements = 131072, pixels = 32_000_000
+
+    mutating func charge(_ picture:GuestPicture) throws {
+        pixels -= picture.width * picture.height
+        guard pixels >= 0 else { throw Stop("画像の合計画素数の上限") }
+    }
 }
 
 extension UIKitGuest {
     // Sublayers may draw beyond a zero-size frame unless masksToBounds is
     // enabled. Clip the vector surface to its paint bounds and the viewport.
     private func vectorSurface(_ fields:[String:Int],_ commands:[GuestPathElement],placement:LayerPlacement,
-                               clip:[Double],opacity:Double,budget:inout GuestVectorBudget) throws -> GuestLabel? {
+                               clip:[Double],opacity:Double,budget:inout GuestLayerBudget) throws -> GuestLabel? {
         budget.elements -= commands.count
         guard budget.elements >= 0 else { throw Stop("描画パスの合計要素数超過") }
         func value(_ key:String,_ fallback:Double) -> Double {
@@ -95,12 +100,13 @@ extension UIKitGuest {
         return result
     }
 
-    func appendVectorLayers(_ backing:Int,own:LayerPlacement,descendants:LayerPlacement,clip:[Double]?,
-                            opacity:Double,to result:inout [GuestLabel],budget:inout GuestVectorBudget) throws {
+    func appendGuestLayers(_ backing:Int,own:LayerPlacement,size:(Double,Double),descendants:LayerPlacement,
+                           clip:[Double]?,opacity:Double,ownerDrewContents:Bool,
+                           to result:inout [GuestLabel],budget:inout GuestLayerBudget) throws {
         guard layout == nil, opacity > 0 else { return }
         let viewport = [0.0,0.0,390.0,844.0]
-        func visit(_ id:Int,_ fields:[String:Int],_ placement:LayerPlacement,_ children:LayerPlacement,_ area:[Double],
-                   _ alpha:Double,_ depth:Int) throws {
+        func visit(_ id:Int,_ fields:[String:Int],_ placement:LayerPlacement,_ size:(Double,Double),
+                   _ children:LayerPlacement,_ area:[Double],_ alpha:Double,_ depth:Int) throws {
             guard area[2] > 0, area[3] > 0, placement.sx > 0, placement.sy > 0, alpha > 0 else { return }
             budget.layers -= 1
             guard depth <= 64, budget.layers >= 0 else { throw Stop("レイヤーの表示階層上限") }
@@ -111,6 +117,15 @@ extension UIKitGuest {
             let dx = number("bounds0"), dy = number("bounds1")
             func local(_ p:LayerPlacement) -> LayerPlacement {
                 (p.x-dx*p.sx,p.y-dy*p.sy,p.sx,p.sy)
+            }
+            // The backing image fills the layer's bounds. Paths and child
+            // coordinates additionally account for the local bounds origin.
+            if (depth > 0 || !ownerDrewContents), let ref = fields["layerContents"], let picture = pictures[ref],
+               let surface = try contentsSurface(picture,fields,size:size,placement:placement,clip:area,opacity:alpha) {
+                budget.surfaces -= 1
+                guard budget.surfaces >= 0 else { throw Stop("描画レイヤー数超過") }
+                try budget.charge(picture)
+                result.append(surface)
             }
             if let path = fields["path"], let commands = paths.elements[path], !commands.isEmpty,
                let surface = try vectorSurface(fields,commands,placement:local(placement),clip:area,opacity:alpha,budget:&budget) {
@@ -125,10 +140,10 @@ extension UIKitGuest {
                 let p = try displayPlacement(local(children),layer:child,x:f[0],y:f[1],width:f[2],height:f[3])
                 let next = try displayPlacement(p,layer:child,x:0,y:0,width:f[2],height:f[3],sublayers:true)
                 let clipped = clipsChildren(child) ? GuestLabel.intersection(area,[p.x,p.y,p.sx*f[2],p.sy*f[3]]) : area
-                try visit(child,childFields,p,next,clipped,alpha*childAlpha,depth+1)
+                try visit(child,childFields,p,(f[2],f[3]),next,clipped,alpha*childAlpha,depth+1)
             }
         }
-        try visit(backing,projectedLayerValues(backing),own,descendants,
+        try visit(backing,projectedLayerValues(backing),own,size,descendants,
                   clip.map { GuestLabel.intersection(viewport,$0) } ?? viewport,opacity,0)
     }
 }

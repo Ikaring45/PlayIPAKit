@@ -8,6 +8,65 @@ extension UIKitGuest {
         layerChildren[parent]?.removeAll(where:{ $0 == id })
     }
 
+    // Map a real guest CGImage to the layer's bounds. Keep the full image
+    // geometry, then clip the selected part, so a partially visible image
+    // never gets scaled to the smaller intersection.
+    func contentsSurface(_ picture:GuestPicture,_ fields:[String:Int],size:(Double,Double),
+                         placement p:LayerPlacement,clip:[Double],opacity:Double) throws -> GuestLabel? {
+        let (w,h) = size
+        guard w > 0, h > 0 else { return nil }
+        let bounds = [p.x,p.y,w*p.sx,h*p.sy]
+        let area = GuestLabel.intersection(clip,bounds)
+        guard area[2] > 0, area[3] > 0 else { return nil }
+        func value(_ key:String,_ fallback:Double) -> Double {
+            guard let bits = fields[key] else { return fallback }
+            return Double(bitPattern:UInt64(truncatingIfNeeded:bits))
+        }
+        let full = [0.0,0.0,1.0,1.0]
+        let crop = full.indices.map { value("contentsRect"+String($0),full[$0]) }
+        guard crop[2] > 0, crop[3] > 0 else { return nil }
+        guard full.indices.allSatisfy({ value("contentsCenter"+String($0),full[$0]) == full[$0] }),
+              crop[0] >= 0, crop[1] >= 0, crop[0]+crop[2] <= 1, crop[1]+crop[3] <= 1 else {
+            throw Stop("未対応のレイヤー画像の分割または切り出し範囲")
+        }
+        let gravity:String
+        if let ref = fields["contentsGravity"], ref != 0 {
+            if let symbol = image.imports[ref], symbol.hasPrefix("_kCAGravity") {
+                let name = symbol.dropFirst("_kCAGravity".count)
+                gravity = name.prefix(1).lowercased()+name.dropFirst()
+            } else { gravity = try text(ref) }
+        } else { gravity = "resize" }
+        let scale = value("setContentsScale:",1)
+        guard scale > 0 else { throw Stop("不正なレイヤー画像の倍率") }
+        var width = Double(picture.width)*crop[2]/scale, height = Double(picture.height)*crop[3]/scale
+        var ax = 0.5, ay = 0.5
+        switch gravity {
+        case "resize": width = w; height = h
+        case "resizeAspect","resizeAspectFill":
+            let ratio = gravity == "resizeAspect" ? min(w/width,h/height) : max(w/width,h/height)
+            width *= ratio; height *= ratio
+        case "center","left","right","top","bottom","topLeft","topRight","bottomLeft","bottomRight":
+            if gravity == "left" || gravity.hasSuffix("Left") { ax = 0 }
+            if gravity == "right" || gravity.hasSuffix("Right") { ax = 1 }
+            if gravity.hasPrefix("top") { ay = 0 }
+            if gravity.hasPrefix("bottom") { ay = 1 }
+        default: throw Stop("未対応のレイヤー画像配置")
+        }
+        let x = p.x+(w-width)*ax*p.sx, y = p.y+(h-height)*ay*p.sy
+        let dw = width*p.sx/crop[2], dh = height*p.sy/crop[3]
+        let rect = [x-dw*crop[0],y-dh*crop[1],dw,dh]
+        guard rect.allSatisfy({ abs($0) <= 10_000_000 }) else { throw Stop("レイヤー画像の表示範囲超過") }
+        let visible = GuestLabel.intersection(area,[x,y,width*p.sx,height*p.sy])
+        guard visible[2] > 0, visible[3] > 0 else { return nil }
+        var label = GuestLabel()
+        label.picture = picture
+        label.rect = rect
+        label.clipRect = visible
+        label.opacity = opacity
+        label.accessibilityHidden = true
+        return label
+    }
+
     // Untransformed layers have a position in their parent's space and a
     // local bounds origin. Changing the bounds size preserves the position.
     func layerGeometry(_ selector:String,_ id:Int) throws {

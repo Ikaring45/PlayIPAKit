@@ -117,19 +117,23 @@ extension UIKitGuest {
     // controller's displayed tree. A positive frame in a detached page is
     // insufficient. Use the same placement and clipping rules as the renderer.
     private func collectionIsOnScreen(_ view:Int) throws -> Bool {
+        try collectionVisibleBounds(view) != nil
+    }
+
+    private func collectionVisibleBounds(_ view:Int) throws -> [Double]? {
         guard visible != 0, attributes[visible]?["setHidden:"] != 1,
-              let installed = attributes[visible]?["setRootViewController:"] else { return false }
+              let installed = attributes[visible]?["setRootViewController:"] else { return nil }
         var stack = navigation
-        guard let root = attributes[try stack.front(installed)]?["view"] else { return false }
+        guard let root = attributes[try stack.front(installed)]?["view"] else { return nil }
         var path = [Int](), node = view
         while true {
             guard path.count < 65 else { throw Stop("コレクションのビュー階層上限") }
             let alpha = attributes[node]?["alpha"] ?? Int(1.0.bitPattern)
             guard attributes[node]?["setHidden:"] != 1,
-                  Double(bitPattern:UInt64(truncatingIfNeeded:alpha)) > 0 else { return false }
+                  Double(bitPattern:UInt64(truncatingIfNeeded:alpha)) > 0 else { return nil }
             path.append(node)
             if node == root { break }
-            guard let parent = attributes[node]?["superview"] else { return false }
+            guard let parent = attributes[node]?["superview"] else { return nil }
             node = parent
         }
         let window = viewFrames[visible] ?? [0,0,390,844]
@@ -141,11 +145,13 @@ extension UIKitGuest {
                                            y:item == root ? 0 : frame[1],width:frame[2],height:frame[3])
             if item == view || clipsChildren(item) {
                 clip = GuestLabel.intersection(clip,[own.x,own.y,frame[2]*own.sx,frame[3]*own.sy])
-                if clip[2] <= 0 || clip[3] <= 0 { return false }
+                if clip[2] <= 0 || clip[3] <= 0 { return nil }
             }
             placement = try displayPlacement(own,layer:layer,x:0,y:0,width:frame[2],height:frame[3],sublayers:true)
         }
-        return true
+        guard placement.sx > 0, placement.sy > 0 else { return nil }
+        return [(clip[0]-placement.x)/placement.sx,(clip[1]-placement.y)/placement.sy,
+                clip[2]/placement.sx,clip[3]/placement.sy]
     }
 
     // A collection can be created and configured before its owning view
@@ -230,7 +236,7 @@ extension UIKitGuest {
         try reloadGuestCells(view,initial:true)
     }
 
-    // Fixed-size vertical flow. Only visible cells are materialized, and all
+    // Vertical flow. Only visible cells are materialized, and all
     // titles, images and subviews must come from the guest's own callbacks.
     func reloadGuestCells(_ view:Int,usingCachedCounts:Bool = false,initial:Bool = false) throws {
         guard attributes[view]?["reloading"] == nil else { throw Stop("セル再読み込みの再入") }
@@ -267,16 +273,14 @@ extension UIKitGuest {
             guard let bits = attributes[ref]?[key] else { return fallback }
             return Double(bitPattern:UInt64(truncatingIfNeeded:bits))
         }
-        let width = number(layout,"itemSize0",50), height = number(layout,"itemSize1",50)
+        let defaultWidth = number(layout,"itemSize0",50), defaultHeight = number(layout,"itemSize1",50)
         let gap = number(layout,"minimumInteritemSpacing0",10), line = number(layout,"minimumLineSpacing0",10)
         let insets = (0..<4).map { number(layout,"sectionInset"+String($0)) }
         let frame = viewFrames[view] ?? [0,0,0,0]
         let offsetX = number(view,"contentOffset0"), offsetY = number(view,"contentOffset1")
-        guard width > 0, height > 0, line >= 0, gap >= 0, abs(offsetX) < 100000, abs(offsetY) < 100000 else {
+        guard defaultWidth > 0, defaultHeight > 0, line >= 0, gap >= 0, abs(offsetX) < 100000, abs(offsetY) < 100000 else {
             throw Stop("セルの寸法またはスクロール位置が不正です")
         }
-        attributes[view]?["cellWidth"] = Int(truncatingIfNeeded:width.bitPattern)
-        attributes[view]?["cellHeight"] = Int(truncatingIfNeeded:height.bitPattern)
         let sectionSelector = "numberOfSectionsInCollectionView:"
         var sections = 1
         if usingCachedCounts {
@@ -288,6 +292,20 @@ extension UIKitGuest {
         attributes[view]?["sections"] = sections
         if !usingCachedCounts, sections > 0, countMethod == nil {
             countMethod = try collectionCallback(source,view,countSelector)
+        }
+        let delegate = attributes[view]?["delegate"]
+        let bounds = [0.0,0.0,frame[2],frame[3]]
+        // Do not consult a delegate for display while the collection is
+        // detached or hidden. A subsequent visible layout uses cached counts.
+        let viewport = try delegate == nil ? bounds : collectionVisibleBounds(view)
+        let canDisplay = frame[2] > 0 && frame[3] > 0 && viewport != nil
+        var sizeMethod:CollectionCallback?, displayMethod:CollectionCallback?
+        var checkedSize = false, checkedDisplay = false
+        func checkBindings() throws {
+            guard attributes[view]?["dataSource"] == source, attributes[view]?["delegate"] == delegate,
+                  attributes[view]?["collectionViewLayout"] == layout else {
+                throw Stop("セル更新中にデータソース、デリゲートまたはレイアウトが変更されました")
+            }
         }
         var seen = Set<Int>(), remaining = 4096, total = 0, y = 0.0
         for section in 0..<sections {
@@ -302,37 +320,68 @@ extension UIKitGuest {
             guard count >= 0, count <= 4096-total else { throw Stop("コレクションの項目数の上限") }
             total += count
             attributes[view]?["items"+String(section)] = count
-            var x = insets[1]
+            guard canDisplay, let viewport else { continue }
+            if count > 0, let delegate, !checkedSize {
+                checkedSize = true
+                sizeMethod = try collectionCallback(delegate,view,"collectionView:layout:sizeForItemAtIndexPath:")
+                try checkBindings()
+            }
+            var x = insets[1], rowHeight = 0.0
             y += insets[0]
             for item in 0..<count {
-                if item > 0 && x + width > frame[2] - insets[3] { x = insets[1]; y += height + line }
+                var width = defaultWidth, height = defaultHeight, path = 0
+                if let method = sizeMethod {
+                    path = try collectionPath(section,item)
+                    try runBlockHelper(method.entry,method.receiver,method.selector,view,layout,path,
+                                       captureSize:{ width = $0; height = $1 })
+                    try checkBindings()
+                    guard width > 0, width < 100000, height > 0, height < 100000 else {
+                        throw Stop("デリゲートが不正なセル寸法を返しました")
+                    }
+                }
+                if item > 0 && x + width > frame[2] - insets[3] {
+                    x = insets[1]; y += rowHeight + line; rowHeight = 0
+                }
                 let rect = [x-offsetX,y-offsetY,width,height]
                 x += width + gap
-                guard frame[2] > 0, frame[3] > 0, rect[0] < frame[2], rect[1] < frame[3],
-                      rect[0]+width > 0, rect[1]+height > 0 else { continue }
+                rowHeight = max(rowHeight,height)
+                let clip = GuestLabel.intersection(rect,viewport)
+                guard clip[2] > 0, clip[3] > 0 else { continue }
                 if cellMethod == nil { cellMethod = try collectionCallback(source,view,cellSelector) }
                 guard seen.count < 128, let method = cellMethod else {
                     throw Stop("セルの表示上限または生成メソッドがありません")
                 }
-                let path = try collectionPath(section,item)
+                if path == 0 { path = try collectionPath(section,item) }
+                attributes[view]?["cellWidth"] = Int(truncatingIfNeeded:width.bitPattern)
+                attributes[view]?["cellHeight"] = Int(truncatingIfNeeded:height.bitPattern)
                 attributes[view]?["pendingPath"] = path
                 let cell = try runBlockHelper(method.entry,method.receiver,method.selector,view,path)
                 attributes[view]?["pendingPath"] = nil
+                try checkBindings()
                 guard objects[cell] != nil, try isGuestCell(cell), seen.insert(cell).inserted else {
                     throw Stop("データソースが無効なセルまたは重複したセルを返しました")
                 }
                 try applyFrame(cell,"UICollectionViewCell",rect,0,&remaining)
                 try attachView(cell,to:view)
                 attributes[cell,default:[:]]["cellPath"] = path
+                if let delegate, !checkedDisplay {
+                    checkedDisplay = true
+                    displayMethod = try collectionCallback(delegate,view,"collectionView:willDisplayCell:forItemAtIndexPath:")
+                    try checkBindings()
+                }
+                if let method = displayMethod {
+                    try runBlockHelper(method.entry,method.receiver,method.selector,view,cell,path)
+                    try checkBindings()
+                }
             }
-            if count > 0 { y += height }
+            y += rowHeight
             y += insets[2]
         }
         attributes[view]?["contentSize0"] = Int(truncatingIfNeeded:max(0,frame[2]).bitPattern)
         attributes[view]?["contentSize1"] = Int(truncatingIfNeeded:max(0,y).bitPattern)
         // A reload before Auto Layout still answers item counts immediately.
         // Materialize those items once the view gets its first usable bounds.
-        if total > 0, frame[2] <= 0 || frame[3] <= 0 {
+        if total > 0, !canDisplay {
             attributes[view]?["pendingVisibleReload"] = source
         }
     }

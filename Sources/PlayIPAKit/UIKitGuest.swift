@@ -188,6 +188,34 @@ final class UIKitGuest {
         }
         deniedTasks = remaining
     }
+    // A post returns only after every observer has run. Workers must yield
+    // their own ARM64 context while the selected queues process the blocks.
+    func deliverQueuedNotifications(_ calls:[(block:Int,queue:Int)],_ note:Int) throws {
+        guard !calls.isEmpty, calls.count <= 256 - pendingBlocks.count else { throw Stop("通知の操作キュー上限") }
+        let fence = try cpu.reserve(8)
+        groups[fence] = calls.count
+        for (block,queue) in calls {
+            let route = operationRoute(queue,"guest.operation")
+            pendingBlocks.append(.init(try cpu.read(block &+ 16,8),block,route.main,route.label,
+                                       fence,note,queue,releaseAfterCall:true))
+        }
+        if scheduler.active != nil {
+            // The last leaveGroup must wake a worker even if no timer is pending.
+            groupRounds[fence] = GroupRound()
+            try parkWorker { guest in
+                guard guest.groups[fence] == 0 else { return nil }
+                guest.groups[fence] = nil
+                try guest.cpu.release(fence)
+                return 0
+            }
+        } else {
+            try waitOnMain { self.groups[fence] == 0 }
+            guard groups[fence] == 0 else { throw Stop("通知の同期実行が完了しません") }
+            groups[fence] = nil
+            try cpu.release(fence)
+        }
+    }
+
     func enqueueOperation(_ handler:Int,queue:Int,argument:Int? = nil, additional:(Int,Int)? = nil) throws {
         guard pendingBlocks.count < 256 else { throw Stop("操作キューの上限") }
         let (entry,copy) = try copyGuestBlock(handler)

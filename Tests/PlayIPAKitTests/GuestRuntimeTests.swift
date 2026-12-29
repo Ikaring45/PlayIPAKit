@@ -1610,6 +1610,74 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(try cpu.read(result,8),note)
     }
 
+    func testSynchronousNotificationsCrossOperationQueuesExactlyOnce() throws {
+        // The observer captures [note, deliveries, pthread_main_np, center, name].
+        // The posting worker returns the delivery count immediately after post.
+        let code:[UInt32] = [
+            0xa9bf7bf3,0xf9401013,0xf9000261,0xf9400668,0x91000508,
+            0xf9000668,0x9400000c,0xf9000a60,0xa8c17bf3,0xd65f03c0,
+            0xa9bf7bf3,0xaa0003f3,0xf9401262,0xf9400e60,0x94000005,
+            0xf9400660,0xa8c17bf3,0xd65f03c0
+        ]
+        var image = Data(count:32)
+        for op in code { withUnsafeBytes(of:op.littleEndian) { image.append(contentsOf:$0) } }
+        for worker in [false,true] {
+            let g = try UIKitGuest(MachImage(image)), cpu = g.cpu
+            let size = code.count*4
+            g.image.segments.append((4096,32,size))
+            g.image.sections["__text"] = (4096,size)
+            g.image.imports[4096+size] = "_pthread_main_np"
+            g.image.imports[4100+size] = "_objc_msgSend$postNotificationName:object:"
+            g.argv = cpu.x[31]
+            XCTAssertTrue(try g.foundation("mainQueue",0,"NSOperationQueue",0))
+            let queue = try worker ? g.mainOperationQueue : g.make("NSOperationQueue")
+            let kind = "NSNotificationCenter", name = try g.make("NSString")
+            g.stringValues[name] = "changed"
+            XCTAssertTrue(try g.foundation("defaultCenter",0,kind,0))
+            let center = cpu.x[0], result = try cpu.reserve(40), block = try cpu.reserve(56)
+            try cpu.write(result+16,-1,8)
+            try cpu.write(result+24,center,8)
+            try cpu.write(result+32,name,8)
+            try cpu.write(block+16,4096,8)
+            try cpu.write(block+24,block+40,8)
+            try cpu.write(block+32,result,8)
+            try cpu.write(block+48,40,8)
+            cpu.x[3] = 0
+            cpu.x[4] = queue
+            cpu.x[5] = block
+            XCTAssertTrue(try g.foundation("addObserverForName:object:queue:usingBlock:",center,kind,name))
+            cpu.x[19] = 1234
+            if worker {
+                let slot = try cpu.reserve(8)
+                cpu.x[0] = slot
+                cpu.x[1] = 0
+                cpu.x[2] = 4096+40
+                cpu.x[3] = result
+                try g.dispatch("_pthread_create")
+                XCTAssertEqual(cpu.x[0],0)
+                let thread = try XCTUnwrap(g.scheduler.workers[cpu.read(slot,8)])
+                XCTAssertTrue(try g.runWorker())
+                XCTAssertNil(thread.result)
+                XCTAssertEqual(g.operationCount(queue),1)
+                XCTAssertEqual(try cpu.read(result+8,8),0)
+                try g.drainBlocks()
+                XCTAssertTrue(try g.runWorker())
+                XCTAssertEqual(thread.result,1)
+            } else {
+                XCTAssertTrue(try g.foundation("postNotificationName:object:",center,kind,name))
+            }
+            XCTAssertEqual(g.attributes[try cpu.read(result,8)]?["name"],name)
+            XCTAssertEqual(try cpu.read(result+16,8),worker ? 1 : 0)
+            XCTAssertEqual(cpu.x[19],1234)
+            XCTAssertEqual(g.currentQueue,0)
+            XCTAssertFalse(g.inBackgroundBlock)
+            XCTAssertEqual(g.operationCount(queue),0)
+            XCTAssertTrue(g.groups.isEmpty)
+            try g.drainBlocks()
+            XCTAssertEqual(try cpu.read(result+8,8),1)
+        }
+    }
+
     func testSuperCallFromSwiftMetadata() throws {
         let g = try guest(), cpu = g.cpu
         let owner = try g.make("Controller")

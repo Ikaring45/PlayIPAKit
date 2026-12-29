@@ -2070,14 +2070,18 @@ extension UIKitGuest {
                 ? String(name.dropFirst()) : nil
             let notification = try make("NSNotification")
             attributes[notification] = ["name":arg,"object":second,"userInfo":selector.hasSuffix("userInfo:") ? cpu.x[4] : 0]
+            var queued = [(block:Int,queue:Int)]()
             for observer in collection.observers where (observer.name == nil || observer.name == name || observer.name == importedName)
                     && (observer.sender == 0 || observer.sender == second) {
                 if let copy = attributes[observer.target]?["block"] {
                     let queue = attributes[observer.target]?["queue"] ?? 0
-                    guard queue == 0 || (queue == mainOperationQueue && !inBackgroundBlock) else {
-                        throw Stop("別キューへの同期通知は未対応です")
+                    if queue == 0 || queue == currentQueue || (queue == mainOperationQueue && !inBackgroundBlock) {
+                        try runBlockHelper(observer.action,copy,notification)
+                    } else {
+                        guard type(queue) == "NSOperationQueue" else { throw Stop("通知先の操作キューが不正です") }
+                        // Keep the callback alive even if another observer removes its token.
+                        queued.append((try copyGuestBlock(copy).1,queue))
                     }
-                    try runBlockHelper(observer.action,copy,notification)
                 } else if let cls = classIDs[type(observer.target)] {
                     let action = try selectorName(observer.action)
                     guard let method = try inheritedMethod(cls,action,isClass:classes[observer.target] != nil) else {
@@ -2086,6 +2090,7 @@ extension UIKitGuest {
                     try runBlockHelper(method,observer.target,observer.action,notification)
                 } else { throw Stop("通知の受信クラスが見つかりません") }
             }
+            if !queued.isEmpty { try deliverQueuedNotifications(queued,notification) }
         case ("NSNotification","name"), ("NSNotification","object"), ("NSNotification","userInfo"):
             cpu.x[0] = attributes[object]?[selector] ?? 0
         case ("NSNotificationCenter","removeObserver:"):

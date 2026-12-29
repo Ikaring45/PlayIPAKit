@@ -105,6 +105,41 @@ final class GuestStaticObjectTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testBridgedStorageRequiresCopyWhenOwnershipIsUnknown() throws {
+        let g = try guest(), shared = 0x5000, object = try g.make("NSArray")
+        g.image.imports[shared] = "__swiftEmptyArrayStorage"
+        for ref in [shared,object] {
+            g.cpu.x[0] = ref
+            try g.dispatch("_swift_isUniquelyReferenced_nonNull_bridgeObject")
+            XCTAssertEqual(g.cpu.x[0],0)
+        }
+        g.cpu.x[0] = 0
+        try g.dispatch("_swift_isUniquelyReferenced_bridgeObject")
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
+    func testStaticStringDescriptionAcceptsBytesAndScalars() throws {
+        let names = ["hello","三文字","a longer string in UTF-8",""]
+        let (g,p) = try caseTable(names)
+        func description(_ location:Int,_ length:Int,_ flags:Int) throws -> String {
+            g.cpu.x[0] = location
+            g.cpu.x[1] = length
+            g.cpu.x[2] = flags
+            try g.dispatch("_$ss12StaticStringV11descriptionSSvg")
+            return try g.swiftString(g.cpu.x[0],g.cpu.x[1])
+        }
+        for (i,expected) in names.enumerated() {
+            let item = p+32+i*24
+            XCTAssertEqual(try description(g.cpu.read(item,8),g.cpu.read(item+8,8),g.cpu.read(item+16,1)),expected)
+        }
+        XCTAssertEqual(try description(0x41,0,3),"A")
+        XCTAssertEqual(try description(0x96ea,0,1),"雪")
+        XCTAssertThrowsError(try description(0xd800,0,1))
+        XCTAssertThrowsError(try description(0x96ea,0,3))
+        XCTAssertThrowsError(try description(p,65537,0))
+        XCTAssertThrowsError(try description(p,1,7))
+    }
+
     func testStaticStringSwitchFindsFirstMatchAndNormalizesUnicode() throws {
         let (g,p) = try caseTable(["first","café","first","","文字列の長い選択肢"])
         XCTAssertEqual(try find(g,p,"first"),0)

@@ -710,6 +710,11 @@ extension UIKitGuest {
             cpu.x[0] = try cpu.read(x[0],8) == 0 ? 1 : 0
         case "PlayIPA.objectTag":
             cpu.x[0] = try cpu.read(x[0],8) == 0 ? 1 : 0
+        case "_$ss12StaticStringV11descriptionSSvg":
+            let value = try staticStringValue(x[0],x[1],x[2] & 255)
+            let words = try encodeString(value)
+            cpu.x[0] = words.0
+            cpu.x[1] = words.1
         case "_$ss9_typeName_9qualifiedSSypXp_SbtF":
             let name = type(x[0])
             guard name != "?" else { throw Stop("未対応の型名") }
@@ -777,8 +782,9 @@ extension UIKitGuest {
         case "_$ss6HasherV8finalizeSiyF", "_$ss6HasherV9_finalizeSiyF":
             // These instance methods use the Swift self register.
             cpu.x[0] = try guestHasher(at:x[20]).finalize()
-        case "_swift_isUniquelyReferenced_nonNull_native","_swift_isUniquelyReferenced_native":
-            // The interpreter does not track ARC ownership. Let Swift copy
+        case "_swift_isUniquelyReferenced_nonNull_native","_swift_isUniquelyReferenced_native",
+             "_swift_isUniquelyReferenced_nonNull_bridgeObject","_swift_isUniquelyReferenced_bridgeObject":
+            // Guest ARC tracking is partial across bridges. Let Swift copy
             // instead of granting an unverified exclusive in-place mutation.
             cpu.x[0] = 0
         case "_$ss15ContiguousArrayV15reserveCapacityyySiFyXl_Ts5":
@@ -1004,6 +1010,26 @@ extension UIKitGuest {
 }
 
 extension UIKitGuest {
+    private func staticStringValue(_ ptr:Int,_ n:Int,_ flags:Int) throws -> String {
+        if flags == 1 || flags == 3 {
+            guard n == 0, let scalar = Unicode.Scalar(ptr), flags != 3 || scalar.isASCII else {
+                throw Stop("Swift の静的文字列のスカラー値が不正です")
+            }
+            return String(scalar)
+        }
+        guard flags == 0 || flags == 2, (0...65536).contains(n),
+              ptr > 0, ptr <= Int.max-n, n <= cpu.remainingTransfer else {
+            throw Stop("Swift の静的文字列が不正です")
+        }
+        cpu.remainingTransfer -= n
+        let bytes = try (0..<n).map { UInt8(try cpu.read(ptr+$0,1)) }
+        guard flags != 2 || bytes.allSatisfy({ $0 < 128 }),
+              let candidate = String(bytes:bytes,encoding:.utf8) else {
+            throw Stop("Swift の静的文字列の UTF-8 が不正です")
+        }
+        return candidate
+    }
+
     // arm64 StaticString has two words, a flag byte and seven padding bytes.
     // Compare as Swift Strings, including canonical Unicode equivalence.
     private func staticStringCase(in p:Int,matching target:String) throws -> Int {
@@ -1021,16 +1047,7 @@ extension UIKitGuest {
             let entry = p+32+24*i
             let ptr = try cpu.read(entry,8), n = try cpu.read(entry+8,8)
             let flags = try cpu.read(entry+16,1)
-            guard flags == 0 || flags == 2, (0...65536).contains(n),
-                  ptr > 0, ptr <= Int.max-n, n <= cpu.remainingTransfer else {
-                throw Stop("Swift の静的文字列が不正です")
-            }
-            cpu.remainingTransfer -= n
-            let bytes = try (0..<n).map { UInt8(try cpu.read(ptr+$0,1)) }
-            guard flags != 2 || bytes.allSatisfy({ $0 < 128 }),
-                  let candidate = String(bytes:bytes,encoding:.utf8) else {
-                throw Stop("Swift の静的文字列の UTF-8 が不正です")
-            }
+            let candidate = try staticStringValue(ptr,n,flags)
             if candidate == target { return i }
         }
         return -1

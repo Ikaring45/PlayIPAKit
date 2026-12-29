@@ -403,9 +403,16 @@ final class UIKitGuest {
             let limit = attributes[item.queue]?["limit"] ?? -1
             if limit > 0 && activeOperations(item.queue) >= limit { return false }
         }
-        if occupiedDispatchQueues.isEmpty { return true }
         guard let path = dispatchPath(item.queue) else { return false }
-        return !path.contains(where:occupiedDispatchQueues.contains)
+        return !path.contains { occupiedDispatchQueues.contains($0) || dispatchPaused($0) }
+    }
+    private func dispatchPaused(_ queue:Int) -> Bool {
+        (attributes[queue]?["suspendCount"] ?? 0) > 0 || attributes[queue]?["inactive"] == 1
+    }
+    private func requireActiveDispatchPath(_ queue:Int) throws {
+        guard let path = dispatchPath(queue), !path.contains(where:dispatchPaused) else {
+            throw Stop("停止中または循環したキューへの同期処理")
+        }
     }
     private var hasRunnableBlocks:Bool {
         pendingBlocks.contains(where:availableDispatch)
@@ -583,8 +590,9 @@ final class UIKitGuest {
         return cpu.steps - max(cpu.eventStart,cpu.startupSteps) >= min(1_000_000,cpu.executionLimit/2)
     }
 
-    func drainBlocks() throws {
+    func drainBlocks(beforeDisplay:Bool = false,interactive:Bool = false) throws {
         try flushTransactionCompletions()
+        if beforeDisplay && pendingWindowTransition { return }
         if shouldPresentEvent { return }
         for _ in 0..<scheduler.order.count { if try !runWorker() { break } }
         if !delayed.isEmpty || !timerSources.isEmpty { try dueWork(now:scheduler.now) }
@@ -607,7 +615,7 @@ final class UIKitGuest {
         defer { cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high }
         var index = 0, allowTask = true
         while !pendingBlocks.isEmpty {
-            if shouldPresentEvent { break }
+            if shouldPresentEvent || (beforeDisplay && pendingWindowTransition) { break }
             // An active scene can resume the queue after an appearance or a
             // frame. Do not starve those events when blocks submit more work.
             if index >= 256 {
@@ -619,7 +627,10 @@ final class UIKitGuest {
             let position = allowTask ? pendingBlocks.firstIndex {
                 !$0.main && $0.entry == 0 && swiftTasks.jobs[$0.context] != nil && availableDispatch($0)
             } : nil
-            guard let selected = position ?? pendingBlocks.firstIndex(where:availableDispatch) else { break }
+            // Give input a short main-queue turn without changing FIFO order
+            // within a queue. Resume the normal executor policy after eight calls.
+            let input = interactive && index < 8 ? pendingBlocks.firstIndex { $0.main && availableDispatch($0) } : nil
+            guard let selected = input ?? position ?? pendingBlocks.firstIndex(where:availableDispatch) else { break }
             let block = pendingBlocks.remove(at:selected)
             allowTask = block.entry != 0 || swiftTasks.jobs[block.context] == nil
             index += 1
@@ -2685,6 +2696,12 @@ final class UIKitGuest {
                 globalsByPriority[id] = queue
                 cpu.x[0] = queue
             }
+        case "_dispatch_queue_attr_make_initially_inactive":
+            let attr = try make("OS_dispatch_queue_attr")
+            attributes[attr] = attributes[id] ?? [:]
+            if image.imports[id] == "__dispatch_queue_attr_concurrent" { attributes[attr]?["flags"] = 1 }
+            attributes[attr]?["inactive"] = 1
+            cpu.x[0] = attr
         case "_dispatch_queue_attr_make_with_qos_class","_dispatch_queue_attr_make_with_autorelease_frequency":
             let attr = try make("OS_dispatch_queue_attr")
             attributes[attr] = attributes[id] ?? [:]
@@ -2734,6 +2751,24 @@ final class UIKitGuest {
                 if let block = attributes[id]?["cancel"] { try enqueueCallback(block,argument:0) }
             }
         case "_dispatch_resume","_dispatch_suspend","_dispatch_activate":
+            if queues[id] != nil, objects[id] == "OS_dispatch_queue" {
+                // Suspending a queue holds future submissions, including work
+                // targeting it through another queue. Running jobs keep their turn.
+                if globalsByPriority.values.contains(id) { return }
+                let count = attributes[id]?["suspendCount"] ?? 0
+                switch symbol {
+                case "_dispatch_suspend":
+                    guard count < Int.max else { throw Stop("キューの停止回数上限") }
+                    attributes[id,default:[:]]["suspendCount"] = count+1
+                case "_dispatch_resume" where count > 0:
+                    attributes[id]?["suspendCount"] = count-1
+                case "_dispatch_activate": attributes[id]?["inactive"] = nil
+                default:
+                    guard attributes[id]?["inactive"] == 1 else { throw Stop("キューの再開回数超過") }
+                    attributes[id]?["inactive"] = nil
+                }
+                return
+            }
             guard pressureSources.contains(id) || timerSources.contains(id), let depth = attributes[id]?["depth"] else { throw Stop("不明なイベントソース") }
             let next = depth + (symbol == "_dispatch_suspend" ? 1 : -1)
             guard next >= 0 else { throw Stop("イベントソースの再開回数超過") }
@@ -2817,6 +2852,7 @@ final class UIKitGuest {
             guard entry != 0 else { throw Stop("無効な反復処理") }
             let previous = currentQueue, label = currentQueueLabel
             defer { currentQueue = previous; currentQueueLabel = label }
+            if queue != 0 { try requireActiveDispatchPath(queue) }
             if let name = queues[queue], queue != 0 {
                 currentQueue = queue
                 currentQueueLabel = name
@@ -2824,6 +2860,7 @@ final class UIKitGuest {
             for index in 0..<id { try runBlockHelper(entry,context,index) }
         case "_dispatch_sync","_dispatch_barrier_sync":
             guard queues[id] != nil else { throw Stop("未対応の同期キュー") }
+            try requireActiveDispatchPath(id)
             let block = cpu.x[1]
             let entry = try cpu.read(block &+ 16,8)
             guard entry != 0 else { throw Stop("無効な同期ブロック") }
@@ -4051,11 +4088,14 @@ final class UIKitGuest {
         return try finishInteraction()
     }
     func finishInteraction() throws -> Frame {
-        try drainBlocks()
+        let previous = navigation.current
+        try drainBlocks(beforeDisplay:true,interactive:true)
         try notifyRunLoop(4)
         try updateController()
         try notifyRunLoop(32)
-        try drainBlocks()
+        // Publish a transition before executing unrelated pending work.
+        // Its completion remains queued and drives the next session turn.
+        if previous == navigation.current { try drainBlocks(beforeDisplay:true) }
         cpu.x[0] = 0
         return try snapshot()
     }
@@ -4103,11 +4143,12 @@ actor GuestSession {
         let now = Date().timeIntervalSinceReferenceDate
         guard runtime.workIsDue(now:now) else { return nil }
         return try perform { runtime in
+            let previous = runtime.navigation.current
             try runtime.notifyRunLoop(4)
-            try runtime.drainBlocks()
+            try runtime.drainBlocks(beforeDisplay:true)
             try runtime.updateController()
             try runtime.notifyRunLoop(32)
-            try runtime.drainBlocks()
+            if previous == runtime.navigation.current { try runtime.drainBlocks(beforeDisplay:true) }
             return try runtime.snapshot()
         }
     }

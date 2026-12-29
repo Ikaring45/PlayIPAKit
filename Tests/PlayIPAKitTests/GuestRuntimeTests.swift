@@ -550,6 +550,35 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.collection.pendingNotifications,["a":pending])
     }
 
+    func testCopyingWeakPointersPreservesHolesButDoesNotRetainObjects() throws {
+        let g = try guest(), kind = "NSPointerArray", ref = try g.make("NSObject")
+        g.ui.nativeCounts[ref] = 1
+        XCTAssertTrue(try g.foundation("weakObjectsPointerArray",0,kind,0))
+        let source = g.cpu.x[0]
+        XCTAssertTrue(try g.foundation("addPointer:",source,kind,0))
+        XCTAssertTrue(try g.foundation("addPointer:",source,kind,ref))
+        let generation = try g.cpu.read(source+128,8)
+        for selector in ["copy","copyWithZone:"] {
+            g.cpu.x[0] = source
+            g.cpu.x[2] = 0
+            try g.dispatch("_objc_msgSend$"+selector)
+            let copy = g.cpu.x[0]
+            XCTAssertNotEqual(copy,source)
+            XCTAssertEqual(g.type(copy),kind)
+            XCTAssertEqual(try g.cpu.read(source+128,8),generation)
+            XCTAssertEqual(g.collection.weakPointerArrays[copy],[0,ref])
+            XCTAssertTrue(try g.foundation("removePointerAtIndex:",copy,kind,0))
+            XCTAssertEqual(g.collection.weakPointerArrays[source],[0,ref])
+            XCTAssertTrue(try g.foundation("pointerAtIndex:",copy,kind,0))
+            XCTAssertEqual(g.cpu.x[0],ref)
+            XCTAssertEqual(g.ui.nativeCounts[ref],1)
+            g.ui.updateNativeCount(ref,by:-1)
+            XCTAssertTrue(try g.foundation("pointerAtIndex:",copy,kind,0))
+            XCTAssertEqual(g.cpu.x[0],0)
+            g.ui.nativeCounts[ref] = 1
+        }
+    }
+
     func testWeakPointerSlotsSurviveUntilCompaction() throws {
         let g = try guest(), cpu = g.cpu, kind = "NSPointerArray"
         XCTAssertTrue(try g.foundation("weakObjectsPointerArray",0,kind,0))

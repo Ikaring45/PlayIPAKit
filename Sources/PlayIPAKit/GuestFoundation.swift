@@ -1400,6 +1400,12 @@ extension UIKitGuest {
                 return id
             }
             switch selector {
+            case "copy","copyWithZone:":
+                try charge(slots.count)
+                let copy = try make(kind)
+                collection.weakPointerArrays[copy] = slots
+                cpu.x[0] = copy
+                return true
             case "countByEnumeratingWithState:objects:count:":
                 // NSFastEnumeration includes nil slots, unlike allObjects.
                 let start = try cpu.read(arg,8)

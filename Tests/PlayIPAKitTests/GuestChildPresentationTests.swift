@@ -76,6 +76,24 @@ final class GuestChildPresentationTests:XCTestCase {
         XCTAssertEqual(try g.presentationFront(root).controller,modal)
     }
 
+    func testInteractionPublishesNewControllerBeforeQueuedWork() async throws {
+        let (g,_,_,child,_,modal) = try fixture()
+        let counters = try g.cpu.reserve(16)
+        try g.enqueueMainCompletion(block(g,counters))
+        try send(g,child,"presentViewController:animated:completion:",modal,1,block(g,counters+8))
+        let first = try g.finishInteraction()
+        XCTAssertEqual(g.navigation.current,modal)
+        XCTAssertEqual(first.screen?.depth,1)
+        XCTAssertTrue(first.timedWork)
+        XCTAssertEqual(try g.cpu.read(counters,8),0)
+        XCTAssertEqual(try g.cpu.read(counters+8,8),0)
+        let session = GuestSession(g)
+        let next = try await session.advanceIfDue()
+        XCTAssertNotNil(next)
+        XCTAssertEqual(try g.cpu.read(counters,8),1)
+        XCTAssertEqual(try g.cpu.read(counters+8,8),1)
+    }
+
     func testModalWindowAndCompletionsFollowCommittedTransitionsOnce() throws {
         let (g,root,_,child,_,modal) = try fixture()
         let counters = try g.cpu.reserve(16), show = try block(g,counters)

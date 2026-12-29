@@ -1124,6 +1124,28 @@ final class GuestCPU {
                 else { value = Double(UInt(bitPattern:a & mask)) }
                 fp[d] = Int(truncatingIfNeeded:value.bitPattern)
                 fpHigh[d] = 0
+            // Vector FRINTN, FRINTP, FRINTM and FRINTZ.
+            case _ where op & 0xbf3fec00 == 0x0e218800:
+                let doubles = op & 0x400000 != 0, wide = op & 0x40000000 != 0
+                guard wide || !doubles else { throw Stop("不正な SIMD 丸め幅") }
+                let rule:FloatingPointRoundingRule
+                switch op & 0x801000 {
+                case 0: rule = .toNearestOrEven
+                case 0x800000: rule = .up
+                case 0x1000: rule = .down
+                default: rule = .towardZero
+                }
+                func roundedLanes(_ word:Int) -> Int {
+                    if doubles {
+                        let value = Double(bitPattern:UInt64(truncatingIfNeeded:word))
+                        return Int(truncatingIfNeeded:value.rounded(rule).bitPattern)
+                    }
+                    let lo = Float(bitPattern:UInt32(truncatingIfNeeded:word))
+                    let hi = Float(bitPattern:UInt32(truncatingIfNeeded:word >> 32))
+                    return Int(lo.rounded(rule).bitPattern) | (Int(hi.rounded(rule).bitPattern) << 32)
+                }
+                fp[d] = roundedLanes(fp[n])
+                fpHigh[d] = wide ? roundedLanes(fpHigh[n]) : 0
             // AdvSIMD scalar SCVTF / UCVTF use the low integer lane of Vn.
             case _ where op & 0xdfbffc00 == 0x5e21d800:
                 let unsigned = op & 0x20000000 != 0

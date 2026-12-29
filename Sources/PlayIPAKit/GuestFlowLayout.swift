@@ -61,6 +61,14 @@ extension UIKitGuest {
     }
 
     func scrollMessage(_ selector:String,_ view:Int,_ arg:Int) throws -> Bool {
+        if selector == "setDelegate:" {
+            attributes[view,default:[:]]["delegate"] = arg == 0 ? nil : arg
+            return true
+        }
+        if selector == "delegate" {
+            cpu.x[0] = attributes[view]?["delegate"] ?? 0
+            return true
+        }
         if selector == "setContentOffset:animated:" {
             return try scrollMessage("setContentOffset:",view,arg)
         }
@@ -160,10 +168,10 @@ extension UIKitGuest {
                 throw Stop("再利用ビューの登録上限")
             }
             attributes[view,default:[:]][key] = arg == 0 ? nil : arg
-        case "setDelegate:", "setDataSource:", "setPrefetchDataSource:", "setDragDelegate:", "setDropDelegate:":
+        case "setDataSource:", "setPrefetchDataSource:", "setDragDelegate:", "setDropDelegate:":
             let key = selector.dropFirst(3).prefix(1).lowercased() + selector.dropFirst(4).dropLast()
             attributes[view,default:[:]][key] = arg == 0 ? nil : arg
-        case "collectionViewLayout", "delegate", "dataSource", "prefetchDataSource", "dragDelegate", "dropDelegate":
+        case "collectionViewLayout", "dataSource", "prefetchDataSource", "dragDelegate", "dropDelegate":
             cpu.x[0] = attributes[view]?[selector] ?? 0
         default: return false
         }

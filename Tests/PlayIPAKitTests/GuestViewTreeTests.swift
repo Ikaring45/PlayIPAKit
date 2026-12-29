@@ -14,6 +14,20 @@ final class GuestViewTreeTests: XCTestCase {
         try send(g,view,"setFrame:")
     }
 
+    func testSetAndClearScrollDelegateOnBaseAndSubclasses() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let owner = try g.make("UIViewController")
+        for kind in ["UIScrollView","UITableView","UICollectionView"] {
+            let view = try g.make(kind)
+            try send(g,view,"setDelegate:",owner)
+            try send(g,view,"delegate")
+            XCTAssertEqual(g.cpu.x[0],owner)
+            try send(g,view,"setDelegate:",0)
+            try send(g,view,"delegate")
+            XCTAssertEqual(g.cpu.x[0],0)
+        }
+    }
+
     func testTitleAndImageInsetsStayIndependent() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let button = try g.make("UIButton")

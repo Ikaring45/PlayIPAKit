@@ -661,6 +661,33 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertTrue(Double(bitPattern:UInt64(truncatingIfNeeded:try g.cpu.read(out,8))).isNaN)
     }
 
+    func testAdvSIMDVectorRoundingForLayout() throws {
+        var data = Data(count:32)
+        // frintm v0.2s, v0.2s; frintm v1.4s, v2.4s; frintp v3.2d, v4.2d
+        // frintn v5.2s, v2.2s; frintz v6.2s, v2.2s; ret
+        for var word:UInt32 in [0x0e219800,0x4e219841,0x4ee18883,0x0e218845,0x0ea19846,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        g.image.segments.append((4096,32,24))
+        func pair(_ a:Float,_ b:Float) -> Int { Int(a.bitPattern) | (Int(b.bitPattern)<<32) }
+        cpu.fp[0] = pair(3.99,-0.01)
+        cpu.fpHigh[0] = -1
+        cpu.fp[2] = pair(2.5,-3.5)
+        cpu.fpHigh[2] = pair(0.5,-7.2)
+        cpu.fp[4] = Int(1.3.bitPattern)
+        cpu.fpHigh[4] = Int(truncatingIfNeeded:(-6.3).bitPattern)
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[0],pair(3,-1))
+        XCTAssertEqual(cpu.fpHigh[0],0)
+        XCTAssertEqual(cpu.fp[1],pair(2,-4))
+        XCTAssertEqual(cpu.fpHigh[1],pair(0,-8))
+        XCTAssertEqual(cpu.fp[3],Int(2.0.bitPattern))
+        XCTAssertEqual(cpu.fpHigh[3],Int(truncatingIfNeeded:(-6.0).bitPattern))
+        XCTAssertEqual(cpu.fp[5],pair(2,-4))
+        XCTAssertEqual(cpu.fp[6],pair(2,-3))
+    }
+
     func testAdvSIMDScalarIntegerToFloat() throws {
         var data = Data(count:32)
         // ucvtf d0,d11; scvtf d1,d11; ucvtf s2,s12; scvtf s3,s12; ret

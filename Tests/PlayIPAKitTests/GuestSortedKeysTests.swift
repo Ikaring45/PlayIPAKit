@@ -3,6 +3,40 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestSortedKeysTests: XCTestCase {
+    func testDictionaryKeyPredicatesUseOriginalKeysAndHonorStop() throws {
+        // The first block accepts the value captured in its context. The
+        // second accepts one key and writes through the guest BOOL *stop.
+        let words:[UInt32] = [0xf9401008,0xeb02011f,0x1a9f17e0,0xd65f03c0,
+                              0x52800020,0x39000060,0xd65f03c0]
+        var data = Data(count:32)
+        for op in words { withUnsafeBytes(of:op.littleEndian) { data.append(contentsOf:$0) } }
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        g.image.sections["__text"] = (4096,28)
+        g.image.segments.append((4096,32,28))
+        let block = try cpu.reserve(40), match = try g.make("NSObject")
+        try cpu.write(block+32,match,8)
+        let first = try g.modelText("first"), second = try g.modelText("second")
+        let selector = "keysOfEntriesWithOptions:passingTest:"
+        for kind in ["NSDictionary","NSMutableDictionary"] {
+            let table = try g.make(kind)
+            g.collection.dictionaries[table] = ["sfirst":match,"ssecond":try g.make("NSObject")]
+            g.originalKeys[table] = ["sfirst":first,"ssecond":second]
+            try cpu.write(block+16,4096,8)
+            XCTAssertTrue(try g.foundation("keysOfEntriesPassingTest:",table,kind,block))
+            XCTAssertEqual(g.type(cpu.x[0]),"NSSet")
+            XCTAssertEqual(g.collection.arrays[cpu.x[0]],[first])
+            try cpu.write(block+16,4112,8)
+            cpu.x[3] = block
+            XCTAssertTrue(try g.foundation(selector,table,kind,2))
+            XCTAssertEqual(g.collection.arrays[cpu.x[0]],[second])
+            XCTAssertThrowsError(try g.foundation(selector,table,kind,4))
+            XCTAssertThrowsError(try g.foundation("keysOfEntriesPassingTest:",table,kind,0))
+            g.collection.dictionaries[table] = [:]
+            XCTAssertTrue(try g.foundation("keysOfEntriesPassingTest:",table,kind,block))
+            XCTAssertEqual(g.collection.arrays[cpu.x[0]],[])
+        }
+    }
+
     func testDirectoryURLsListOnlyDirectChildrenAndRespectHiddenOption() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let folder = "/App/Library/Cache", sibling = folder + "Old"

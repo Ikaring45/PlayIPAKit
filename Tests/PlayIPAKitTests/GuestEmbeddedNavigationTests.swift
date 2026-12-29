@@ -143,6 +143,26 @@ final class GuestEmbeddedNavigationTests: XCTestCase {
         XCTAssertEqual(g.attributes[content]?["layoutDirty"],1)
     }
 
+    func testViewColorsCompareComponentsAndNamesWithoutRunningProviders() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let first = try g.make("UIColor"), second = try g.make("UIColor")
+        let cg = try g.make("CGColor")
+        for color in [first,second,cg] { g.collection.rgba[color] = [0.1,0.2,0.3,0.4] }
+        XCTAssertEqual(try send(g,first,"isEqual:",second),1)
+        XCTAssertEqual(try send(g,first,"hash"),try send(g,second,"hash"))
+        XCTAssertEqual(try send(g,first,"isEqual:",cg),0)
+        g.collection.rgba[second]?[3] = 1
+        XCTAssertEqual(try send(g,first,"isEqual:",second),0)
+        let named = try g.make("systemBlueColor"), alias = try g.make("systemBlueColor")
+        g.namedColors.formUnion([named,alias])
+        XCTAssertEqual(try send(g,named,"isEqual:",alias),1)
+        XCTAssertEqual(try send(g,named,"hash"),try send(g,alias,"hash"))
+        for color in [first,second] { g.attributes[color] = ["provider":4096,"context":8192] }
+        XCTAssertEqual(try send(g,first,"isEqual:",first),1)
+        XCTAssertEqual(try send(g,first,"isEqual:",second),0)
+        XCTAssertEqual(try send(g,first,"hash"),first)
+    }
+
     func testNextResponderFollowsTheLoadedViewAndReleasesThePreviousOne() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let window = try g.make("UIWindow"), owner = try g.make("UIViewController")

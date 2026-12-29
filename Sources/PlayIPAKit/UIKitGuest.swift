@@ -1020,7 +1020,9 @@ final class UIKitGuest {
                 "getDeliveredNotificationsWithCompletionHandler:", "getPendingNotificationRequestsWithCompletionHandler:",
                 "removeAllDeliveredNotifications", "removeAllPendingNotificationRequests",
                 "removeDeliveredNotificationsWithIdentifiers:", "removePendingNotificationRequestsWithIdentifiers:"].contains(selector) { return true }
-            if ["NSDictionary","NSMutableDictionary"].contains(base), selector == "keysSortedByValueUsingSelector:" { return true }
+            if ["NSDictionary","NSMutableDictionary"].contains(base),
+               ["keysSortedByValueUsingSelector:","keysOfEntriesPassingTest:",
+                "keysOfEntriesWithOptions:passingTest:"].contains(selector) { return true }
         }
         if type(id) == "NSNumber", instance || image.imports[id] == nil {
             if ["charValue","unsignedCharValue","shortValue","unsignedShortValue",

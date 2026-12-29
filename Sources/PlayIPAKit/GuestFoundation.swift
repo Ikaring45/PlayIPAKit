@@ -238,6 +238,20 @@ extension UIKitGuest {
         if kind.hasPrefix("NSManaged") || kind.hasPrefix("NSPersistent") || kind == "NSFetchRequest" || kind == "NSEntityDescription" {
             if try managedMessage(selector,object,kind,arg) { return true }
         }
+        if selector == "isEqual:" || selector == "hash", kind == "UIColor" || namedColors.contains(object) {
+            // Keep dynamic providers opaque. Comparing them must not execute
+            // guest code or change the hash when the trait collection changes.
+            if namedColors.contains(object) {
+                let name = type(object)
+                cpu.x[0] = selector == "hash" ? name.hashValue : (namedColors.contains(arg) && name == type(arg) ? 1 : 0)
+            } else if let rgba = collection.rgba[object], attributes[object]?["provider"] == nil {
+                let same = type(arg) != "CGColor" && attributes[arg]?["provider"] == nil && collection.rgba[arg] == rgba
+                cpu.x[0] = selector == "hash" ? rgba.hashValue : (same ? 1 : 0)
+            } else {
+                cpu.x[0] = selector == "hash" ? object : (object == arg ? 1 : 0)
+            }
+            return true
+        }
         if kind == "UNUserNotificationCenter" || kind == "UNNotificationSettings" {
             if try notificationSettingsCall(selector,object,kind,arg) { return true }
         }
@@ -3114,7 +3128,9 @@ extension UIKitGuest {
             let result = try make(kind)
             collection.dictionaries[result] = [:]
             cpu.x[0] = result
-        case ("NSDictionary","enumerateKeysAndObjectsUsingBlock:"), ("NSMutableDictionary","enumerateKeysAndObjectsUsingBlock:"),
+        case ("NSDictionary","keysOfEntriesPassingTest:"), ("NSMutableDictionary","keysOfEntriesPassingTest:"),
+             ("NSDictionary","keysOfEntriesWithOptions:passingTest:"), ("NSMutableDictionary","keysOfEntriesWithOptions:passingTest:"),
+             ("NSDictionary","enumerateKeysAndObjectsUsingBlock:"), ("NSMutableDictionary","enumerateKeysAndObjectsUsingBlock:"),
              ("NSDictionary","enumerateKeysAndObjectsWithOptions:usingBlock:"), ("NSMutableDictionary","enumerateKeysAndObjectsWithOptions:usingBlock:"),
              ("NSArray","enumerateObjectsUsingBlock:"), ("NSMutableArray","enumerateObjectsUsingBlock:"),
              ("NSArray","enumerateObjectsWithOptions:usingBlock:"), ("NSMutableArray","enumerateObjectsWithOptions:usingBlock:"),
@@ -3205,13 +3221,19 @@ extension UIKitGuest {
                     return true
                 }
             } else { items = collection.arrays[object] ?? [] }
-            if selector.hasPrefix("enumerate") {
+            let filtering = selector.hasPrefix("keysOfEntries")
+            if filtering || selector.hasPrefix("enumerate") {
                 let options = selector.contains("WithOptions:") ? arg : 0
                 let block = selector.contains("WithOptions:") ? second : arg
                 guard options & ~3 == 0, block != 0, items.count <= 16384 else { throw Stop("列挙条件または要素数の上限") }
                 let entry = try cpu.read(block &+ 16,8), stop = try cpu.reserve(1)
                 try cpu.write(stop,0,1)
                 let dict = collection.dictionaries[object]
+                var matches = [Int]()
+                if filtering {
+                    guard entry != 0 else { throw Stop("辞書の判定ブロックが不正です") }
+                    try charge(items.count)
+                }
                 let unordered = kind == "NSSet" || kind == "NSMutableSet" || kind == "NSCountedSet"
                 for i in items.indices {
                     let index = !unordered && options & 2 != 0 ? items.count-1-i : i
@@ -3222,8 +3244,16 @@ extension UIKitGuest {
                         value = objectValue
                     }
                     if unordered { try runBlockHelper(entry,block,item,stop) }
-                    else { try runBlockHelper(entry,block,item,value,stop) }
+                    else {
+                        let result = try runBlockHelper(entry,block,item,value,stop)
+                        if filtering && result & 0xff != 0 { matches.append(item) }
+                    }
                     if try cpu.read(stop,1) != 0 { break }
+                }
+                if filtering {
+                    let set = try make("NSSet")
+                    collection.arrays[set] = matches
+                    cpu.x[0] = set
                 }
                 return true
             }

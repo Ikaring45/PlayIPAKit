@@ -146,9 +146,12 @@ extension UIKitGuest {
             if let previous, previous != arg, attributes[previous]?["superview"] == view { detachView(previous) }
             attributes[view,default:[:]]["backgroundView"] = arg == 0 ? nil : arg
         case "willMoveToWindow:", "didMoveToWindow": break
+        case "performBatchUpdates:completion:", "insertSections:", "insertItemsAtIndexPaths:":
+            try collectionBatchMessage(selector,view,arg)
         case "reloadData", "dequeueReusableCellWithReuseIdentifier:forIndexPath:",
              "cellForItemAtIndexPath:", "indexPathForCell:", "visibleCells", "indexPathsForVisibleItems",
              "numberOfSections", "numberOfItemsInSection:":
+            if selector == "reloadData" { attributes[view]?["batchAwaitingDisplay"] = nil }
             try collectionCellsMessage(selector,view,arg)
         case "initWithFrame:collectionViewLayout:", "setCollectionViewLayout:":
             guard objects[arg] != nil, arg != view,
@@ -190,6 +193,7 @@ extension UIKitGuest {
                 // after the guest has had a chance to register its cell types.
                 attributes[view,default:[:]]["pendingInitialReload"] = arg == 0 ? nil : arg
                 attributes[view]?["pendingVisibleReload"] = nil
+                attributes[view]?["batchAwaitingDisplay"] = nil
                 attributes[view]?["layoutDirty"] = 1
             }
             attributes[view,default:[:]][key] = arg == 0 ? nil : arg

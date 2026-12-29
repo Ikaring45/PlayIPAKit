@@ -163,7 +163,9 @@ extension UIKitGuest {
                 try loadInitialGuestCells(id)
             }
             if !isLayer, !constraintsOnly, let source = attributes[id]?["pendingVisibleReload"],
-               let frame = viewFrames[id], frame[2] > 0, frame[3] > 0, attributes[id]?["reloading"] == nil {
+               let frame = viewFrames[id], frame[2] > 0, frame[3] > 0, attributes[id]?["reloading"] == nil,
+               try attributes[id]?["batchAwaitingDisplay"] == nil || collectionVisibleBounds(id) != nil {
+                attributes[id]?["batchAwaitingDisplay"] = nil
                 attributes[id]?["pendingVisibleReload"] = nil
                 if attributes[id]?["dataSource"] == source {
                     let cmd = cpu.x[1]

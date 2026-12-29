@@ -120,7 +120,7 @@ extension UIKitGuest {
         try collectionVisibleBounds(view) != nil
     }
 
-    private func collectionVisibleBounds(_ view:Int) throws -> [Double]? {
+    func collectionVisibleBounds(_ view:Int) throws -> [Double]? {
         guard visible != 0, attributes[visible]?["setHidden:"] != 1,
               let installed = attributes[visible]?["setRootViewController:"] else { return nil }
         var stack = navigation
@@ -177,11 +177,11 @@ extension UIKitGuest {
         try send("didMoveToWindow",0)
     }
 
-    private typealias CollectionCallback = (receiver:Int,selector:Int,entry:Int)
+    typealias CollectionCallback = (receiver:Int,selector:Int,entry:Int)
 
     // Some data sources forward selected messages to an interceptor. Resolve
     // each callback independently and preserve the actual guest receiver.
-    private func collectionCallback(_ source:Int,_ view:Int,_ name:String) throws -> CollectionCallback? {
+    func collectionCallback(_ source:Int,_ view:Int,_ name:String) throws -> CollectionCallback? {
         let saved = cpu.x[1]
         defer { cpu.x[1] = saved }
         var receiver = source, visited = Set<Int>(), selector = 0

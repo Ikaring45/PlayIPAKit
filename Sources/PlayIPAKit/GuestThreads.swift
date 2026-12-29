@@ -193,8 +193,8 @@ extension UIKitGuest {
             // worker retains its queue and stack until the actual return.
             if thread.dispatchBlock == nil {
                 cpu.nextThreadTick = cpu.steps + 2048
-            } else if let deadline = frameDeadline {
-                cpu.nextThreadTick = cpu.interpreterDepth == 0 && deadline > cpu.steps ? deadline : cpu.steps + 2048
+            } else if cpu.interpreterDepth == 0, let deadline = frameDeadline {
+                cpu.nextThreadTick = deadline > cpu.steps ? deadline : cpu.steps + 2048
             } else {
                 cpu.nextThreadTick = Int.max
             }
@@ -202,6 +202,15 @@ extension UIKitGuest {
             var failure:Error?
             do {
                 try cpu.resume(worker:true,call:dispatch)
+                // A nested synchronous callback cannot park its Swift stack
+                // to wait on a preempted dispatch worker. Give the owner of
+                // an unfair lock short extensions to finish its critical
+                // section. Never skip explicit waits or reset the event cap.
+                while thread.dispatchBlock != nil, cpu.pc != 0, thread.wait == nil,
+                      locks.contains(where:{ scheduler.mutexOwner[$0] == handle }) {
+                    cpu.nextThreadTick = cpu.steps + 2048
+                    try cpu.resume(worker:true,call:dispatch)
+                }
                 if cpu.pc == 0 && thread.wait == nil {
                     thread.result = cpu.x[0]
                     if let block = thread.dispatchBlock { try dispatchCompleted(block) }

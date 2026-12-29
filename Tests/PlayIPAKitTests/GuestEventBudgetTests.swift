@@ -74,6 +74,65 @@ final class GuestEventBudgetTests: XCTestCase {
         XCTAssertEqual(g.pendingWorkCount,0)
     }
 
+    func testFrameBoundaryInsideDispatchLockFinishesCriticalSection() throws {
+        // Save the block's captured lock in x19, lock and unlock it, return.
+        let g = try guest([
+            0xa9bf7bf3,0xf9401013,0xaa1303e0,0x94000005,
+            0xaa1303e0,0x94000004,0xa8c17bf3,0xd65f03c0
+        ])
+        let cpu = g.cpu, lock = try cpu.reserve(16)
+        g.image.imports[entry+32] = "_os_unfair_lock_lock"
+        g.image.imports[entry+36] = "_os_unfair_lock_unlock"
+        g.appMain = true
+        g.visible = try g.make("UIWindow")
+        g.navigation.current = try g.make("UIViewController")
+        cpu.x[0] = 0
+        cpu.x[1] = 0
+        try g.dispatch("_dispatch_queue_create")
+        cpu.x[1] = try block(g,entry,[lock])
+        try g.dispatch("_dispatch_async")
+        // The fifth instruction enters the critical section.
+        cpu.steps = cpu.executionLimit/2 - 5
+        try g.drainBlocks()
+        XCTAssertGreaterThan(cpu.steps,cpu.executionLimit/2)
+        XCTAssertTrue(g.shouldPresentEvent)
+        XCTAssertTrue(g.scheduler.workers.isEmpty)
+        XCTAssertNil(g.scheduler.mutexOwner[lock])
+        XCTAssertFalse(g.locks.contains(lock))
+        XCTAssertEqual(cpu.eventStart,0)
+    }
+
+    func testConditionWaitCanResumeASignallerThatAlreadyLeftItsQueue() throws {
+        // Save x19 and LR, lock the captured condition and release it with 1.
+        let g = try guest([
+            0xa9bf7bf3,0xf9401013,0xaa1303e0,0x94000005,
+            0xaa1303e0,0xd2800022,0xa8c17bf3,0x14000002
+        ])
+        let cpu = g.cpu, lock = try g.make("NSConditionLock")
+        g.attributes[lock] = ["condition":0]
+        g.image.imports[entry+32] = "_objc_msgSend$lock"
+        g.image.imports[entry+36] = "_objc_msgSend$unlockWithCondition:"
+        g.appMain = true
+        g.visible = try g.make("UIWindow")
+        g.navigation.current = try g.make("UIViewController")
+        cpu.x[0] = 0
+        cpu.x[1] = 0
+        try g.dispatch("_dispatch_queue_create")
+        cpu.x[1] = try block(g,entry,[lock])
+        try g.dispatch("_dispatch_async")
+        cpu.steps = cpu.executionLimit/2 - 2
+        try g.drainBlocks()
+        XCTAssertTrue(g.shouldPresentEvent)
+        XCTAssertEqual(g.pendingWorkCount,0)
+        XCTAssertEqual(g.scheduler.order.count,1)
+        XCTAssertEqual(g.attributes[lock]?["condition"],0)
+        try cpu.beginUIEvent()
+        XCTAssertTrue(try g.foundation("lockWhenCondition:",lock,"NSConditionLock",1))
+        XCTAssertEqual(g.attributes[lock]?["condition"],1)
+        XCTAssertEqual(g.attributes[lock]?["held"],1)
+        XCTAssertTrue(g.scheduler.workers.isEmpty)
+    }
+
     func testHostEventRenewsTheBudgetWithoutResettingLifetimeSteps() throws {
         let g = try guest([0xd65f03c0]) // ret
         let cpu = g.cpu

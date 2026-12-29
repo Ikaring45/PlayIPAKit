@@ -162,6 +162,10 @@ final class GuestCPU {
         handleLimit = extended ? 196608 : (large ? 98304 : 8192)
         allocationLimit = large ? 262144 : 65536
         heapLimit = extended ? 128<<20 : (large ? 64<<20 : 16<<20)
+        // Account for local copies and zero fills across the whole session.
+        // An extended arena can process up to its own size. This does not
+        // affect HTTP, any per-call limit or the budget for other guests.
+        if extended { remainingTransfer = heapLimit }
         x[31] = low + stack.count - 256
     }
     var reservation:(address:Int,size:Int)?

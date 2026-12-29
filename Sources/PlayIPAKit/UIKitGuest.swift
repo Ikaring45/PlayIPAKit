@@ -728,7 +728,11 @@ final class UIKitGuest {
     // Yield to the oldest eligible callback without re-entering a paused
     // serial queue. A main-thread waiter cannot run its own main queue.
     func cooperateUntilSignalled(_ object:Int,condition:Int) throws {
-        try cooperate { (attributes[object]?["condition"] ?? 0) == condition }
+        // The signalling block may have already left the queue and be
+        // waiting for a worker turn following a frame boundary.
+        try waitOnMain {
+            attributes[object]?["held"] != 1 && (attributes[object]?["condition"] ?? 0) == condition
+        }
     }
 
     func cooperate(until done:() -> Bool) throws {

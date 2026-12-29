@@ -381,6 +381,10 @@ extension UIKitGuest {
             cpu.x[0] = cls
             cpu.x[1] = 0 // MetadataState.complete
         case "_swift_getTypeByMangledNameInContext2", "_swift_getTypeByMangledNameInContext","_swift_getTypeByMangledNameInContextInMetadataState":
+            if let target = try taskClassArrayType(x[0],length:x[1]) {
+                cpu.x[0] = target
+                return true
+            }
             if let target = try taskDictionaryType(x[0],length:x[1]) {
                 cpu.x[0] = target
                 return true

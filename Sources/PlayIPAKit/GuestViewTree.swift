@@ -344,6 +344,13 @@ extension UIKitGuest {
             guard value.isFinite && value >= 0 else { throw Stop("長押しの設定値が不正です") }
             let key = selector == "setMinimumPressDuration:" ? "minimumPressDuration" : "allowableMovement"
             attributes[id,default:[:]][key] = cpu.fp[0]
+        case "setDirection:","direction":
+            guard try inheritsSuffix(type(id),"UISwipeGestureRecognizer") else { return false }
+            if selector == "direction" { cpu.x[0] = attributes[id]?["swipeDirection"] ?? 1 }
+            else {
+                guard arg & ~15 == 0 else { throw Stop("スワイプ方向が不正です") }
+                attributes[id,default:[:]]["swipeDirection"] = arg
+            }
         case "setNumberOfTouchesRequired:","setNumberOfTapsRequired:":
             guard arg >= 0 else { throw Stop("タッチ数の範囲外") }
             attributes[id,default:[:]][selector] = arg

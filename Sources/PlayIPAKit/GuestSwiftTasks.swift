@@ -45,6 +45,8 @@ final class GuestSwiftTasks {
     var jobs = [Int:Job]()
     var active:Job?
     var dataDictionary = 0, checkedDictionary = 0
+    var classArrayTypes = [String:Int](), checkedClassArrayTypes = [String:Int]()
+    var classArrayResults = Set<Int>()
     var tokens = [Int:(handle:Int,bytes:Int,metadata:Int)]()
     static let checkedInit = "_$sScC12continuation8functionScCyxq_GSccyxq_G_SStcfC"
     static let checkedError = "_$sScC6resume8throwingyq_n_tF"
@@ -131,7 +133,47 @@ extension UIKitGuest {
         return storage+8
     }
 
+    // [Objective-C class] has one storage word, regardless of element count.
+    // Recognize only a complete array name or its nonthrowing continuation.
+    func taskClassArrayType(_ p:Int,length:Int) throws -> Int? {
+        guard (9...256).contains(length), p > 0, p <= Int.max-length,
+              let prefix = try? image.load(p,4) else { return nil }
+        let checked = prefix == 0x79436353 // ScCy
+        let start = checked ? p+4 : p, count = checked ? length-10 : length
+        guard count >= 9, (try? image.load(start,4)) == 0x53796153, // SayS
+              let raw = try? image.string(image.offset(start),limit:count),
+              raw.utf8.count == count, raw.hasPrefix("SaySo"), raw.hasSuffix("CG") else { return nil }
+        let body = raw.utf8.dropFirst(5).dropLast(2)
+        let digits = body.prefix { (48...57).contains($0) }
+        let nameBytes = body.dropFirst(digits.count)
+        guard !digits.isEmpty, digits.first != 48, !nameBytes.isEmpty,
+              Int(String(decoding:digits,as:UTF8.self)) == nameBytes.count,
+              nameBytes.allSatisfy({ $0 == 95 || (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) })
+        else { return nil }
+        if checked {
+            let suffix = start+count
+            guard (try? image.load(suffix,1)) == 2, (try? image.load(suffix+5,1)) == 71,
+                  let offset = try? image.load(suffix+1,4) else { return nil }
+            let delta = Int(Int32(truncatingIfNeeded:offset))
+            guard delta != 0, image.imports[(suffix+1) &+ delta] == "_$ss5NeverOMn" else { return nil }
+        }
+        if let result = checked ? swiftTasks.checkedClassArrayTypes[raw] : swiftTasks.classArrayTypes[raw] {
+            return result
+        }
+        let backing = try make(checked ? "Swift.CheckedContinuation.Type" : "Swift.ClassArray.Type")
+        try installReferenceTable(backing)
+        try cpu.write(backing+8,0x200,8)
+        if checked {
+            swiftTasks.checkedClassArrayTypes[raw] = backing+8
+        } else {
+            swiftTasks.classArrayTypes[raw] = backing+8
+            swiftTasks.classArrayResults.insert(backing+8)
+        }
+        return backing+8
+    }
+
     private func taskResultSize(_ metadata:Int) throws -> Int {
+        if swiftTasks.classArrayResults.contains(metadata) { return 8 }
         if metadata != 0 && metadata == swiftTasks.dataDictionary { return 8 }
         switch image.imports[metadata] {
         case "_$sytN": return 0

@@ -49,6 +49,20 @@ final class GuestGestureTapTests:XCTestCase {
         return (g,panel,parent,view,tap)
     }
 
+    func testSwipeDirectionIsIndependentOfTapRecognition() throws {
+        let (g,panel,_,view,tap) = try fixture()
+        let swipe = try g.make("UISwipeGestureRecognizer")
+        try send(g,swipe,"initWithTarget:action:",panel,g.registerSelector("didTap:"))
+        try send(g,view,"addGestureRecognizer:",swipe)
+        XCTAssertEqual(try send(g,swipe,"direction"),1)
+        try send(g,swipe,"setDirection:",4 | 8)
+        XCTAssertEqual(try send(g,swipe,"direction"),12)
+        XCTAssertThrowsError(try send(g,swipe,"setDirection:",16))
+        XCTAssertEqual(try send(g,swipe,"direction"),12)
+        XCTAssertThrowsError(try send(g,tap,"setDirection:",2))
+        XCTAssertFalse(try g.sendGuestTap(swipe))
+    }
+
     private func location(_ g:UIKitGuest,_ source:Int,_ view:Int) throws -> [Double] {
         try send(g,source,"locationInView:",view)
         return g.cpu.fp.prefix(2).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }

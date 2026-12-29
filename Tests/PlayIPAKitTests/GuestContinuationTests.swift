@@ -5,7 +5,7 @@ import XCTest
 final class GuestContinuationTests: XCTestCase {
     private let value = 0x123456789abcdef
 
-    private func start(early:Bool = false,checked:Bool = false,throwing:Bool = false) throws -> (UIKitGuest,Int,Int,Int) {
+    private func start(early:Bool = false,checked:Bool = false,throwing:Bool = false,objectArray:Bool = false) throws -> (UIKitGuest,Int,Int,Int) {
         let entry = 4096, descriptor = entry+256, voidSlot = 8192
         let nop:UInt32 = 0xd503201f
         var code:[UInt32] = [
@@ -42,6 +42,8 @@ final class GuestContinuationTests: XCTestCase {
         for (i,op) in code.enumerated() { word(i*4,op) }
         word(256,UInt32(truncatingIfNeeded:entry-descriptor))
         word(260,112)
+        let arrayName = Array("SaySo5EntryCG".utf8)
+        if objectArray { data.replaceSubrange(192..<(192+arrayName.count),with:arrayName) }
         let g = try UIKitGuest(MachImage(data))
         g.image.segments.append((entry,32,264))
         g.image.sections["__text"] = (entry,code.count*4)
@@ -57,7 +59,12 @@ final class GuestContinuationTests: XCTestCase {
             g.image.imports[entry+30*4] = GuestSwiftTasks.checkedInit
             g.image.imports[12288] = "_$sSbN"
             g.ui.errorExistential = try g.make("Swift.Error.Type")
-            try g.cpu.write(capture+56,12288,8)
+            if objectArray {
+                let meta = try XCTUnwrap(g.taskClassArrayType(entry+160,length:arrayName.count))
+                try g.cpu.write(capture+56,meta,8)
+            } else {
+                try g.cpu.write(capture+56,12288,8)
+            }
             try g.cpu.write(capture+64,g.ui.errorExistential,8)
         }
         g.cpu.x[0] = 0x1c00
@@ -98,6 +105,47 @@ final class GuestContinuationTests: XCTestCase {
         try g.drainBlocks()
         XCTAssertEqual(try cpu.read(out,8),73)
         XCTAssertEqual(g.pendingWorkCount,0)
+    }
+
+    func testCheckedArrayResumesWithOnlyTheStorageReference() throws {
+        let (g,capture,_,parent) = try start(checked:true,throwing:true,objectArray:true)
+        try g.drainBlocks()
+        let token = try g.cpu.read(capture+72,8)
+        let storage = try g.cpu.reserve(40)
+        try g.cpu.write(capture+80,storage,8)
+        try g.cpu.write(parent+96,77,8)
+        g.cpu.x[0] = capture+80
+        g.cpu.x[1] = token
+        g.cpu.x[2] = try g.cpu.read(capture+56,8)
+        g.cpu.x[3] = g.ui.errorExistential
+        try g.dispatch(GuestSwiftTasks.checkedResume)
+        XCTAssertEqual(try g.cpu.read(parent+88,8),storage)
+        XCTAssertEqual(try g.cpu.read(parent+96,8),77)
+        XCTAssertThrowsError(try g.dispatch(GuestSwiftTasks.checkedResume))
+        try g.drainBlocks()
+        XCTAssertEqual(try g.cpu.read(capture+32,8),storage)
+        XCTAssertEqual(try g.cpu.read(capture+40,8),1)
+    }
+
+    func testClassArrayContinuationMatchesOnlyCompleteNamesAndNever() throws {
+        let p = 4096
+        var data = Data(count:32+128)
+        var bytes = Array("ScCySaySo5EntryCG".utf8)
+        let delta = UInt8(64-bytes.count-1)
+        bytes += [2,delta,0,0,0,71]
+        data.replaceSubrange(32..<(32+bytes.count),with:bytes)
+        data.replaceSubrange(128..<141,with:"SaySo6EntryCG".utf8)
+        let g = try UIKitGuest(MachImage(data))
+        g.image.segments.append((p,32,128))
+        g.image.imports[p+64] = "_$ss5NeverOMn"
+        let checked = try XCTUnwrap(g.taskClassArrayType(p,length:bytes.count))
+        let array = try XCTUnwrap(g.taskClassArrayType(p+4,length:bytes.count-10))
+        XCTAssertNotEqual(checked,array)
+        XCTAssertEqual(try g.taskClassArrayType(p+4,length:bytes.count-10),array)
+        XCTAssertNil(try g.taskClassArrayType(p+4,length:bytes.count-9))
+        XCTAssertNil(try g.taskClassArrayType(p+96,length:13))
+        g.image.imports[p+64] = "_$ss5ErrorMp"
+        XCTAssertNil(try g.taskClassArrayType(p,length:bytes.count))
     }
 
     func testDictionaryContinuationRequiresDataAndErrorDescriptors() throws {

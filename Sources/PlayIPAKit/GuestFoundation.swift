@@ -3229,6 +3229,21 @@ extension UIKitGuest {
             attributes[object,default:[:]]["qos"] = arg
         case ("NSOperationQueue","qualityOfService"): cpu.x[0] = attributes[object]?["qos"] ?? 17
         case ("NSOperationQueue","operationCount"): cpu.x[0] = operationCount(object)
+        case ("NSBlockOperation","blockOperationWithBlock:"):
+            let operation = try make(kind)
+            let (entry,copy) = try copyGuestBlock(arg)
+            attributes[operation] = ["executionBlock":copy,"entry":entry]
+            cpu.x[0] = operation
+        case ("NSBlockOperation","setQueuePriority:"):
+            attributes[object,default:[:]]["priority"] = arg >= 8 ? 8 : arg >= 4 ? 4 : arg <= -8 ? -8 : arg <= -4 ? -4 : 0
+        case ("NSBlockOperation","queuePriority"): cpu.x[0] = attributes[object]?["priority"] ?? 0
+        case ("NSBlockOperation","cancel"): attributes[object,default:[:]]["cancelled"] = 1
+        case ("NSBlockOperation","isCancelled"): cpu.x[0] = attributes[object]?["cancelled"] ?? 0
+        case ("NSBlockOperation","isExecuting"): cpu.x[0] = attributes[object]?["executing"] ?? 0
+        case ("NSBlockOperation","isFinished"): cpu.x[0] = attributes[object]?["finished"] ?? 0
+        case ("NSOperationQueue","setSuspended:"): attributes[object,default:[:]]["suspended"] = arg & 1
+        case ("NSOperationQueue","isSuspended"): cpu.x[0] = attributes[object]?["suspended"] ?? 0
+        case ("NSOperationQueue","addOperation:"): try submitBlockOperation(arg,to:object)
         case ("NSOperationQueue","addOperationWithBlock:"): try enqueueOperation(arg,queue:object)
         // The guest viewport is 390 by 844 points at a fixed 3x scale.
         case ("UIView","setOverrideUserInterfaceStyle:"), ("UIWindow","setOverrideUserInterfaceStyle:"),

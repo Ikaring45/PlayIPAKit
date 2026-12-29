@@ -234,6 +234,41 @@ final class UIKitGuest {
         let route = operationRoute(queue,"guest.operation")
         pendingBlocks.append(.init(entry,copy,route.main,route.label,nil,argument,queue,releaseAfterCall:true,additional:additional,dispatchBlock:true))
     }
+    func submitBlockOperation(_ operation:Int,to queue:Int) throws {
+        guard objects[operation] == "NSBlockOperation", let state = attributes[operation],
+              let copy = state["executionBlock"], let entry = state["entry"],
+              state["submitted"] == nil else { throw Stop("操作が不正または登録済みです") }
+        guard pendingBlocks.count < 256 else { throw Stop("操作キューの上限") }
+        let route = operationRoute(queue,"guest.operation")
+        // Transfer the block's existing ownership to the work item.
+        var item = WorkItem(entry,copy,route.main,route.label,nil,nil,queue,releaseAfterCall:true,dispatchBlock:true)
+        item.operationID = operation
+        let priority = state["priority"] ?? 0
+        let index = pendingBlocks.firstIndex { existing in
+            existing.queue == queue && (attributes[existing.operationID]?["priority"] ?? 0) < priority
+        } ?? pendingBlocks.endIndex
+        pendingBlocks.insert(item,at:index)
+        attributes[operation]?["submitted"] = queue
+        attributes[operation]?["executionBlock"] = nil
+    }
+
+    private func beginBlockOperation(_ item:WorkItem) throws -> Bool {
+        let id = item.operationID
+        guard id != 0 else { return true }
+        if attributes[id]?["cancelled"] == 1 {
+            try releaseCopiedBlock(item.context)
+            attributes[id]?["finished"] = 1
+            return false
+        }
+        attributes[id]?["executing"] = 1
+        return true
+    }
+
+    private func finishBlockOperation(_ item:WorkItem) {
+        guard item.operationID != 0 else { return }
+        attributes[item.operationID]?["executing"] = nil
+        attributes[item.operationID]?["finished"] = 1
+    }
     var currentQueue = 0
     var queueSpecific = [Int:[Int:Int]]()
     var currentQueueLabel = "com.apple.main-thread"
@@ -362,6 +397,7 @@ final class UIKitGuest {
     }
     struct WorkItem {
         let dispatchBlock:Bool
+        var operationID = 0
         let entry:Int, context:Int, main:Bool, label:String
         let group:Int?, argument:Int?, queue:Int, releaseAfterCall:Bool
         let additional:(Int,Int)?
@@ -400,6 +436,7 @@ final class UIKitGuest {
     }
     private func availableDispatch(_ item:WorkItem) -> Bool {
         if objects[item.queue] == "NSOperationQueue" {
+            if attributes[item.queue]?["suspended"] == 1 { return false }
             let limit = attributes[item.queue]?["limit"] ?? -1
             if limit > 0 && activeOperations(item.queue) >= limit { return false }
         }
@@ -431,6 +468,7 @@ final class UIKitGuest {
         return true
     }
     func dispatchCompleted(_ block:WorkItem) throws {
+        finishBlockOperation(block)
         if block.releaseAfterCall { try releaseCopiedBlock(block.context) }
         if let group = block.group { try leaveGroup(group) }
         if let path = dispatchPath(block.queue) {
@@ -647,6 +685,7 @@ final class UIKitGuest {
                 cpu.x[2] = attributes[block.context]?["reachInfo"] ?? 0
             }
             do {
+                if try !beginBlockOperation(block) { continue }
                 if try startBackgroundBlock(block) { continue }
                 let operation = type(block.queue) == "NSOperationQueue"
                 if operation { executingOperations[block.queue,default:0] += 1 }
@@ -658,6 +697,7 @@ final class UIKitGuest {
                 } else if block.entry == 0 && type(block.context) == "AVAssetDownloadURLSession" {
                     try completeAssetInvalidation(block.context)
                 } else { try cpu.execute(block.entry,call:dispatch) }
+                finishBlockOperation(block)
                 if block.releaseAfterCall {
                     try releaseCopiedBlock(block.context)
                 }
@@ -749,6 +789,7 @@ final class UIKitGuest {
                 cpu.x[2] = attributes[item.context]?["reachInfo"] ?? 0
             }
             do {
+                if try !beginBlockOperation(item) { continue }
                 if try startBackgroundBlock(item) { continue }
                 let operation = type(queue) == "NSOperationQueue"
                 if operation { executingOperations[queue,default:0] += 1 }
@@ -760,6 +801,7 @@ final class UIKitGuest {
                 } else if item.entry == 0 && type(item.context) == "AVAssetDownloadURLSession" {
                     try completeAssetInvalidation(item.context)
                 } else { try cpu.execute(item.entry,call:dispatch) }
+                finishBlockOperation(item)
                 if item.releaseAfterCall { try releaseCopiedBlock(item.context) }
                 if let group = item.group { try leaveGroup(group) }
                 if item.main { try presentLaunchTurn() }

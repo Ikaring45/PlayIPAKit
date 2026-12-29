@@ -2,6 +2,8 @@ import Foundation
 
 extension UIKitGuest {
     static let layoutSelectors:Set<String> = [
+        "setContentHuggingPriority:forAxis:","contentHuggingPriorityForAxis:",
+        "setContentCompressionResistancePriority:forAxis:","contentCompressionResistancePriorityForAxis:",
         "transform","setTransform:","contentScaleFactor","setContentScaleFactor:",
         "leftAnchor","rightAnchor","topAnchor","bottomAnchor","leadingAnchor","trailingAnchor",
         "widthAnchor","heightAnchor","centerXAnchor","centerYAnchor",
@@ -46,8 +48,24 @@ extension UIKitGuest {
             return true
         }
         switch selector {
+        case "setContentHuggingPriority:forAxis:","contentHuggingPriorityForAxis:",
+             "setContentCompressionResistancePriority:forAxis:","contentCompressionResistancePriorityForAxis:":
+            guard !layer else { return false }
+            guard arg == 0 || arg == 1 else { throw Stop("レイアウト軸の範囲外") }
+            let hugging = selector.contains("Hugging")
+            let key = (hugging ? "hugging." : "resistance.") + String(arg)
+            if selector.hasPrefix("set") {
+                let value = Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0]))
+                guard value.isFinite, (0...1000).contains(value) else { throw Stop("レイアウト優先度の範囲外") }
+                attributes[id,default:[:]][key] = Int(value.bitPattern)
+                if let parent = attributes[id]?["superview"] { requestViewLayout(parent) }
+            } else {
+                cpu.fp[0] = attributes[id]?[key] ?? Int(Float(hugging ? 250 : 750).bitPattern)
+                cpu.fpHigh[0] = 0
+            }
         case "addConstraint:","addConstraints:","removeConstraint:","removeConstraints:":
             guard !layer else { return false }
+            if arg == 0 && selector == "removeConstraints:" { return true }
             try installConstraints(arg,owner:id,array:selector.hasSuffix("s:"),active:selector.hasPrefix("add"))
         case "constraints" where !layer:
             let list = try make("NSArray")

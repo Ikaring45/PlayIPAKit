@@ -402,8 +402,18 @@ extension UIKitGuest {
             constraints.groups[parent] = group.filter { id in
                 guard let rule = constraints.rules[id], rule.first == child || rule.second == child else { return true }
                 constraints.owner[id] = nil
+                constraints.installers[id] = nil
                 return false
             }
+        }
+        // Local rules travel with the subtree. Rules installed above the
+        // removed branch must no longer affect its descendants.
+        for (id,installer) in constraints.installers {
+            guard let root = constraints.owner[id], (try? isDescendant(root,of:installer)) != true else { continue }
+            constraints.groups[root]?.removeAll { $0 == id }
+            constraints.owner[id] = nil
+            constraints.installers[id] = nil
+            requestViewLayout(root)
         }
         requestViewLayout(parent)
     }

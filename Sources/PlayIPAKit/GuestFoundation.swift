@@ -298,7 +298,7 @@ extension UIKitGuest {
             cpu.x[0] = try text(object).hashValue
             return true
         }
-        if kind == "UILabel" || kind == "NSAttributedString" || kind == "NSMutableAttributedString",
+        if kind == "UILabel" || kind == "UIButton" || kind == "NSAttributedString" || kind == "NSMutableAttributedString",
            try attributedText(selector,object,kind,arg) { return true }
         if kind != "UIColor", namedColors.contains(object),
            selector == "CGColor" || selector == "colorWithAlphaComponent:" || selector == "getRed:green:blue:alpha:" ||
@@ -2522,6 +2522,9 @@ extension UIKitGuest {
                 let active = (arg & 255 != 0) != (bit == 2)
                 attributes[object,default:[:]]["controlState"] = active ? state | bit : state & ~bit
                 if attributes[object]?["imageView"] != nil { try refreshButtonImage(object) }
+                if attributes[object]?["hasTitleStates"] == 1 {
+                    try refreshAttributedButtonTitle(object)
+                }
             } else { cpu.x[0] = (state & bit != 0) != (bit == 2) ? 1 : 0 }
         case ("UIView","setAutoresizingMask:"), ("UIButton","setAutoresizingMask:"),
              ("UILabel","setAutoresizingMask:"), ("UIControl","setAutoresizingMask:"),

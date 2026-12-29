@@ -3760,7 +3760,12 @@ final class UIKitGuest {
             case "buttonWithType:": cpu.x[0] = try make("UIButton")
             case "setTitle:forState:":
                 if cpu.x[3] == 0 {
-                    labels[id,default:GuestLabel()].text = try text(arg)
+                    if attributes[id]?["hasTitleStates"] == 1 {
+                        let plain = try arg == 0 ? "" : text(arg)
+                        attributes[id]?["plainTitle"] = try modelText(plain)
+                        if attributes[id]?["displayedTitle"] ?? 0 != 0 { break }
+                    }
+                    labels[id,default:GuestLabel()].text = try arg == 0 ? "" : text(arg)
                     labels[id]?.button = id
                     labels[id]?.alignment = buttonTextAlignment(id)
                     labels[id]?.color = "whiteColor"

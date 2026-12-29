@@ -1891,6 +1891,68 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],0)
     }
 
+    func testLayoutBoundsPreserveCenteredEqualityAndFeasibleSize() throws {
+        typealias Rule = ConstraintLayout.Rule
+        let center = Rule(first:2,attribute:9,second:1,other:9)
+        let minWidth = Rule(first:2,attribute:7,second:nil,other:0,constant:40,relation:1)
+        let maxWidth = Rule(first:2,attribute:7,second:1,other:7,constant:-32,relation:-1)
+        let layout = ConstraintLayout(root:1,children:[2],rules:[minWidth,center,maxWidth])
+        for (initial,expected) in [(0.0,40.0),(90,90),(390,268)] {
+            let result = try layout.solve(width:300,height:120,frames:[[10,7,initial,25]])
+            XCTAssertEqual(result,[[150-expected/2,7,expected,25]])
+        }
+        XCTAssertThrowsError(try layout.solve(width:60,height:120,frames:[[10,7,45,25]]))
+    }
+
+    func testUnboundedDimensionKeepsSentinelAndAcceptsLaterFiniteLimit() throws {
+        let g = try guest(), cpu = g.cpu, parent = try g.make("UIView"), child = try g.make("UIView")
+        g.viewFrames[parent] = [0,0,390,844]
+        g.viewFrames[child] = [20,7,300,42]
+        try g.attachView(child,to:parent)
+        g.image.imports[4096] = "_OBJC_CLASS_$_NSLayoutConstraint"
+        func create(_ relation:Int,_ constant:Double) throws -> Int {
+            cpu.x[0] = 4096
+            cpu.x[2] = child
+            cpu.x[3] = 8
+            cpu.x[4] = relation
+            cpu.x[5] = 0
+            cpu.x[6] = 0
+            cpu.fp[0] = Int(truncatingIfNeeded:Double(1).bitPattern)
+            cpu.fp[1] = Int(truncatingIfNeeded:constant.bitPattern)
+            try g.dispatch("_objc_msgSend$constraintWithItem:attribute:relatedBy:toItem:attribute:multiplier:constant:")
+            return cpu.x[0]
+        }
+        XCTAssertThrowsError(try create(0,.greatestFiniteMagnitude))
+        XCTAssertThrowsError(try create(-1,.infinity))
+        let upper = try create(-1,.greatestFiniteMagnitude)
+        try g.installConstraints(upper,owner:parent,array:false,active:true)
+        try g.solveGuestConstraints(parent)
+        XCTAssertEqual(g.viewFrames[child],[20,7,300,42])
+        XCTAssertEqual(g.constraints.rules[upper]?.constant,Double.greatestFiniteMagnitude)
+        cpu.fp[0] = Int(truncatingIfNeeded:Double(24).bitPattern)
+        XCTAssertTrue(try g.constraintMessage("setConstant:",upper,0))
+        try g.solveGuestConstraints(parent)
+        XCTAssertEqual(g.viewFrames[child],[20,7,300,24])
+    }
+
+    func testProgrammaticLayoutInequalityUsesSignedRelation() throws {
+        let g = try guest(), cpu = g.cpu, child = try g.make("UIView")
+        g.image.imports[4096] = "_OBJC_CLASS_$_NSLayoutConstraint"
+        for relation in [-1,1,Int(UInt32.max)] {
+            cpu.x[0] = 4096
+            cpu.x[2] = child
+            cpu.x[3] = 7
+            cpu.x[4] = relation
+            cpu.x[5] = 0
+            cpu.x[6] = 0
+            cpu.fp[0] = Int(truncatingIfNeeded:Double(1).bitPattern)
+            cpu.fp[1] = Int(truncatingIfNeeded:Double(90).bitPattern)
+            try g.dispatch("_objc_msgSend$constraintWithItem:attribute:relatedBy:toItem:attribute:multiplier:constant:")
+            try g.dispatch("_objc_msgSend$relation")
+            XCTAssertEqual(cpu.x[0],relation == 1 ? 1 : -1)
+        }
+    }
+
     func testProgrammaticEqualEdgesFollowConstraintActivationAndConstantChanges() throws {
         let g = try guest(), cpu = g.cpu
         let parent = try g.make("UIView"), child = try g.make("UIView")

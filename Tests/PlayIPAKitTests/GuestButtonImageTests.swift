@@ -3,6 +3,55 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestButtonImageTests: XCTestCase {
+    func testAttributedTitleUsesStateFallbackAndPreservesTheNormalTitle() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let button = try g.make("UIButton")
+        @discardableResult func send(_ id:Int,_ name:String,_ arg:Int = 0,_ state:Int = 0) throws -> Int {
+            g.cpu.x[0] = id
+            g.cpu.x[2] = arg
+            g.cpu.x[3] = state
+            try g.dispatch("_objc_msgSend$"+name)
+            return g.cpu.x[0]
+        }
+        let normal = try g.make("NSAttributedString"), pressed = try g.make("NSAttributedString")
+        try send(normal,"initWithString:",g.modelText("Open"))
+        try send(pressed,"initWithString:",g.modelText("Opening"))
+        try send(button,"setTitle:forState:",g.modelText("Plain"))
+        try send(button,"setAttributedTitle:forState:",normal)
+        try send(button,"setAttributedTitle:forState:",pressed,1)
+        XCTAssertEqual(g.labels[button]?.text,"Open")
+        let saved = try send(button,"currentAttributedTitle")
+        XCTAssertEqual(g.stringValues[saved],"Open")
+        try send(button,"setHighlighted:",1)
+        XCTAssertEqual(g.labels[button]?.text,"Opening")
+        XCTAssertEqual(g.labels[button]?.button,button)
+        try send(button,"setAttributedTitle:forState:",0,1)
+        XCTAssertEqual(try send(button,"currentAttributedTitle"),saved)
+        XCTAssertEqual(g.labels[button]?.text,"Open")
+        try send(button,"setAttributedTitle:forState:",0)
+        XCTAssertEqual(g.labels[button]?.text,"Plain")
+    }
+
+    func testHuggingAndCompressionAreIndependentPerAxis() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let label = try g.make("UILabel")
+        func send(_ name:String,_ axis:Int,_ value:Float = 0) throws -> Float {
+            g.cpu.x[0] = label
+            g.cpu.x[2] = axis
+            g.cpu.fp[0] = Int(value.bitPattern)
+            try g.dispatch("_objc_msgSend$"+name)
+            return Float(bitPattern:UInt32(truncatingIfNeeded:g.cpu.fp[0]))
+        }
+        _ = try send("setContentCompressionResistancePriority:forAxis:",1,900.5)
+        _ = try send("setContentHuggingPriority:forAxis:",0,252)
+        XCTAssertEqual(try send("contentHuggingPriorityForAxis:",0),252)
+        XCTAssertEqual(try send("contentHuggingPriorityForAxis:",1),250)
+        XCTAssertEqual(try send("contentCompressionResistancePriorityForAxis:",1),900.5)
+        XCTAssertEqual(try send("contentCompressionResistancePriorityForAxis:",0),750)
+        XCTAssertThrowsError(try send("setContentHuggingPriority:forAxis:",1,.nan))
+        XCTAssertThrowsError(try send("contentCompressionResistancePriorityForAxis:",2))
+    }
+
     func testGuestPositionedTitleKeepsButtonHitAreaAndRespectsClipping() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let root = try g.make("UIView"), button = try g.make("UIButton")

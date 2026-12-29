@@ -218,7 +218,60 @@ extension UIKitGuest {
         }
     }
 
+    private func applyAttributedLabel(_ object:Int,_ ref:Int) throws {
+        // GuestLabel has one style. Apply only attributes shared by
+        // the whole string and preserve all runs on the original copy.
+        let runs = textRuns(ref)
+        func shared(_ key:String) -> Int? {
+            guard let style = runs.first?.style, let first = collection.dictionaries[style]?[key],
+                  runs.allSatisfy({ collection.dictionaries[$0.style]?[key] == first }) else { return nil }
+            return first
+        }
+        if let font = shared("sNSFont") { _ = try foundation("setFont:",object,"UILabel",font) }
+        if let color = shared("sNSColor") { _ = try foundation("setTextColor:",object,"UILabel",color) }
+        attributes[object,default:[:]]["attributedText"] = ref
+        attributes[object,default:[:]]["text"] = attributes[ref]?["plainString"] ?? 0
+        labels[object,default:GuestLabel()].text = stringValues[ref] ?? ""
+    }
+
+    func refreshAttributedButtonTitle(_ object:Int) throws {
+        let fields = attributes[object] ?? [:]
+        let state = fields["controlState"] ?? 0
+        let ref = fields["attributedTitle.\(state)"] ?? fields["attributedTitle.0"] ?? 0
+        guard ref != (fields["displayedTitle"] ?? 0) else { return }
+        if fields["plainTitle"] == nil {
+            attributes[object,default:[:]]["plainTitle"] = try modelText(labels[object]?.text ?? "")
+        }
+        attributes[object]?["displayedTitle"] = ref
+        labels[object,default:GuestLabel()].button = object
+        labels[object]?.alignment = buttonTextAlignment(object)
+        if ref == 0 {
+            attributes[object]?["attributedText"] = nil
+            attributes[object]?["text"] = fields["plainTitle"]
+            labels[object]?.text = stringValues[fields["plainTitle"] ?? 0] ?? ""
+        } else {
+            try applyAttributedLabel(object,ref)
+        }
+        requestViewLayout(object)
+    }
+
     func attributedText(_ selector:String,_ object:Int,_ kind:String,_ arg:Int) throws -> Bool {
+        if kind == "UIButton" {
+            switch selector {
+            case "setAttributedTitle:forState:":
+                let state = cpu.x[3]
+                guard state & ~15 == 0 else { throw Stop("ボタンの状態が不正です") }
+                let title = try arg == 0 ? nil : copyAttributed(arg)
+                attributes[object,default:[:]]["attributedTitle.\(state)"] = title
+                attributes[object]?["hasTitleStates"] = 1
+                try refreshAttributedButtonTitle(object)
+            case "attributedTitleForState:","currentAttributedTitle":
+                let state = selector == "currentAttributedTitle" ? (attributes[object]?["controlState"] ?? 0) : arg
+                cpu.x[0] = attributes[object]?["attributedTitle.\(state)"] ?? attributes[object]?["attributedTitle.0"] ?? 0
+            default: return false
+            }
+            return true
+        }
         if kind == "UILabel" {
             switch selector {
             case "setText:":
@@ -228,19 +281,7 @@ extension UIKitGuest {
                 cpu.x[0] = attributes[object]?["attributedText"] ?? 0
             case "setAttributedText:":
                 let ref = try arg == 0 ? 0 : copyAttributed(arg)
-                // GuestLabel has one style. Apply only attributes shared by
-                // the whole string and preserve all runs on the original copy.
-                let runs = textRuns(ref)
-                func shared(_ key:String) -> Int? {
-                    guard let first = collection.dictionaries[runs[0].style]?[key],
-                          runs.allSatisfy({ collection.dictionaries[$0.style]?[key] == first }) else { return nil }
-                    return first
-                }
-                if let font = shared("sNSFont") { _ = try foundation("setFont:",object,kind,font) }
-                if let color = shared("sNSColor") { _ = try foundation("setTextColor:",object,kind,color) }
-                attributes[object,default:[:]]["attributedText"] = ref
-                attributes[object,default:[:]]["text"] = attributes[ref]?["plainString"] ?? 0
-                labels[object,default:GuestLabel()].text = stringValues[ref] ?? ""
+                try applyAttributedLabel(object,ref)
             default: return false
             }
             return true

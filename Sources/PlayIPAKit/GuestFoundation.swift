@@ -257,6 +257,11 @@ extension UIKitGuest {
     }
 
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if selector == "hash", kind == "NSString" || kind == "NSMutableString" ||
+           kind == "NSAttributedString" || kind == "NSMutableAttributedString" {
+            cpu.x[0] = try text(object).hashValue
+            return true
+        }
         if kind == "UILabel" || kind == "NSAttributedString" || kind == "NSMutableAttributedString",
            try attributedText(selector,object,kind,arg) { return true }
         if kind != "UIColor", namedColors.contains(object),

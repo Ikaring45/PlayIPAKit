@@ -1680,13 +1680,17 @@ final class UIKitGuest {
                 collection.dictionaries[id,default:[:]][key] = arg
             }
         case "_CFHash":
-            if kind == "NSString" { cpu.x[0] = try text(id).hashValue }
+            if kind == "NSString" || kind == "NSMutableString" || kind == "NSAttributedString" || kind == "NSMutableAttributedString" {
+                cpu.x[0] = try text(id).hashValue
+            }
             else if let number = collection.numbers[id] { cpu.x[0] = number.hashValue }
             else { cpu.x[0] = id }
         case "_CFEqual":
             let other = cpu.x[1]
             if id == other { cpu.x[0] = 1 }
-            else if kind == "NSString", type(other) == kind { cpu.x[0] = try text(id) == text(other) ? 1 : 0 }
+            else if kind == "NSString" || kind == "NSMutableString", type(other) == "NSString" || type(other) == "NSMutableString" {
+                cpu.x[0] = try text(id) == text(other) ? 1 : 0
+            }
             else if let number = collection.numbers[id] { cpu.x[0] = collection.numbers[other] == number ? 1 : 0 }
             else { cpu.x[0] = 0 }
         case "_class_getInstanceSize","_NSAllocateObject","_class_createInstance":

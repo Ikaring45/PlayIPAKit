@@ -3,6 +3,29 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestStringBytesTests: XCTestCase {
+    func testStringComparisonReturnsSignedComparisonResult() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let left = try g.make("NSString"), right = try g.make("NSString")
+        func compare(_ selector:String,_ a:String,_ b:String) throws -> Int {
+            g.stringValues[left] = a
+            g.stringValues[right] = b
+            g.cpu.x[0] = left
+            g.cpu.x[2] = right
+            try g.dispatch("_objc_msgSend$"+selector)
+            return g.cpu.x[0]
+        }
+        for selector in ["caseInsensitiveCompare:","localizedCaseInsensitiveCompare:"] {
+            XCTAssertEqual(try compare(selector,"Regular","REGULAR"),0)
+            XCTAssertEqual(try compare(selector,"alpha","Beta"),-1)
+            XCTAssertEqual(try compare(selector,"Z","a"),1)
+        }
+        for selector in ["compare:","localizedCompare:"] {
+            XCTAssertEqual(try compare(selector,"abc","abc"),0)
+            XCTAssertNotEqual(try compare(selector,"a","A"),0)
+        }
+        XCTAssertThrowsError(try g.foundation("caseInsensitiveCompare:",left,"NSString",0))
+    }
+
     func testSectionLookupUsesMatchingHeaderSegmentAndFileBackedRange() throws {
         var data = Data(count:208)
         func put(_ offset:Int,_ value:Int) {

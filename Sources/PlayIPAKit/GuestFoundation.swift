@@ -270,6 +270,9 @@ extension UIKitGuest {
             return try foundation(selector,object,"UIColor",arg)
         }
         if kind == "UIFont", try fontMetricCall(selector,object,arg) { return true }
+        if kind == "UIFont" || kind == "UIFontDescriptor" {
+            if try fontDescriptorCall(selector,object,kind,arg) { return true }
+        }
         if kind == "NSParagraphStyle" || kind == "NSMutableParagraphStyle",
            try paragraphStyleCall(selector,object,kind,arg) { return true }
         if kind == "NSNumberFormatter" {
@@ -1869,6 +1872,18 @@ extension UIKitGuest {
             guard result.utf8.count <= min(65536,cpu.remainingTransfer) else { throw Stop("文字列上限") }
             cpu.remainingTransfer -= result.utf8.count
             cpu.x[0] = try property(result)
+        case ("NSString","compare:"), ("NSString","caseInsensitiveCompare:"),
+             ("NSString","localizedCompare:"), ("NSString","localizedCaseInsensitiveCompare:"):
+            guard arg != 0 else { throw Stop("文字列の比較対象がありません") }
+            let left = try text(object), right = try text(arg)
+            let order:ComparisonResult
+            switch selector {
+            case "caseInsensitiveCompare:": order = left.caseInsensitiveCompare(right)
+            case "localizedCompare:": order = left.localizedCompare(right)
+            case "localizedCaseInsensitiveCompare:": order = left.localizedCaseInsensitiveCompare(right)
+            default: order = left.compare(right)
+            }
+            cpu.x[0] = order.rawValue
         case ("NSString","lowercaseString"): cpu.x[0] = try property(text(object).lowercased())
         case ("NSString","uppercaseString"): cpu.x[0] = try property(text(object).uppercased())
         case ("NSString","componentsSeparatedByString:"): cpu.x[0] = try property(text(object).components(separatedBy:text(arg)))

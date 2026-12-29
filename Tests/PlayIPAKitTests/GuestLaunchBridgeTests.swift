@@ -32,6 +32,41 @@ final class GuestLaunchBridgeTests:XCTestCase {
         XCTAssertEqual(try g.text(g.cpu.read(keySlot,8)),"CFBundleVersion")
     }
 
+    func testImportedGeometryUsesComponentStorage() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        g.image.imports = [4096:"_CGRectZero",4104:"_CGRectZero",4112:"_CGAffineTransformIdentity",4120:"_CGPointZero"]
+        try g.bindLaunchConstants(role:0,bundleKeys:[:])
+        let rect = try g.cpu.read(4096,8), affine = try g.cpu.read(4112,8)
+        XCTAssertEqual(try g.cpu.read(4104,8),rect)
+        XCTAssertEqual(try (0..<4).map { try g.cpu.read(rect+8*$0,8) },[0,0,0,0])
+        let one = Int(1.0.bitPattern)
+        XCTAssertEqual(try (0..<6).map { try g.cpu.read(affine+8*$0,8) },[one,0,0,one,0,0])
+        XCTAssertEqual(try g.cpu.read(g.cpu.read(4120,8)+8,8),0)
+    }
+
+    func testWindowFitsRootInLocalCoordinatesWhenViewOrControllerArrivesFirst() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let window = try g.make("UIWindow"), scene = try g.make("UIWindowScene")
+        _ = try send(g,window,"initWithWindowScene:",scene)
+        let controller = try g.make("UIViewController"), view = try g.make("UIView")
+        g.viewFrames[view] = [0,0,0,0]
+        _ = try send(g,controller,"setView:",view)
+        _ = try send(g,window,"setRootViewController:",controller)
+        XCTAssertEqual(g.viewFrames[view],[0,0,390,844])
+        let other = try g.make("UIViewController")
+        _ = try send(g,window,"setRootViewController:",other)
+        XCTAssertNil(g.attributes[other]?["view"])
+        for (i,n) in [10.0,30,200,400].enumerated() { g.cpu.fp[i] = Int(n.bitPattern) }
+        _ = try send(g,window,"setFrame:")
+        let later = try g.make("UIView")
+        _ = try send(g,other,"setView:",later)
+        XCTAssertEqual(g.viewFrames[later],[0,0,200,400])
+        _ = try send(g,controller,"setView:",view)
+        XCTAssertEqual(g.viewFrames[view],[0,0,390,844])
+        _ = try send(g,window,"setRootViewController:",0)
+        XCTAssertNil(g.attributes[other]?["rootWindow"])
+    }
+
     func testDarkWindowStylePropagatesToSubviewsAndResets() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let window = try g.make("UIWindow"), view = try g.make("UIView")

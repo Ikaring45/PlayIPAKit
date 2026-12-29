@@ -3229,6 +3229,7 @@ final class UIKitGuest {
             case "initWithWindowScene:":
                 guard type(arg) == "UIWindowScene" else { throw Stop("UIWindowScene が必要です") }
                 attributes[id,default:[:]]["windowScene"] = arg
+                viewFrames[id] = [0,0,390,844]
             case "endEditing:": cpu.x[0] = 0 // Guest has no text input responder.
             case "setHidden:":
                 attributes[id,default:[:]][selector] = arg
@@ -3260,6 +3261,7 @@ final class UIKitGuest {
                     base = type(parent)
                 }
                 try storeViewFrame(id,kind:base)
+                if let controller = attributes[id]?["setRootViewController:"] { try fitRootView(controller) }
             case "view":
                 if try inheritsSuffix(kind,"GestureRecognizer") { cpu.x[0] = attributes[id]?["gestureView"] ?? 0 }
                 else if try inheritsSuffix(kind,"Controller") { cpu.x[0] = try loadControllerView(id) }
@@ -3291,7 +3293,16 @@ final class UIKitGuest {
                 if let cls = classIDs[kind], let entry = try inheritedMethod(cls,selector,isClass:false) {
                     cpu.continuation = entry
                 } else { attributes[id,default:[:]][selector] = arg }
-            case "setRootViewController:", "setWindow:":
+            case "setRootViewController:":
+                if let old = attributes[id]?[selector], attributes[old]?["rootWindow"] == id {
+                    attributes[old]?["rootWindow"] = nil
+                }
+                attributes[id,default:[:]][selector] = arg == 0 ? nil : arg
+                if arg != 0 {
+                    attributes[arg,default:[:]]["rootWindow"] = id
+                    try fitRootView(arg)
+                }
+            case "setWindow:":
                 attributes[id,default:[:]][selector] = arg
             case "window": cpu.x[0] = attributes[id]?["setWindow:"] ?? 0
             case "insertSubview:atIndex:","insertSubview:belowSubview:","insertSubview:aboveSubview:",
@@ -3391,7 +3402,19 @@ final class UIKitGuest {
             return slot
         }
         var constants = [String:Int]()
+        let geometry = ["_CGPointZero":16,"_CGSizeZero":16,"_CGRectZero":32,"_UIEdgeInsetsZero":32,
+                        "_NSDirectionalEdgeInsetsZero":32,"_CGAffineTransformIdentity":48]
         for (site,symbol) in image.imports {
+            // Imported structs point directly at their components. Without
+            // backing storage the guest would interpret GOT entries as doubles.
+            if let size = geometry[symbol], constants[symbol] == nil {
+                let address = try cpu.reserve(size)
+                if symbol == "_CGAffineTransformIdentity" {
+                    try cpu.write(address,Int(1.0.bitPattern),8)
+                    try cpu.write(address+24,Int(1.0.bitPattern),8)
+                }
+                constants[symbol] = address
+            }
             if symbol == "_UIWindowSceneSessionRoleApplication", constants[symbol] == nil {
                 constants[symbol] = try storage(role)
             }

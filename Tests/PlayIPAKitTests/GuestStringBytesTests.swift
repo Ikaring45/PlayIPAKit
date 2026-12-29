@@ -211,6 +211,32 @@ final class GuestStringBytesTests: XCTestCase {
         XCTAssertThrowsError(try g.foundation("initWithFormat:arguments:",output,"NSString",format))
     }
 
+    func testFormatUsesGuestDescriptionAndKeepsSubsequentArguments() throws {
+        var image = Data(count:32)
+        for var word:UInt32 in [0xf9400400,0xd65f03c0] { // Load the guest string from self + 8.
+            withUnsafeBytes(of:&word) { image.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(image)), cpu = g.cpu
+        g.image.segments = [(4096,32,8)]
+        let item = try g.make("SampleItem"), title = try g.make("NSString")
+        g.classes[8192] = "SampleItem"
+        g.classIDs["SampleItem"] = 8192
+        g.addedMethods["SampleItem"] = ["description":4096]
+        g.stringValues[title] = "Described"
+        try cpu.write(item+8,title,8)
+        let format = try g.make("NSString"), output = try g.make("NSString")
+        g.stringValues[format] = "%@ / %@ / %@ / %d"
+        let plain = try g.make("UIView"), url = try g.make("NSURL")
+        g.collection.urls[url] = URL(string:"https://example.org/image.png")
+        let args = try cpu.reserve(32)
+        for (index,ref) in [item,plain,url,37].enumerated() { try cpu.write(args+index*8,ref,8) }
+        cpu.x[3] = args
+        XCTAssertTrue(try g.foundation("initWithFormat:arguments:",output,"NSString",format))
+        XCTAssertEqual(try g.text(output),"Described / <UIView: 0x\(String(plain,radix:16))> / https://example.org/image.png / 37")
+        try cpu.write(item+8,plain,8)
+        XCTAssertThrowsError(try g.foundation("initWithFormat:arguments:",output,"NSString",format))
+    }
+
     func testFormatGuestErrorWithoutSerializingOtherUserInfo() throws {
         let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
         let domain = try g.make("NSString"), reason = try g.make("NSString")

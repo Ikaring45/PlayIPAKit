@@ -84,6 +84,19 @@ extension UIKitGuest {
         throw Stop("クラス継承の上限")
     }
 
+    // Installing a root controller need not force its view to load. Size
+    // the view in window-local coordinates once both ends are available.
+    func fitRootView(_ controller:Int) throws {
+        guard let window = attributes[controller]?["rootWindow"],
+              attributes[window]?["setRootViewController:"] == controller,
+              let view = attributes[controller]?["view"], view != 0, view != window else { return }
+        let bounds = viewFrames[window] ?? [0,0,390,844]
+        let rect = [0.0,0.0,bounds[2],bounds[3]]
+        guard viewFrames[view] != rect else { return }
+        var remaining = 4096
+        try applyFrame(view,type(view),rect,0,&remaining)
+    }
+
     func loadControllerView(_ id:Int) throws -> Int {
         if navigation.loaded.contains(id), let view = attributes[id]?["view"] { return view }
         if navigation.loading.contains(id) {
@@ -101,6 +114,7 @@ extension UIKitGuest {
             }
         }
         guard attributes[id]?["view"] != nil else { throw Stop("loadView がビューを設定しませんでした") }
+        try fitRootView(id)
         if let cls, let entry = try inheritedMethod(cls,"viewDidLoad",isClass:false) {
             _ = try runBlockHelper(entry,id,registerSelector("viewDidLoad"))
         }
@@ -308,6 +322,7 @@ extension UIKitGuest {
         case "setView:":
             attributes[id,default:[:]]["view"] = arg == 0 ? nil : arg
             if arg == 0 { navigation.loaded.remove(id) }
+            else { try fitRootView(id) }
         case "setEdgesForExtendedLayout:": attributes[id,default:[:]]["edgesForExtendedLayout"] = arg & 15
         case "edgesForExtendedLayout": cpu.x[0] = attributes[id]?["edgesForExtendedLayout"] ?? 15
         case "isModalInPresentation": cpu.x[0] = attributes[id]?["setModalInPresentation:"] ?? 0

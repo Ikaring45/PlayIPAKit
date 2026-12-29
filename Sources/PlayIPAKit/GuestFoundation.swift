@@ -1609,12 +1609,9 @@ extension UIKitGuest {
                     if raw == 0 { value += "(null)" }
                     else if classReference(raw) { value += type(raw) }
                     else if type(raw) == "NSString" || type(raw) == "NSMutableString" { value += try text(raw) }
-                    else if let number = collection.numbers[raw] { value += String(number) }
+                    else if let number = try numberValue(raw) { value += String(number) }
                     else if type(raw) == "NSError" { value += try guestErrorDescription(raw) }
-                    else if ["NSObject","SKPaymentQueue"].contains(type(raw)), let name = objects[raw] {
-                        // NSObject's default description uses the guest address.
-                        value += "<\(name): 0x\(String(UInt(bitPattern:raw),radix:16))>"
-                    } else { throw Stop("未対応の書式オブジェクト") }
+                    else { value += try formattedDescription(raw) }
                 default: throw Stop("未対応の NSString 書式")
                 }
                 guard value.utf8.count <= 65536 else { throw Stop("文字列上限") }
@@ -1702,6 +1699,9 @@ extension UIKitGuest {
         case ("NSString","description"): cpu.x[0] = object
         case ("NSString","length"): cpu.x[0] = try text(object).utf16.count
         case ("NSObject","isEqual:"): cpu.x[0] = object == arg ? 1 : 0
+        case ("NSObject","description"):
+            guard let name = objects[object] else { return false }
+            cpu.x[0] = try property("<\(name): 0x\(String(UInt(bitPattern:object),radix:16))>")
         case ("NSObject","hash"): cpu.x[0] = object
         case ("NSString","isEqualToString:"), ("NSString","isEqual:"):
             cpu.x[0] = try arg != 0 && text(object) == text(arg) ? 1 : 0
@@ -3513,6 +3513,23 @@ extension UIKitGuest {
 }
 
 extension UIKitGuest {
+    private func formattedDescription(_ id:Int) throws -> String {
+        guard let kind = objects[id] else { throw Stop("未対応の書式オブジェクト") }
+        let registers = cpu.x
+        defer { cpu.x = registers }
+        if let cls = classIDs[kind], let imp = try inheritedMethod(cls,"description",isClass:false) {
+            let result = try runBlockHelper(imp,id,registerSelector("description"))
+            if result == 0 { return "(null)" }
+            guard ["NSString","NSMutableString"].contains(type(result)) else { throw Stop("description の戻り値が不正です") }
+            return try text(result)
+        }
+        if kind == "NSURL" || kind == "NSUUID" {
+            if try foundation("description",id,kind,0), cpu.x[0] != 0 { return try text(cpu.x[0]) }
+        }
+        // Default NSObject description. Use only the guest object address.
+        return "<\(kind): 0x\(String(UInt(bitPattern:id),radix:16))>"
+    }
+
     // Only look up archive entries indexed by Library.resources. Directory
     // components are relative to this particular bundle in the guest.
     private func bundleResource(_ bundle:Int,name:String,ext:String,directory:String) throws -> String? {

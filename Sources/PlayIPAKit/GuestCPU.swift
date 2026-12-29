@@ -411,6 +411,17 @@ final class GuestCPU {
             case _ where op & 0xfffff0ff == 0xd50330bf: break
             case _ where op & 0xfffff0ff == 0xd503309f && op & 0x300 != 0: break
             case 0xd5033fdf: break
+            // The guest can save/restore condition flags around a calculation.
+            // Only the four defined bits are observable through NZCV.
+            case _ where op & 0xffffffe0 == 0xd53b4200:
+                let bits = (negative ? 8 : 0) | (zero ? 4 : 0) | (carry ? 2 : 0) | (overflow ? 1 : 0)
+                set(bits << 28)
+            case _ where op & 0xffffffe0 == 0xd51b4200:
+                let bits = d == 31 ? 0 : x[d] >> 28
+                negative = bits & 8 != 0
+                zero = bits & 4 != 0
+                carry = bits & 2 != 0
+                overflow = bits & 1 != 0
             case _ where op & 0xffffcc00 == 0x4e284800:
                 var lanes = [UInt64(truncatingIfNeeded:fp[d]), UInt64(truncatingIfNeeded:fpHigh[d])]
                 guard guest_aesd(&lanes,UInt64(truncatingIfNeeded:fp[n]),UInt64(truncatingIfNeeded:fpHigh[n]),Int32((op>>12) & 3)) != 0

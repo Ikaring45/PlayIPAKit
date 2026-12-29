@@ -13,6 +13,23 @@ final class GuestVectorTests:XCTestCase {
         return g
     }
 
+    func testReadAndWriteConditionFlagsRespectReservedBits() throws {
+        // msr NZCV,x1 / mrs x8,NZCV / mrs xzr,NZCV
+        let g = try example([0xd51b4201,0xd53b4208,0xd53b421f])
+        for bits in 0..<16 {
+            g.cpu.x[1] = (bits << 28) | ~0xf0000000
+            try g.cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(g.cpu.x[8],bits << 28)
+            XCTAssertEqual(g.cpu.condition(0),bits & 4 != 0)
+            XCTAssertEqual(g.cpu.condition(2),bits & 2 != 0)
+            XCTAssertEqual(g.cpu.condition(4),bits & 8 != 0)
+            XCTAssertEqual(g.cpu.condition(6),bits & 1 != 0)
+        }
+        let h = try example([0xd51b421f,0xd53b4200])
+        try h.cpu.execute(4096,call:h.dispatch)
+        XCTAssertEqual(h.cpu.x[0],0)
+    }
+
     func testNonLocalReturnResumesAtSavedGuestInstruction() throws {
         for result in [0,7] {
             // bl sigsetjmp; cbnz w0,done; clobber x19; pass buffer and

@@ -400,6 +400,27 @@ final class GuestCollectionCellsTests: XCTestCase {
         XCTAssertEqual(try send(g,view,"numberOfItemsInSection:",0),0)
     }
 
+    func testItemLayoutAttributesUseContentCoordinatesAndInvalidateOnReload() throws {
+        let (g,view,source,_) = try fixture()
+        g.attributes[view]?["contentOffset1"] = Int(2.5.bitPattern)
+        try send(g,view,"reloadData")
+        let path = try send(g,8208,"indexPathForItem:inSection:",2,0)
+        let attrs = try send(g,view,"layoutAttributesForItemAtIndexPath:",path)
+        XCTAssertEqual(g.type(attrs),"UICollectionViewLayoutAttributes")
+        XCTAssertEqual(try send(g,attrs,"indexPath"),path)
+        XCTAssertEqual(try send(g,view,"cellForItemAtIndexPath:",path),0)
+        for (name,expected) in [("frame",[0.0,100,120,40]),("center",[60,120]),("size",[120,40]),("bounds",[0,0,120,40])] {
+            try send(g,attrs,name)
+            XCTAssertEqual(g.cpu.fp.prefix(expected.count).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) },expected)
+        }
+        XCTAssertEqual(try send(g,attrs,"isHidden"),0)
+        XCTAssertEqual(try send(g,attrs,"representedElementCategory"),0)
+        try g.cpu.write(source+8,1,8)
+        try send(g,view,"reloadData")
+        XCTAssertEqual(try send(g,view,"layoutAttributesForItemAtIndexPath:",path),0)
+        XCTAssertEqual(try send(g,attrs,"indexPath"),path)
+    }
+
     func testGuestDataSourceCreatesActualVisibleSubviewsAndReplacesRows() throws {
         let (g,view,source,_) = try fixture()
         try send(g,view,"reloadData")

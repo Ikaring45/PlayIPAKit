@@ -124,6 +124,38 @@ extension UIKitGuest {
         return cell
     }
 
+    // Layout attributes use content coordinates, even when the corresponding
+    // cell is scrolled partly outside of the viewport.
+    func itemLayoutAttributes(_ view:Int,_ path:Int) throws -> Int {
+        guard let section = attributes[path]?["section"], let item = attributes[path]?["item"],
+              (0..<64).contains(section), (0..<4096).contains(item),
+              let rect = flowRects[view]?[section*4096+item] else { return 0 }
+        let result = try make("UICollectionViewLayoutAttributes")
+        attributes[result] = ["indexPath":path]
+        viewFrames[result] = rect
+        return result
+    }
+
+    func itemLayoutValue(_ object:Int,_ selector:String) -> Bool {
+        guard let rect = viewFrames[object] else { return false }
+        let values:[Double]
+        switch selector {
+        case "frame": values = rect
+        case "bounds": values = [0,0,rect[2],rect[3]]
+        case "size": values = [rect[2],rect[3]]
+        case "center": values = [rect[0]+rect[2]/2,rect[1]+rect[3]/2]
+        case "alpha": values = [1]
+        case "indexPath": cpu.x[0] = attributes[object]?["indexPath"] ?? 0; return true
+        case "isHidden","zIndex","representedElementCategory","representedElementKind": cpu.x[0] = 0; return true
+        default: return false
+        }
+        for (i,value) in values.enumerated() {
+            cpu.fp[i] = Int(truncatingIfNeeded:value.bitPattern)
+            cpu.fpHigh[i] = 0
+        }
+        return true
+    }
+
     func collectionCellsMessage(_ selector:String,_ view:Int,_ arg:Int) throws {
         switch selector {
         case "reloadData":
@@ -135,6 +167,7 @@ extension UIKitGuest {
         case "numberOfItemsInSection:":
             guard arg >= 0, arg < (attributes[view]?["sections"] ?? 0) else { throw Stop("セクションの範囲外") }
             cpu.x[0] = attributes[view]?["items"+String(arg)] ?? 0
+        case "layoutAttributesForItemAtIndexPath:": cpu.x[0] = try itemLayoutAttributes(view,arg)
         case "indexPathForCell:":
             cpu.x[0] = attributes[arg]?["superview"] == view ? (attributes[arg]?["cellPath"] ?? 0) : 0
         case "cellForItemAtIndexPath:":
@@ -309,6 +342,7 @@ extension UIKitGuest {
         }
         attributes[view]?["pendingInitialReload"] = nil
         attributes[view]?["pendingVisibleReload"] = nil
+        flowRects[view] = nil
         let oldCells = (children[view] ?? []).filter { attributes[$0]?["cellPath"] != nil }
         for cell in oldCells {
             detachView(cell)
@@ -396,6 +430,7 @@ extension UIKitGuest {
                 if item > 0 && x + width > frame[2] - insets[3] {
                     x = insets[1]; y += rowHeight + line; rowHeight = 0
                 }
+                flowRects[view,default:[:]][section*4096+item] = [x,y,width,height]
                 let rect = [x-offsetX,y-offsetY,width,height]
                 x += width + gap
                 rowHeight = max(rowHeight,height)

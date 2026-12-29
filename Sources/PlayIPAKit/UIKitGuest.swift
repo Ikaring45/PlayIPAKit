@@ -122,6 +122,7 @@ final class UIKitGuest {
     var locks = Set<Int>()
     var dispatchMetadata = [String:Int]()
     var pressureSources = Set<Int>()
+    var flowRects = [Int:[Int:[Double]]]()
     var mainOperationQueue = 0
     private var executingOperations = [Int:Int]()
     func operationCount(_ queue:Int) -> Int {

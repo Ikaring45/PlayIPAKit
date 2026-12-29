@@ -149,7 +149,7 @@ extension UIKitGuest {
         case "performBatchUpdates:completion:", "insertSections:", "insertItemsAtIndexPaths:":
             try collectionBatchMessage(selector,view,arg)
         case "reloadData", "dequeueReusableCellWithReuseIdentifier:forIndexPath:",
-             "cellForItemAtIndexPath:", "indexPathForCell:", "visibleCells", "indexPathsForVisibleItems",
+             "layoutAttributesForItemAtIndexPath:", "cellForItemAtIndexPath:", "indexPathForCell:", "visibleCells", "indexPathsForVisibleItems",
              "numberOfSections", "numberOfItemsInSection:":
             if selector == "reloadData" { attributes[view]?["batchAwaitingDisplay"] = nil }
             try collectionCellsMessage(selector,view,arg)

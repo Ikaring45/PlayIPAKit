@@ -347,6 +347,7 @@ extension UIKitGuest {
         if kind == "UIScrollView" || kind == "UICollectionView" || kind == "UITableView" {
             if try scrollMessage(selector,object,arg) { return true }
         }
+        if kind == "UICollectionViewLayoutAttributes", itemLayoutValue(object,selector) { return true }
         if kind == "UICollectionView", try collectionViewMessage(selector,object,arg) { return true }
         if kind == "NSIndexPath" || kind == "UICollectionViewCell" || kind == "UICollectionReusableView" {
             if try collectionElementMessage(selector,object,kind,arg) { return true }

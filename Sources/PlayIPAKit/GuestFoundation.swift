@@ -225,6 +225,15 @@ extension UIKitGuest {
         default: return nil
         }
     }
+    private static let screenTraits = [
+        "horizontalSizeClass":1, "verticalSizeClass":2, "userInterfaceIdiom":1,
+        "userInterfaceStyle":1, "layoutDirection":0, "accessibilityContrast":0,
+        "displayGamut":1, "displayScale":Int(Double(3).bitPattern)
+    ]
+    private static let unspecifiedTraits = [
+        "userInterfaceIdiom":-1, "layoutDirection":-1, "accessibilityContrast":-1, "displayGamut":-1
+    ]
+
     private func removeGuestCacheCost(_ cache:Int,_ key:String) {
         if let cost = collection.cacheCosts[cache]?.removeValue(forKey:key) {
             attributes[cache,default:[:]]["cacheCost",default:0] -= cost
@@ -3014,14 +3023,66 @@ extension UIKitGuest {
                 if collection.traits == 0 { collection.traits = try make("UITraitCollection") }
                 cpu.x[0] = collection.traits
             }
-        case ("UITraitCollection","traitCollectionWithUserInterfaceStyle:"):
-            guard (0...2).contains(arg) else { throw Stop("未対応の表示スタイル") }
+        case ("UITraitCollection","traitCollectionWithHorizontalSizeClass:"),
+             ("UITraitCollection","traitCollectionWithVerticalSizeClass:"),
+             ("UITraitCollection","traitCollectionWithUserInterfaceStyle:"),
+             ("UITraitCollection","traitCollectionWithUserInterfaceIdiom:"),
+             ("UITraitCollection","traitCollectionWithDisplayGamut:"),
+             ("UITraitCollection","traitCollectionWithDisplayScale:"),
+             ("UITraitCollection","traitCollectionWithLayoutDirection:"),
+             ("UITraitCollection","traitCollectionWithAccessibilityContrast:"),
+             ("UITraitCollection","traitCollectionWithPreferredContentSizeCategory:"):
+            let suffix = selector.dropFirst("traitCollectionWith".count).dropLast()
+            let field = suffix.prefix(1).lowercased() + suffix.dropFirst()
+            var value = arg
+            switch field {
+            case "displayScale":
+                let scale = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+                guard scale >= 0, scale.isFinite else { throw Stop("不正な表示倍率") }
+                value = cpu.fp[0]
+            case "preferredContentSizeCategory":
+                guard arg != 0 else { throw Stop("文字サイズ設定が空です") }
+            case "userInterfaceIdiom":
+                guard (-1...6).contains(arg) else { throw Stop("不正な端末種別") }
+            case "layoutDirection","accessibilityContrast","displayGamut":
+                guard (-1...2).contains(arg) else { throw Stop("不正な表示特性") }
+            default:
+                guard (0...2).contains(arg) else { throw Stop("不正な表示特性") }
+            }
             let traits = try make("UITraitCollection")
-            attributes[traits,default:[:]]["userInterfaceStyle"] = arg
+            attributes[traits] = ["partialTraits":1,field:value]
             cpu.x[0] = traits
-        case ("UITraitCollection","userInterfaceStyle"): cpu.x[0] = attributes[object]?["userInterfaceStyle"] ?? 1
-        case ("UITraitCollection","userInterfaceIdiom"),
-             ("UITraitCollection","horizontalSizeClass"), ("UITraitCollection","displayGamut"): cpu.x[0] = 1
+        case ("UITraitCollection","traitCollectionWithTraitsFromCollections:"):
+            guard ["NSArray","NSMutableArray","NSConstantArray"].contains(type(arg)) else {
+                throw Stop("表示特性の配列が必要です")
+            }
+            let sources = try elements(arg)
+            guard sources.count <= 256 else { throw Stop("表示特性の結合上限") }
+            var combined = ["partialTraits":1]
+            for source in sources {
+                guard type(source) == "UITraitCollection" else { throw Stop("表示特性以外は結合できません") }
+                let fields = attributes[source] ?? [:]
+                if fields["partialTraits"] == nil {
+                    for (name,value) in Self.screenTraits { combined[name] = value }
+                }
+                for name in Self.screenTraits.keys where fields[name] != nil {
+                    let undefined = Self.unspecifiedTraits[name] ?? 0
+                    if fields[name] != undefined { combined[name] = fields[name] }
+                }
+                if let category = fields["preferredContentSizeCategory"] { combined["preferredContentSizeCategory"] = category }
+            }
+            let traits = try make("UITraitCollection")
+            attributes[traits] = combined
+            cpu.x[0] = traits
+        case ("UITraitCollection","userInterfaceStyle"), ("UITraitCollection","userInterfaceIdiom"),
+             ("UITraitCollection","horizontalSizeClass"), ("UITraitCollection","verticalSizeClass"),
+             ("UITraitCollection","displayGamut"), ("UITraitCollection","displayScale"),
+             ("UITraitCollection","layoutDirection"), ("UITraitCollection","accessibilityContrast"):
+            let fields = attributes[object] ?? [:]
+            let defaults = fields["partialTraits"] == nil ? Self.screenTraits : Self.unspecifiedTraits
+            let value = fields[selector] ?? defaults[selector] ?? 0
+            if selector == "displayScale" { cpu.fp[0] = value; cpu.fpHigh[0] = 0 }
+            else { cpu.x[0] = value }
         case ("UIApplication","preferredContentSizeCategory"), ("UITraitCollection","preferredContentSizeCategory"):
             // The virtual display uses the default Dynamic Type size.
             if attributes[object]?["preferredContentSizeCategory"] == nil {
@@ -3029,7 +3090,6 @@ extension UIKitGuest {
                 attributes[object,default:[:]]["preferredContentSizeCategory"] = category
             }
             cpu.x[0] = attributes[object]?["preferredContentSizeCategory"] ?? 0
-        case ("UITraitCollection","verticalSizeClass"): cpu.x[0] = 2
         case ("UIView","semanticContentAttribute"):
             cpu.x[0] = attributes[object]?["semanticContentAttribute"] ?? 0
         case ("UIView","setSemanticContentAttribute:"):
@@ -3052,9 +3112,7 @@ extension UIKitGuest {
                 depth += 1
             }
             cpu.x[0] = attributes[view]?["semanticContentAttribute"] == 4 ? 1 : 0
-        case ("UIApplication","userInterfaceLayoutDirection"), ("UITraitCollection","layoutDirection"),
-             ("UITraitCollection","accessibilityContrast"): cpu.x[0] = 0
-        case ("UITraitCollection","displayScale"): cpu.fp[0] = Int(Double(3).bitPattern)
+        case ("UIApplication","userInterfaceLayoutDirection"): cpu.x[0] = 0
         case ("UIScreen","brightness"): cpu.fp[0] = Int(bitPattern:UInt(collection.brightness.bitPattern))
         case ("UIScreen","setBrightness:"):
             let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))

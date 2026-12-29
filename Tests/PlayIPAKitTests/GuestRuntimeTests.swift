@@ -679,6 +679,22 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try send("addIndexesInRange:",Int.max-1,3))
     }
 
+    func testPowUsesFloatingPointArgumentsAndClearsUpperLane() throws {
+        let g = try guest()
+        g.cpu.fp[0] = Int(truncatingIfNeeded:Double(9).bitPattern)
+        g.cpu.fp[1] = Int(truncatingIfNeeded:Double(0.5).bitPattern)
+        g.cpu.fpHigh[0] = -1
+        try g.dispatch("_pow")
+        XCTAssertEqual(g.cpu.fp[0],Int(truncatingIfNeeded:Double(3).bitPattern))
+        XCTAssertEqual(g.cpu.fpHigh[0],0)
+        g.cpu.fp[0] = Int(Float(-2).bitPattern)
+        g.cpu.fp[1] = Int(Float(3).bitPattern)
+        g.cpu.fpHigh[0] = -1
+        try g.dispatch("_powf")
+        XCTAssertEqual(g.cpu.fp[0],Int(Float(-8).bitPattern))
+        XCTAssertEqual(g.cpu.fpHigh[0],0)
+    }
+
     func testModfWritesIntegralPartAndReturnsSignedFraction() throws {
         let g = try guest(), out = try g.cpu.reserve(16)
         for (value,whole,fraction) in [(123.75,123.0,0.75),(-3.25,-3.0,-0.25),(-4.0,-4.0,-0.0),

@@ -279,6 +279,8 @@ extension UIKitGuest {
     }
 
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind == "UIActivityIndicatorView", objects[object] != nil,
+           try activityIndicator(selector,object,arg) { return true }
         // Foundation collections allocate in the guest heap. A zone argument
         // does not change the contents or mutability of the returned copy.
         if selector == "mutableCopyWithZone:",

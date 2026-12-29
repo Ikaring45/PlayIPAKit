@@ -461,8 +461,7 @@ final class UIKitGuest {
     // Schedule another turn even if no timer or block remains to drive it.
     var pendingWindowTransition:Bool {
         guard navigation.current != 0, visible != 0, let root = attributes[visible]?["setRootViewController:"], root != 0 else { return false }
-        var state = navigation
-        return (try? state.front(root)) != navigation.current
+        return (try? presentationFront(root).controller) != navigation.current
     }
     private var needsNextFrame:Bool { hasRunnableBlocks || hasTimedWork || pendingWindowTransition }
     var hasTimedWork:Bool { hasReadyTransaction || mainSourceDue || hasLayerAnimationWork || !deniedTasks.isEmpty || workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
@@ -1017,6 +1016,8 @@ final class UIKitGuest {
             return "UICTContentSizeCategory"+suffix
         }
         switch symbol {
+        case "_UIFontSlantTrait": return "NSCTFontSlantTrait"
+        case "_UIFontWidthTrait": return "NSCTFontWidthTrait"
         case "_UIFontWeightTrait": return "NSCTFontWeightTrait"
         case "_UIFontSymbolicTrait": return "NSCTFontSymbolicTrait"
         case "_UIFontDescriptorFamilyAttribute": return "NSFontFamilyAttribute"
@@ -1161,7 +1162,7 @@ final class UIKitGuest {
         "CABasicAnimation":"CAPropertyAnimation","CAPropertyAnimation":"CAAnimation",
         "CAAnimation":"NSObject","CAMediaTimingFunction":"NSObject",
         "CAShapeLayer":"CALayer","CAGradientLayer":"CALayer","UIWindowScene":"UIScene","UIButton":"UIControl","UIControl":"UIView",
-        "UILabel":"UIView","UIWindow":"UIView","UIView":"UIResponder","UIImageView":"UIView",
+        "UIActivityIndicatorView":"UIView","UILabel":"UIView","UIWindow":"UIView","UIView":"UIResponder","UIImageView":"UIView",
         "UIScrollView":"UIView","UINavigationBar":"UIView","UIToolbar":"UIView",
         "UIViewController":"UIResponder","UINavigationController":"UIViewController",
         "UITabBarController":"UIViewController","UITableViewController":"UIViewController",
@@ -3067,6 +3068,17 @@ final class UIKitGuest {
             let fraction = whole == value ? (value.sign == .minus ? -0.0 : 0.0) : value - whole
             try cpu.write(id,single ? Int(Float(whole).bitPattern) : Int(truncatingIfNeeded:whole.bitPattern),single ? 4 : 8)
             cpu.fp[0] = single ? Int(Float(fraction).bitPattern) : Int(truncatingIfNeeded:fraction.bitPattern)
+            cpu.fpHigh[0] = 0
+        case "_pow","_powf":
+            if symbol == "_powf" {
+                let base = Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0]))
+                let exponent = Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[1]))
+                cpu.fp[0] = Int(pow(base,exponent).bitPattern)
+            } else {
+                let base = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+                let exponent = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[1]))
+                cpu.fp[0] = Int(truncatingIfNeeded:pow(base,exponent).bitPattern)
+            }
             cpu.fpHigh[0] = 0
         case "___sincos_stret", "_sin", "_cos":
             let angle = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))

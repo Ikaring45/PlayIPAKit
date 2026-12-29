@@ -53,6 +53,49 @@ final class GuestFontDescriptorTests: XCTestCase {
         XCTAssertEqual(try send(g,descriptor,"symbolicTraits"),1)
     }
 
+    func testDescriptorObjectForKeyReturnsBoxedAttributesAndTraits() throws {
+        let g = try guest()
+        g.image.imports[8200] = "_OBJC_CLASS_$_UIFontDescriptor"
+        let family = 8304, size = 8312, traits = 8320, weight = 8328, slant = 8336, width = 8344, symbolic = 8352
+        g.image.imports[family] = "_UIFontDescriptorFamilyAttribute"
+        g.image.imports[size] = "_UIFontDescriptorSizeAttribute"
+        g.image.imports[traits] = "_UIFontDescriptorTraitsAttribute"
+        g.image.imports[weight] = "_UIFontWeightTrait"
+        g.image.imports[slant] = "_UIFontSlantTrait"
+        g.image.imports[width] = "_UIFontWidthTrait"
+        g.image.imports[symbolic] = "_UIFontSymbolicTrait"
+        func store(_ target:Int,_ key:Int,_ value:Int) throws {
+            g.cpu.x[3] = key
+            _ = try send(g,target,"setObject:forKey:",value)
+        }
+        func checkNumber(_ target:Int,_ key:Int,_ expected:Double) throws {
+            let number = try send(g,target,"objectForKey:",key)
+            XCTAssertEqual(g.type(number),"NSNumber")
+            _ = try send(g,number,"doubleValue")
+            XCTAssertEqual(g.cpu.fp[0],Int(truncatingIfNeeded:expected.bitPattern))
+        }
+        let fields = try g.make("NSMutableDictionary"), values = try g.make("NSMutableDictionary")
+        try store(values,weight,g.boxedScalar(0.56))
+        try store(values,slant,g.boxedScalar(0.13))
+        try store(values,width,g.boxedScalar(-0.25))
+        try store(fields,traits,values)
+        try store(fields,size,g.boxedScalar(15.5))
+        try store(fields,family,g.modelText("System"))
+        let descriptor = try send(g,8200,"fontDescriptorWithFontAttributes:",fields)
+        let name = try send(g,descriptor,"objectForKey:",family)
+        XCTAssertEqual(g.type(name),"NSString")
+        XCTAssertEqual(try g.text(name),"System")
+        try checkNumber(descriptor,size,15.5)
+        let dict = try send(g,descriptor,"objectForKey:",traits)
+        XCTAssertEqual(g.type(dict),"NSDictionary")
+        XCTAssertEqual(try send(g,descriptor,"objectForKey:",traits),dict)
+        try checkNumber(dict,weight,0.56)
+        try checkNumber(dict,slant,0.13)
+        try checkNumber(dict,width,-0.25)
+        try checkNumber(dict,symbolic,3)
+        XCTAssertEqual(try send(g,descriptor,"objectForKey:",g.modelText("unknown")),0)
+    }
+
     func testDescriptorRoundTripPreservesExactWeightAndSize() throws {
         let g = try guest()
         for weight in [-0.4, 0.0, 0.3, 0.4, 0.56] {

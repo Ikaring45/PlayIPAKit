@@ -7,6 +7,7 @@ struct GuestNavigation {
         "presentViewController:animated:completion:", "dismissViewControllerAnimated:completion:",
         "isBeingPresented", "isBeingDismissed", "presentedViewController", "presentingViewController"
     ]
+    var completions = [(controller:Int,appearing:Bool,block:Int)]()
     var barProxies = [String:Int]()
     var stacks = [Int:[Int]]()
     var parents = [Int:Int]()
@@ -79,7 +80,18 @@ struct GuestNavigation {
 
 extension UIKitGuest {
     func routeNavigation(_ id:Int,_ selector:String,_ arg:Int) throws -> Bool {
+        let present = selector == "presentViewController:animated:completion:"
+        let dismiss = selector == "dismissViewControllerAnimated:completion:"
+        let affected = present ? arg : (dismiss ? (navigation.modals[id] ?? (navigation.presenters[id] != nil ? id : 0)) : 0)
         guard let value = try navigation.route(id,selector,arg) else { return false }
+        if affected != 0 {
+            let handler = cpu.x[present ? 4 : 3]
+            if handler != 0 {
+                guard navigation.completions.count < 64 else { throw Stop("画面遷移の完了処理上限") }
+                let (_,copy) = try copyGuestBlock(handler)
+                navigation.completions.append((affected,present,copy))
+            }
+        }
         switch selector {
         case "initWithRootViewController:", "pushViewController:animated:", "popViewControllerAnimated:":
             invalidateEmbeddedNavigation(id)
@@ -142,10 +154,56 @@ extension UIKitGuest {
         return view
     }
 
+    // A controller in a visible embedded stack can present over the window.
+    // A detached or hidden containment tree must never cover the actual root.
+    func presentationFront(_ root:Int) throws -> (controller:Int,depth:Int) {
+        var state = navigation
+        var front = try state.front(root), depth = state.depth
+        var visited = Set<Int>()
+        while !state.modals.isEmpty, let base = attributes[front]?["view"] {
+            guard visited.insert(front).inserted, visited.count <= 64 else { throw Stop("画面の循環参照") }
+            var candidate:Int?
+            for owner in state.modals.keys.sorted() {
+                guard var view = attributes[owner]?["view"] else { continue }
+                for _ in 0..<128 {
+                    if attributes[view]?["setHidden:"] == 1 { break }
+                    if view == base { candidate = state.modals[owner]; break }
+                    guard let parent = attributes[view]?["superview"], parent != 0 else { break }
+                    view = parent
+                }
+                if candidate != nil { break }
+            }
+            guard let modal = candidate else { break }
+            front = try state.front(modal)
+            depth += 1 + state.depth
+        }
+        return (front,depth)
+    }
+
+    private func finishPresentation(_ next:Int) throws {
+        var index = 0
+        while index < navigation.completions.count {
+            let item = navigation.completions[index]
+            var current = next
+            for _ in 0..<64 {
+                if current == item.controller { break }
+                guard let parent = navigation.parents[current] else { break }
+                current = parent
+            }
+            let cancelled = item.appearing && navigation.presenters[item.controller] == nil
+            let ready = item.appearing ? current == item.controller : navigation.presenters[item.controller] == nil
+            if !ready && !cancelled { index += 1; continue }
+            if ready { try enqueueAnimationCompletion(item.block) }
+            navigation.completions.remove(at:index)
+            try releaseCopiedBlock(item.block)
+        }
+    }
+
     func updateController() throws {
         guard let root = attributes[visible]?["setRootViewController:"] else { throw Stop("ルートビューがありません（\(cpu.steps) ステップ、ウィンドウ \(objects.values.filter { $0.hasSuffix("Window") }.count)、ルート設定 \(attributes.values.filter { $0["setRootViewController:"] != nil }.count)）") }
         for _ in 0..<16 {
-            let next = try navigation.front(root)
+            let (next,depth) = try presentationFront(root)
+            navigation.depth = depth
             let previous = navigation.current
             let arriving = navigation.presenting, leaving = navigation.dismissing
             // Retire only transitions that were pending before this pass.
@@ -156,11 +214,16 @@ extension UIKitGuest {
             }
             if previous == next {
                 try loadEmbeddedTops(in:next)
-                if try navigation.front(root) == next { return }
+                if try presentationFront(root).controller == next { try finishPresentation(next); return }
                 continue
             }
             if previous != 0 { try invoke(previous,"viewWillDisappear:",1,optional:true) }
-            _ = try loadControllerView(next)
+            let shown = try loadControllerView(next)
+            if next != root, attributes[shown]?["superview"] == nil {
+                let bounds = viewFrames[visible] ?? [0,0,390,844]
+                var remaining = 4096
+                try applyFrame(shown,type(shown),[0,0,bounds[2],bounds[3]],0,&remaining)
+            }
             navigation.current = next
             try invoke(next,"viewWillAppear:",1,optional:true)
             try loadEmbeddedTops(in:next)

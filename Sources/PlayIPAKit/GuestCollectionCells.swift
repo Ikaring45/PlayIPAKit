@@ -202,8 +202,7 @@ extension UIKitGuest {
     func collectionVisibleBounds(_ view:Int) throws -> [Double]? {
         guard visible != 0, attributes[visible]?["setHidden:"] != 1,
               let installed = attributes[visible]?["setRootViewController:"] else { return nil }
-        var stack = navigation
-        guard let root = attributes[try stack.front(installed)]?["view"] else { return nil }
+        guard let root = attributes[try presentationFront(installed).controller]?["view"] else { return nil }
         var path = [Int](), node = view
         while true {
             guard path.count < 65 else { throw Stop("コレクションのビュー階層上限") }

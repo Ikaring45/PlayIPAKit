@@ -121,6 +121,9 @@ extension UIKitGuest {
             // The renderer starts at the installed root controller's view.
             // Its window is implicit unless it has an explicit superview.
             if let window = coveredGuestWindow(forRootView:current) { return window }
+            if visible != 0, controller != 0, navigation.current != 0,
+               current == attributes[navigation.current]?["view"],
+               try presentationFront(controller).controller == navigation.current { return visible }
             guard visible != 0, controller != 0, current == root,
                   (attributes[controller]?["rootWindow"] ?? visible) == visible else { return 0 }
             return visible

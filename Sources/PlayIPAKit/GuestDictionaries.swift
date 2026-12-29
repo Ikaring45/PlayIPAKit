@@ -4,9 +4,10 @@ enum GuestDictionaryLayout: Equatable {
     case stringArray, stringAny, nsStringKeyAny, hashableBlock
     case wordEnumWeak(key:Int,wrapper:Int,protocolName:String)
     case classProtocolArray(key:Int,protocolName:String)
+    case numberProtocol(protocolName:String)
     var hasWordPair:Bool {
         switch self {
-        case .wordEnumWeak, .classProtocolArray: return true
+        case .wordEnumWeak, .classProtocolArray, .numberProtocol: return true
         default: return false
         }
     }
@@ -48,6 +49,18 @@ extension UIKitGuest {
            let value = try? weakShape(p &+ 11,length:length-12), !value.optional,
            let key = try? localDescriptor(p &+ 6), (try? isWordEnum(key)) == true {
             return .wordEnumWeak(key:key,wrapper:value.wrapper,protocolName:value.protocolName)
+        }
+        // NSNumber and a single imported Objective-C protocol existential
+        // are both one pointer wide. Exclude compositions and optional values.
+        if length >= 25, try image.load(p &+ 6,2) == 0x6f53,
+           let shape = try? image.string(image.offset(p &+ 6),limit:length-6),
+           shape.utf8.count == length-6, shape.hasPrefix("So8NSNumberCSo"), shape.hasSuffix("_pG") {
+            let body = shape.dropFirst("So8NSNumberCSo".count).dropLast(3)
+            let digits = body.prefix { $0.isASCII && $0.isNumber }
+            let name = body.dropFirst(digits.count)
+            guard !name.isEmpty, digits.first != "0", Int(digits) == name.utf8.count,
+                  name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { return nil }
+            return .numberProtocol(protocolName:String(name))
         }
         // A local class reference paired with Array<any ImportedProtocol>.
         // Both the object key and the array's storage reference are one word.

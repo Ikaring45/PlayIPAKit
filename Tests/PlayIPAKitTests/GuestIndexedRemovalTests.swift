@@ -51,6 +51,19 @@ final class GuestIndexedRemovalTests: XCTestCase {
         XCTAssertEqual(Array(g.cpu.fp.prefix(6)),[14.0,26,56,34,2,3].map { Int($0.bitPattern) })
     }
 
+    func testRectStandardizationAndIntegralRoundingUseFloatingPointRegisters() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        func convert(_ name:String,_ rect:[Double]) throws -> [Double] {
+            for (i,x) in rect.enumerated() { g.cpu.fp[i] = Int(truncatingIfNeeded:x.bitPattern) }
+            try g.dispatch(name)
+            return g.cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+        }
+        XCTAssertEqual(try convert("_CGRectStandardize",[12.25,4.5,-17.5,-2.25]),[-5.25,2.25,17.5,2.25])
+        XCTAssertEqual(try convert("_CGRectStandardize",[3.5,4.5,5.5,0]),[3.5,4.5,5.5,0])
+        XCTAssertEqual(try convert("_CGRectIntegral",[12.25,4.5,-17.5,-2.25]),[-6,2,19,3])
+        XCTAssertEqual(try convert("_CGRectIntegral",[.infinity,.infinity,0,0]),[.infinity,.infinity,0,0])
+    }
+
     func testRemovesOriginalPositionsPreservingDuplicatesAndCopies() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let array = try g.make("NSMutableArray")

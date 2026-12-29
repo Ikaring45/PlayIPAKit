@@ -1498,6 +1498,19 @@ final class UIKitGuest {
                 return values
             }
             cpu.x[0] = components(0) == components(length) ? 1 : 0
+        case "_CGRectStandardize","_CGRectIntegral":
+            for axis in 0..<2 {
+                var origin = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[axis]))
+                var length = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[axis+2]))
+                if length < 0 { origin += length; length = -length }
+                if symbol == "_CGRectIntegral", origin.isFinite, length.isFinite {
+                    let limit = ceil(origin+length)
+                    origin = floor(origin)
+                    length = limit-origin
+                }
+                cpu.fp[axis] = Int(truncatingIfNeeded:origin.bitPattern)
+                cpu.fp[axis+2] = Int(truncatingIfNeeded:length.bitPattern)
+            }
         case "_CGRectInset","_CGRectOffset":
             let fields = cpu.fp.prefix(6).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
             for axis in 0..<2 {

@@ -47,18 +47,24 @@ struct GuestVideoPage:Sendable {
         article{min-width:0;overflow-wrap:anywhere}
         h2{font-size:16px;line-height:1.45;font-weight:600;margin:9px 0 5px}
         p{margin:0;color:var(--meta);font-size:13px}
+        .plain{grid-column:1/-1;display:grid;grid-template-columns:34px minmax(0,1fr);align-items:start;gap:12px;border-top:1px solid var(--tile);padding-top:16px}
+        .plain h2{margin-top:0}
+        .plain .num{border-radius:9px;background:var(--tile);line-height:34px;text-align:center;font-size:14px;font-weight:600;color:var(--meta)}
         </style><body><header><h1>「\(escape(query))」の検索結果</h1><small>\(videos.count)件</small></header><main>
         """
         if videos.isEmpty { html += "<p>表示できる動画がありません。別の言葉で検索してください。</p>" }
-        for video in videos {
-            html += "<article><div class=\"art\">"
+        for (index,video) in videos.enumerated() {
+            let title = "<h2 dir=\"auto\">"+escape(video.title)+"</h2>"
+            let detail = [video.channel,video.views].filter { !$0.isEmpty }
             if let image = pictures[video.id], Self.isJPEG(image) {
-                html += "<img alt=\"\" src=\"data:image/jpeg;base64,"+image.base64EncodedString()+"\">"
-            } else { html += "サムネイルなし" }
-            if !video.duration.isEmpty { html += "<time>"+escape(video.duration)+"</time>" }
-            html += "</div><h2 dir=\"auto\">"+escape(video.title)+"</h2>"
-            let detail = [video.channel,video.views].filter { !$0.isEmpty }.joined(separator:" · ")
-            html += "<p dir=\"auto\">"+escape(detail)+"</p></article>"
+                html += "<article><div class=\"art\"><img alt=\"\" src=\"data:image/jpeg;base64,"+image.base64EncodedString()+"\">"
+                if !video.duration.isEmpty { html += "<time>"+escape(video.duration)+"</time>" }
+                html += "</div>"+title+"<p dir=\"auto\">"+escape(detail.joined(separator:" · "))+"</p></article>"
+            } else {
+                let line = (detail + [video.duration]).filter { !$0.isEmpty }.joined(separator:" · ")
+                html += "<article class=\"plain\"><span class=\"num\" aria-label=\"サムネイルなし\">"
+                html += String(index+1)+"</span><div>"+title+"<p dir=\"auto\">"+escape(line)+"</p></div></article>"
+            }
         }
         return html + "</main></body></html>"
     }

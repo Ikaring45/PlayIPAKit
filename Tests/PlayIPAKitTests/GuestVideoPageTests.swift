@@ -13,6 +13,8 @@ final class GuestVideoPageTests:XCTestCase {
         XCTAssertTrue(plain.contains("a&lt;b"))
         XCTAssertTrue(plain.contains("A &lt; B"))
         XCTAssertTrue(plain.contains("サムネイルなし"))
+        XCTAssertTrue(plain.contains("class=\"plain\""))
+        XCTAssertFalse(plain.contains("class=\"art\""))
         XCTAssertTrue(plain.contains("1:02"))
         XCTAssertTrue(plain.contains("42回"))
         XCTAssertFalse(plain.contains("https://"))

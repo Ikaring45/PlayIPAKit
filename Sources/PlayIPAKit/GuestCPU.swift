@@ -787,16 +787,28 @@ final class GuestCPU {
                 }
                 fp[d] = arithmetic(fp[n],fp[m])
                 fpHigh[d] = arithmetic(fpHigh[n],fpHigh[m])
-            case _ where op & 0xbffffc00 == 0x2e21d800 || op & 0xbfe0fc00 == 0x0ea08400:
-                func lanes(_ left:Int,_ right:Int) -> Int {
-                    var result = 0
-                    for shift in [0,32] {
-                        let l = UInt32(truncatingIfNeeded:left >> shift)
-                        let r = UInt32(truncatingIfNeeded:right >> shift)
-                        let bits = op & 0x20000000 != 0 ? Float(l).bitPattern : l &+ r
-                        result |= Int(bits) << shift
+            case _ where op & 0x9fbffc00 == 0x0e21d800:
+                // AdvSIMD integer lanes to floating point, no fractional bits.
+                let unsigned = op & 0x20000000 != 0, doubles = op & 0x400000 != 0
+                let wide = op & 0x40000000 != 0
+                guard wide || !doubles else { throw Stop("不正な SIMD 浮動小数点変換幅") }
+                func convert(_ word:Int) -> Int {
+                    if doubles {
+                        let value = unsigned ? Double(UInt(bitPattern:word)) : Double(word)
+                        return Int(truncatingIfNeeded:value.bitPattern)
                     }
-                    return result
+                    func single(_ part:Int) -> Int {
+                        let raw = UInt32(truncatingIfNeeded:part)
+                        return Int((unsigned ? Float(raw) : Float(Int32(bitPattern:raw))).bitPattern)
+                    }
+                    return single(word) | (single(word >> 32) << 32)
+                }
+                fp[d] = convert(fp[n])
+                fpHigh[d] = wide ? convert(fpHigh[n]) : 0
+            case _ where op & 0xbfe0fc00 == 0x0ea08400:
+                func lanes(_ left:Int,_ right:Int) -> Int {
+                    let low = (left &+ right) & 0xffffffff
+                    return low | (((left >> 32) + (right >> 32)) << 32)
                 }
                 fp[d] = lanes(fp[n],fp[m])
                 fpHigh[d] = op & 0x40000000 != 0 ? lanes(fpHigh[n],fpHigh[m]) : 0
@@ -1099,6 +1111,24 @@ final class GuestCPU {
             case _ where op & 0xbffffc00 == 0x2e205800:
                 fp[d] = ~fp[n]
                 fpHigh[d] = op & 0x40000000 != 0 ? ~fpHigh[n] : 0
+            case _ where op & 0x9f80fc00 == 0x0f00a400:
+                // SSHLL/USHLL including the zero-shift aliases. Read the
+                // selected half before writing a potentially aliased result.
+                let imm = (op >> 16) & 127
+                guard (8..<64).contains(imm) else { throw Stop("不正な拡張シフト幅") }
+                let bits = imm < 16 ? 8 : (imm < 32 ? 16 : 32)
+                let shift = imm - bits, outBits = 2*bits
+                let source = op & 0x40000000 == 0 ? fp[n] : fpHigh[n]
+                let mask = (1 << bits) - 1, outMask = outBits == 64 ? -1 : (1 << outBits) - 1
+                var lo = 0, hi = 0
+                for i in 0..<(64/bits) {
+                    let x = (source >> (i*bits)) & mask
+                    let y = op & 0x20000000 != 0 ? x : signed(x,bits)
+                    let lane = ((y << shift) & outMask) << ((i*outBits)%64)
+                    if i*outBits < 64 { lo |= lane } else { hi |= lane }
+                }
+                fp[d] = lo
+                fpHigh[d] = hi
             case _ where op & 0x9ff8ec00 == 0x0f00c400:
                 // MOVI/MVNI, MSL #8 or #16. Set the vacated bits before
                 // inversion, then replicate each 32-bit lane.

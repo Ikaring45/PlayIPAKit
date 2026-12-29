@@ -20,6 +20,23 @@ final class GuestPairLongTests:XCTestCase {
         return cpu
     }
 
+    func testWidenShiftsAndVectorConversion() throws {
+        let widened = try run(0x2f20a400,Int(bitPattern:0xffffffff12345678),-1)
+        XCTAssertEqual(widened.fp[0],0x12345678)
+        XCTAssertEqual(widened.fpHigh[0],0xffffffff)
+        let high = try run(0x4f11a400,0,Int(bitPattern:0xfffe00048000ffff))
+        XCTAssertEqual(high.fp[0],Int(bitPattern:0xffff0000fffffffe))
+        XCTAssertEqual(high.fpHigh[0],Int(bitPattern:0xfffffffc00000008))
+        let cvt = try run(0x6e61d800,255,-1)
+        XCTAssertEqual(cvt.fp[0],Int(truncatingIfNeeded:Double(255).bitPattern))
+        XCTAssertEqual(cvt.fpHigh[0],Int(truncatingIfNeeded:Double(UInt.max).bitPattern))
+        let single = try run(0x0e21d800,Int(bitPattern:0xffffffff00000001),-1)
+        XCTAssertEqual(single.fp[0],Int(bitPattern:0xbf8000003f800000))
+        XCTAssertEqual(single.fpHigh[0],0)
+        XCTAssertThrowsError(try run(0x2e61d800,1,2))
+        XCTAssertThrowsError(try run(0x2f40a400,1,2))
+    }
+
     func testModifiedImmediateShiftsOnesBeforeInverting() throws {
         let narrow = try run(0x2f01d7e0,0,0,prior:-1)
         XCTAssertEqual(narrow.fp[0],Int(bitPattern:0xffc00000ffc00000))

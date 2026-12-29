@@ -433,10 +433,13 @@ final class UIKitGuest {
     var animationsEnabled = true
     var animationDuration = 0.0
     func enqueueAnimationCompletion(_ handler:Int) throws {
-        guard pendingBlocks.count < 256 else { throw Stop("アニメーション完了処理の上限") }
+        try enqueueMainCompletion(handler,argument:1)
+    }
+    func enqueueMainCompletion(_ handler:Int,argument:Int? = nil) throws {
+        guard pendingBlocks.count < 256 else { throw Stop("メインキューの完了処理上限") }
         let queue = try swiftMainQueue()
         let (entry,copy) = try copyGuestBlock(handler)
-        pendingBlocks.append(.init(entry,copy,true,"com.apple.main-thread",nil,1,queue,releaseAfterCall:true))
+        pendingBlocks.append(.init(entry,copy,true,"com.apple.main-thread",nil,argument,queue,releaseAfterCall:true))
     }
     private var delayed = [(deadline:Int,item:WorkItem)]()
     var timerSources = Set<Int>()

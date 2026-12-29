@@ -70,6 +70,7 @@ extension UIKitGuest {
         var registration = [String:Int]()
         var domains = [Int:Int]()
         var sharedSession = 0
+        var websiteStore = 0
         var predicates = [Int:GuestComparison]()
         var formatOperations = 0
         var numberFormatOperations = 0
@@ -2266,6 +2267,10 @@ extension UIKitGuest {
             attributes[object,default:[:]]["delegate"] = arg
         case ("UIApplication","delegate"), ("UIWindowScene","delegate"), ("UNUserNotificationCenter","delegate"):
             cpu.x[0] = attributes[object]?["delegate"] ?? 0
+        case ("UIApplication","setApplicationIconBadgeNumber:"):
+            attributes[object,default:[:]]["applicationIconBadgeNumber"] = max(0,arg)
+        case ("UIApplication","applicationIconBadgeNumber"):
+            cpu.x[0] = attributes[object]?["applicationIconBadgeNumber"] ?? 0
         case ("UIApplication","applicationState"), ("UIWindowScene","activationState"):
             cpu.x[0] = applicationState
         case ("UIColor","colorWithDynamicProvider:"), ("UIColor","initWithDynamicProvider:"):
@@ -2601,6 +2606,24 @@ extension UIKitGuest {
             if kind == "UINavigationController" { navigation.stacks[object] = []; invalidateEmbeddedNavigation(object) }
             if second != 0 { attributes[object,default:[:]]["nibBundle"] = second }
             cpu.x[0] = object
+        // Web content has no backing browser in this interpreter. The guest's
+        // store starts empty and is isolated from all host website data.
+        case ("WKWebsiteDataStore","defaultDataStore"):
+            if collection.websiteStore == 0 { collection.websiteStore = try make(kind) }
+            cpu.x[0] = collection.websiteStore
+        case ("WKWebsiteDataStore","nonPersistentDataStore"):
+            cpu.x[0] = try make(kind)
+        case ("WKWebsiteDataStore","allWebsiteDataTypes"):
+            let set = try make("NSSet")
+            collection.arrays[set] = []
+            cpu.x[0] = set
+        case ("WKWebsiteDataStore","fetchDataRecordsOfTypes:completionHandler:"):
+            let records = try make("NSArray")
+            collection.arrays[records] = []
+            try enqueueMainCompletion(second,argument:records)
+        case ("WKWebsiteDataStore","removeDataOfTypes:forDataRecords:completionHandler:"),
+             ("WKWebsiteDataStore","removeDataOfTypes:modifiedSince:completionHandler:"):
+            if cpu.x[4] != 0 { try enqueueMainCompletion(cpu.x[4]) }
         case ("UIApplication","connectedScenes"), ("UIApplication","openSessions"):
             let set = try make("NSSet")
             let value = selector == "connectedScenes" ? connectedScene : attributes[connectedScene]?["session"] ?? 0

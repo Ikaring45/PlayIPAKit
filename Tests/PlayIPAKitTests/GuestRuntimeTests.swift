@@ -679,6 +679,22 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try send("addIndexesInRange:",Int.max-1,3))
     }
 
+    func testBadgeChangesOnlyTheGuestApplication() throws {
+        let g = try guest(), application = try g.make("UIApplication")
+        func badge() throws -> Int {
+            g.cpu.x[0] = application
+            try g.dispatch("_objc_msgSend$applicationIconBadgeNumber")
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try badge(),0)
+        for number in [13,0,42,-1] {
+            g.cpu.x[0] = application
+            g.cpu.x[2] = number
+            try g.dispatch("_objc_msgSend$setApplicationIconBadgeNumber:")
+            XCTAssertEqual(try badge(),max(0,number))
+        }
+    }
+
     func testPowUsesFloatingPointArgumentsAndClearsUpperLane() throws {
         let g = try guest()
         g.cpu.fp[0] = Int(truncatingIfNeeded:Double(9).bitPattern)

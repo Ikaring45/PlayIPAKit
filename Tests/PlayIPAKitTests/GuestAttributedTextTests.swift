@@ -21,32 +21,22 @@ final class GuestAttributedTextTests:XCTestCase {
         let font = try g.modelText("NSFont"), color = try g.modelText("NSColor")
         let typeface = try g.make("UIFont")
         try send(g,run,"initWithString:",g.modelText("東京🚃大阪"))
-        g.cpu.x[4] = 0
-        g.cpu.x[5] = 6
-        try send(g,run,"addAttribute:value:range:",font,typeface)
-        g.cpu.x[4] = 4
-        g.cpu.x[5] = 2
-        try send(g,run,"addAttribute:value:range:",color,g.make("UIColor"))
+        try send(g,run,"addAttribute:value:range:",font,typeface,0,6)
+        try send(g,run,"addAttribute:value:range:",color,g.make("UIColor"),4,2)
 
         let key = "attribute:atIndex:longestEffectiveRange:inRange:"
-        g.cpu.x[4] = out
-        g.cpu.x[5] = 1
         g.cpu.x[6] = 4
-        XCTAssertEqual(try send(g,run,key,font,4),typeface)
+        XCTAssertEqual(try send(g,run,key,font,4,out,1),typeface)
         XCTAssertEqual(try g.cpu.read(out,8),1)
         XCTAssertEqual(try g.cpu.read(out+8,8),4)
-        g.cpu.x[4] = 1
-        g.cpu.x[5] = 4
-        let style = try send(g,run,"attributesAtIndex:longestEffectiveRange:inRange:",4,out)
+        let style = try send(g,run,"attributesAtIndex:longestEffectiveRange:inRange:",4,out,1,4)
         XCTAssertEqual(g.collection.dictionaries[style]?["sNSFont"],typeface)
         XCTAssertEqual(try g.cpu.read(out,8),4)
         XCTAssertEqual(try g.cpu.read(out+8,8),1)
-        g.cpu.x[4] = out
-        g.cpu.x[5] = 1
         g.cpu.x[6] = 4
-        XCTAssertThrowsError(try send(g,run,key,font,0))
+        XCTAssertThrowsError(try send(g,run,key,font,0,out,1))
         g.cpu.x[6] = Int.max
-        XCTAssertThrowsError(try send(g,run,key,font,1))
+        XCTAssertThrowsError(try send(g,run,key,font,1,out,1))
     }
 
     func testUTF16SnapshotAndEffectiveRange() throws {

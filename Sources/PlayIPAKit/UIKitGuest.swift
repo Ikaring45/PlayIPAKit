@@ -28,6 +28,11 @@ struct GuestLabel {
         let area = visibleRect
         return area[2] > 0 && area[3] > 0
     }
+    func acceptsInput(_ id:Int) -> Bool {
+        guard button == id, opacity > 0, hasVisibleArea else { return false }
+        let area = Self.intersection(visibleRect,[0,0,390,844])
+        return area[2] > 0 && area[3] > 0
+    }
     var contentInsets = [0.0,0.0,0.0,0.0]
     var fontSize = 17.0, bold = false
     var background = "clearColor"
@@ -107,6 +112,7 @@ final class UIKitGuest {
     }
     var loops = [Int:Int]()
     var loopSources = [Int:LoopSource]()
+    var transactionCompletions = [LayerTransaction]()
     var layerTransactions = [Int:[LayerTransaction]]()
     var dirtyDisplayLayers = Set<Int>()
     var layerAnimations = [Int:GuestLayerAnimation]()
@@ -125,9 +131,14 @@ final class UIKitGuest {
     var flowRects = [Int:[Int:[Double]]]()
     var mainOperationQueue = 0
     private var executingOperations = [Int:Int]()
+    private func activeOperations(_ queue:Int) -> Int {
+        scheduler.workers.values.reduce(executingOperations[queue] ?? 0) { count, thread in
+            count + (thread.result == nil && thread.dispatchBlock?.queue == queue ? 1 : 0)
+        }
+    }
     func operationCount(_ queue:Int) -> Int {
         let held = deniedTasks.reduce(0) { $0 + ($1.queue == queue ? 1 : 0) }
-        return pendingBlocks.reduce((executingOperations[queue] ?? 0) + held) { $0 + ($1.queue == queue ? 1 : 0) }
+        return pendingBlocks.reduce(activeOperations(queue) + held) { $0 + ($1.queue == queue ? 1 : 0) }
     }
     func configureOperationTarget(_ queue:Int,_ target:Int) throws {
         guard queue != mainOperationQueue, queue != currentQueue,
@@ -221,7 +232,7 @@ final class UIKitGuest {
         guard pendingBlocks.count < 256 else { throw Stop("操作キューの上限") }
         let (entry,copy) = try copyGuestBlock(handler)
         let route = operationRoute(queue,"guest.operation")
-        pendingBlocks.append(.init(entry,copy,route.main,route.label,nil,argument,queue,releaseAfterCall:true,additional:additional))
+        pendingBlocks.append(.init(entry,copy,route.main,route.label,nil,argument,queue,releaseAfterCall:true,additional:additional,dispatchBlock:true))
     }
     var currentQueue = 0
     var queueSpecific = [Int:[Int:Int]]()
@@ -388,15 +399,19 @@ final class UIKitGuest {
         return path
     }
     private func availableDispatch(_ item:WorkItem) -> Bool {
+        if objects[item.queue] == "NSOperationQueue" {
+            let limit = attributes[item.queue]?["limit"] ?? -1
+            if limit > 0 && activeOperations(item.queue) >= limit { return false }
+        }
         if occupiedDispatchQueues.isEmpty { return true }
         guard let path = dispatchPath(item.queue) else { return false }
         return !path.contains(where:occupiedDispatchQueues.contains)
     }
     private var hasRunnableBlocks:Bool {
-        !pendingBlocks.isEmpty && (occupiedDispatchQueues.isEmpty || pendingBlocks.contains(where:availableDispatch))
+        pendingBlocks.contains(where:availableDispatch)
     }
     private func startBackgroundBlock(_ block:WorkItem) throws -> Bool {
-        guard block.dispatchBlock, !block.main, launchUI.active, scheduler.active == nil else { return false }
+        guard block.dispatchBlock, !block.main, (launchUI.active || navigation.current != 0), scheduler.active == nil else { return false }
         guard let path = dispatchPath(block.queue) else { throw Stop("キュー参照の循環または深さ上限") }
         if path.contains(where:{ image.imports[$0] == "__dispatch_main_q" }) { return false }
         let lanes = path.filter { !queueIsConcurrent($0) }
@@ -450,9 +465,9 @@ final class UIKitGuest {
         return (try? state.front(root)) != navigation.current
     }
     private var needsNextFrame:Bool { hasRunnableBlocks || hasTimedWork || pendingWindowTransition }
-    var hasTimedWork:Bool { mainSourceDue || hasLayerAnimationWork || !deniedTasks.isEmpty || workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
+    var hasTimedWork:Bool { hasReadyTransaction || mainSourceDue || hasLayerAnimationWork || !deniedTasks.isEmpty || workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
     func workIsDue(now:Double) -> Bool {
-        if mainSourceDue || pendingWindowTransition || layerAnimationDue(now:now) { return true }
+        if hasReadyTransaction || mainSourceDue || pendingWindowTransition || layerAnimationDue(now:now) { return true }
         let tick = scheduler.now
         if !deniedTasks.isEmpty && (tick >= denialDeadline || deniedTasks.contains { attributes[$0.context]?["state"] == 2 }) { return true }
         return hasRunnableBlocks || workerDue(by:tick) || delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
@@ -561,7 +576,14 @@ final class UIKitGuest {
             pendingBlocks.append(contentsOf:waiting)
         }
     }
+    var shouldPresentEvent:Bool {
+        guard appMain, visible != 0, navigation.current != 0 || launchUI.last != nil else { return false }
+        return cpu.steps - max(cpu.eventStart,cpu.startupSteps) >= min(1_000_000,cpu.executionLimit/2)
+    }
+
     func drainBlocks() throws {
+        try flushTransactionCompletions()
+        if shouldPresentEvent { return }
         for _ in 0..<scheduler.order.count { if try !runWorker() { break } }
         if !delayed.isEmpty || !timerSources.isEmpty { try dueWork(now:scheduler.now) }
         resumeDeniedTasks()
@@ -583,6 +605,7 @@ final class UIKitGuest {
         defer { cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high }
         var index = 0, allowTask = true
         while !pendingBlocks.isEmpty {
+            if shouldPresentEvent { break }
             // An active scene can resume the queue after an appearance or a
             // frame. Do not starve those events when blocks submit more work.
             if index >= 256 {
@@ -601,9 +624,6 @@ final class UIKitGuest {
             if let monitor = pathUpdates.removeValue(forKey:block.context),
                attributes[monitor]?["cancelled"] == 1 { continue }
             cpu.x[31] = argv
-            let operation = type(block.queue) == "NSOperationQueue"
-            if operation { executingOperations[block.queue,default:0] += 1 }
-            defer { if operation { executingOperations[block.queue,default:0] -= 1 } }
             currentQueue = block.queue
             currentQueueLabel = block.label
             inBackgroundBlock = !block.main
@@ -615,6 +635,9 @@ final class UIKitGuest {
             }
             do {
                 if try startBackgroundBlock(block) { continue }
+                let operation = type(block.queue) == "NSOperationQueue"
+                if operation { executingOperations[block.queue,default:0] += 1 }
+                defer { if operation { executingOperations[block.queue,default:0] -= 1 } }
                 if block.entry == 0 && swiftTasks.jobs[block.context] != nil {
                     try runSwiftJob(block.context)
                 } else if block.entry == 0 && type(block.context) == "NSURLSessionDataTask" {
@@ -638,6 +661,7 @@ final class UIKitGuest {
     private var waitDepth = 0
     private var waitingOnMain = false
     private func queueIsConcurrent(_ queue:Int) -> Bool {
+        if objects[queue] == "NSOperationQueue" { return queue != mainOperationQueue && attributes[queue]?["limit"] != 1 }
         if globalsByPriority.values.contains(queue) { return true }
         return (attributes[queue]?["flags"] ?? 0) & 1 != 0 && queues[queue] != nil
     }
@@ -697,9 +721,6 @@ final class UIKitGuest {
             let item = pendingBlocks.remove(at:index)
             if let monitor = pathUpdates.removeValue(forKey:item.context),
                attributes[monitor]?["cancelled"] == 1 { continue }
-            let operation = type(queue) == "NSOperationQueue"
-            if operation { executingOperations[queue,default:0] += 1 }
-            defer { if operation { executingOperations[queue,default:0] -= 1 } }
             currentQueue = queue
             currentQueueLabel = item.label
             inBackgroundBlock = !item.main
@@ -716,6 +737,9 @@ final class UIKitGuest {
             }
             do {
                 if try startBackgroundBlock(item) { continue }
+                let operation = type(queue) == "NSOperationQueue"
+                if operation { executingOperations[queue,default:0] += 1 }
+                defer { if operation { executingOperations[queue,default:0] -= 1 } }
                 if item.entry == 0 && swiftTasks.jobs[item.context] != nil {
                     try runSwiftJob(item.context)
                 } else if item.entry == 0 && type(item.context) == "NSURLSessionDataTask" {
@@ -779,6 +803,8 @@ final class UIKitGuest {
     var attributes = [Int:[String:Int]]()
     var children = [Int:[Int]]()
     var constraints = GuestConstraints()
+    var appearance = GuestAppearance()
+    var textInput = GuestTextInput()
     var gestures = [Int:[Int]]()
     var interactions = [Int:[Int]]()
     var gestureTargets = [Int:[(target:Int,action:String)]]()
@@ -840,7 +866,33 @@ final class UIKitGuest {
         propertyStorage[next] = size
         return next
     }
+    // Constant floating point NSNumber records use the word after the isa.
+    // Check both the section and record alignment before reading that word.
+    func constantFloatingValue(_ id:Int) -> Double? {
+        let isDouble:Bool
+        if let section = image.sections["__objc_doubleobj"], id >= section.address,
+           id <= section.address + section.size - 16, (id-section.address) % 16 == 0 { isDouble = true }
+        else if let section = image.sections["__objc_floatobj"], id >= section.address,
+                id <= section.address + section.size - 16, (id-section.address) % 16 == 0 { isDouble = false }
+        else { return nil }
+        guard let bits = try? image.load(id+8) else { return nil }
+        if let value = collection.floating[id] { return value }
+        let value = isDouble ? Double(bitPattern:UInt64(truncatingIfNeeded:bits))
+                             : Double(Float(bitPattern:UInt32(truncatingIfNeeded:bits)))
+        collection.floating[id] = value
+        collection.numbers[id] = NSNumber(value:value).intValue
+        collection.numberTypes[id] = isDouble ? 100 : 102
+        return value
+    }
+    private static func collectionElementName(_ symbol:String) -> String? {
+        switch symbol {
+        case "_UICollectionElementKindSectionHeader", "_UICollectionElementKindSectionFooter":
+            return String(symbol.dropFirst())
+        default: return nil
+        }
+    }
     func type(_ id: Int) -> String {
+        if constantFloatingValue(id) != nil { return "NSNumber" }
         if let section = image.sections["__objc_intobj"], id >= section.address,
            id <= section.address + section.size - 24, (id-section.address) % 24 == 0 { return "NSNumber" }
         if let section = image.sections["__objc_arrayobj"], id >= section.address,
@@ -852,7 +904,7 @@ final class UIKitGuest {
         if let name = objects[id] ?? classes[id] { return name }
         if let symbol = image.imports[id] {
             switch symbol {
-            case let value where Self.layerStrings[value] != nil || audioConstant(value) != nil || Self.typographyConstant(value) != nil || Self.fileSystemConstant(value) != nil || Self.keychainConstant(value) != nil || Self.errorConstant(value) != nil: return "NSString"
+            case let value where Self.collectionElementName(value) != nil || Self.layerStrings[value] != nil || audioConstant(value) != nil || Self.typographyConstant(value) != nil || Self.fileSystemConstant(value) != nil || Self.keychainConstant(value) != nil || Self.errorConstant(value) != nil: return "NSString"
             case "___kCFBooleanTrue","___kCFBooleanFalse": return "NSNumber"
             case "___NSArray0__struct","___NSArray0__": return "NSArray"
             case "___NSDictionary0__struct","___NSDictionary0__": return "NSDictionary"
@@ -1009,7 +1061,7 @@ final class UIKitGuest {
     func text(_ id: Int) throws -> String {
         if id == 0 { return "" }
         if let s = stringValues[id] { return s }
-        if let symbol = image.imports[id], let reason = Self.errorConstant(symbol) { return reason }
+        if let symbol = image.imports[id], let reason = Self.collectionElementName(symbol) ?? Self.errorConstant(symbol) { return reason }
         if let symbol = image.imports[id], let value = Self.layerStrings[symbol] ?? audioConstant(symbol) ?? Self.typographyConstant(symbol) ?? Self.fileSystemConstant(symbol) ?? Self.keychainConstant(symbol) { return value }
         if let s = objects[id] { return s }
         let chars = try image.load(id &+ 16), length = try image.load(id &+ 24)
@@ -1104,6 +1156,7 @@ final class UIKitGuest {
     ]
 
     static let externalParents = foundationParents.merging([
+        "UITextField":"UIControl","UISearchTextField":"UITextField","UISearchBar":"UIView",
         "NSLayoutDimension":"NSLayoutAnchor","NSLayoutXAxisAnchor":"NSLayoutAnchor","NSLayoutYAxisAnchor":"NSLayoutAnchor",
         "CABasicAnimation":"CAPropertyAnimation","CAPropertyAnimation":"CAAnimation",
         "CAAnimation":"NSObject","CAMediaTimingFunction":"NSObject",
@@ -3566,7 +3619,8 @@ final class UIKitGuest {
                 guard type(arg) == "UIWindowScene" else { throw Stop("UIWindowScene が必要です") }
                 attributes[id,default:[:]]["windowScene"] = arg
                 viewFrames[id] = [0,0,390,844]
-            case "endEditing:": cpu.x[0] = 0 // Guest has no text input responder.
+            case "endEditing:":
+                if try !textInputCall(selector,id,kind,arg) { cpu.x[0] = 0 }
             case "setHidden:": try setGuestHidden(id,arg)
             case "isHidden": cpu.x[0] = attributes[id]?["setHidden:"] ?? 0
             case "rootViewController": cpu.x[0] = attributes[id]?["setRootViewController:"] ?? 0
@@ -3910,7 +3964,7 @@ final class UIKitGuest {
         try drainBlocks()
         cpu.x[0] = launched
         var frame = try snapshot()
-        if !actions.isEmpty || !background.pending.isEmpty || needsNextFrame { frame.session = GuestSession(self) }
+        if !actions.isEmpty || !gestures.isEmpty || !background.pending.isEmpty || needsNextFrame || frame.editorID != 0 || frame.screen?.labels.contains(where:{ $0.button != nil }) == true { frame.session = GuestSession(self) }
         return frame
     }
     private func makeDelegate(_ cls:Int) throws -> Int {
@@ -3970,9 +4024,16 @@ final class UIKitGuest {
     }
     func tap(_ button: Int) throws -> Frame {
         if ui.conformance != nil { return try swiftTap(button) }
-        guard let view = attributes[navigation.current]?["view"], try displayedLabels(in:view).contains(where:{ $0.button == button }),
-              let action = actions[button] else { throw Stop("未対応のボタン操作です") }
-        try invoke(action.target,action.selector,button)
+        guard let view = attributes[navigation.current]?["view"],
+              try displayedLabels(in:view).contains(where:{ $0.acceptsInput(button) })
+        else { throw Stop("未対応のボタン操作です") }
+        if try !sendGuestTap(button), try !focusGuestTextInput(button), attributes[button]?["inputKind"] == nil {
+            guard let action = actions[button] else { throw Stop("未対応のボタン操作です") }
+            try invoke(action.target,action.selector,button)
+        }
+        return try finishInteraction()
+    }
+    func finishInteraction() throws -> Frame {
         try drainBlocks()
         try notifyRunLoop(4)
         try updateController()
@@ -4000,6 +4061,11 @@ final class UIKitGuest {
         frame.pendingTasks = background.pending.count
         frame.timedWork = needsNextFrame
         frame.screen = screen
+        if !guestTextInputSecure, let value = guestTextInputValue(),
+           screen.labels.contains(where:{ $0.acceptsInput(textInput.firstResponder) }) {
+            frame.editorID = textInput.firstResponder
+            frame.editorText = value
+        }
         return frame
     }
 }
@@ -4009,7 +4075,10 @@ actor GuestSession {
     init(_ runtime: UIKitGuest) { self.runtime = runtime }
     // Stay synchronous so no other actor call can touch the active runtime.
     private func perform(_ operation:@escaping @Sendable (UIKitGuest) throws -> Frame) throws -> Frame {
-        var result = try GuestWorker.run(runtime,operation)
+        var result = try GuestWorker.run(runtime) { guest in
+            try guest.cpu.beginUIEvent()
+            return try operation(guest)
+        }
         result.session = self
         return result
     }
@@ -4029,6 +4098,20 @@ actor GuestSession {
         try perform { runtime in
             try runtime.runDueTask(now:Date())
             return try runtime.snapshot()
+        }
+    }
+    func edit(_ field:Int, _ operation:GuestTextEdit, submit:Bool = false) throws -> Frame {
+        try perform { runtime in
+            guard field != 0, runtime.textInput.firstResponder == field, !runtime.guestTextInputSecure,
+                  let view = runtime.attributes[runtime.navigation.current]?["view"],
+                  try runtime.displayedLabels(in:view).contains(where:{ $0.acceptsInput(field) }) else {
+                return try runtime.snapshot()
+            }
+            let accepted = try runtime.editGuestTextInput(operation)
+            if submit && accepted && runtime.textInput.firstResponder == field && !runtime.guestTextInputSecure {
+                try runtime.editGuestTextInput(.submit)
+            }
+            return try runtime.finishInteraction()
         }
     }
     func tap(_ button: Int) throws -> Frame {

@@ -197,6 +197,7 @@ extension UIKitGuest {
     }
     func numberValue(_ id:Int) throws -> Int? {
         if let number = collection.numbers[id] { return number }
+        if constantFloatingValue(id) != nil { return collection.numbers[id] }
         if image.imports[id] == "___kCFBooleanTrue" { return 1 }
         if image.imports[id] == "___kCFBooleanFalse" { return 0 }
         guard let section = image.sections["__objc_intobj"], id >= section.address,
@@ -257,6 +258,10 @@ extension UIKitGuest {
     }
 
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind == "GuestAppearanceProxy" || (kind == "UIView" && selector == "appearance") {
+            if try appearanceCall(selector,object,arg) { return true }
+        }
+        if try textInputCall(selector,object,kind,arg) { return true }
         if selector == "hash", kind == "NSString" || kind == "NSMutableString" ||
            kind == "NSAttributedString" || kind == "NSMutableAttributedString" {
             cpu.x[0] = try text(object).hashValue
@@ -345,7 +350,7 @@ extension UIKitGuest {
         if kind == "UNUserNotificationCenter" || kind == "UNNotificationSettings" {
             if try notificationSettingsCall(selector,object,kind,arg) { return true }
         }
-        if kind.hasPrefix("UI"), kind.hasSuffix("GestureRecognizer"),
+        if kind == "UITouch" || (kind.hasPrefix("UI") && kind.hasSuffix("GestureRecognizer")),
            try gestureMessage(selector,object,arg) { return true }
         if kind == "UIScrollView" || kind == "UICollectionView" || kind == "UITableView" {
             if try scrollMessage(selector,object,arg) { return true }
@@ -445,7 +450,7 @@ extension UIKitGuest {
             guard image.imports[item]?.hasPrefix("_OBJC_CLASS_$_") == true else { return false }
             // A literal's first word can be an imported class pointer (isa).
             // The address of the literal itself still denotes an instance.
-            for name in ["__objc_intobj","__objc_arrayobj","__objc_dictobj","__cfstring"] {
+            for name in ["__objc_intobj","__objc_floatobj","__objc_doubleobj","__objc_arrayobj","__objc_dictobj","__cfstring"] {
                 if let s = image.sections[name], item >= s.address, item < s.address + s.size { return false }
             }
             return true

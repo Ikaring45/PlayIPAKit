@@ -3,6 +3,17 @@ import XCTest
 @testable import PlayIPAKit
 
 final class GuestFlowLayoutTests: XCTestCase {
+    func testSupplementaryKindsBehaveAsImportedStrings() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        g.image.imports[4104] = "_UICollectionElementKindSectionHeader"
+        g.image.imports[4112] = "_UICollectionElementKindSectionFooter"
+        let header = try g.make("NSString")
+        g.stringValues[header] = "UICollectionElementKindSectionHeader"
+        XCTAssertEqual(try send(g,4104,"isEqualToString:",header),1)
+        XCTAssertEqual(try send(g,4112,"isEqualToString:",header),0)
+        XCTAssertEqual(try send(g,4112,"isEqualToString:",4112),1)
+    }
+
     @discardableResult
     private func send(_ g:UIKitGuest,_ id:Int,_ selector:String,_ arg:Int = 0) throws -> Int {
         g.cpu.x[0] = id

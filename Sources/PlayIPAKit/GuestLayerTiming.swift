@@ -5,6 +5,45 @@ extension UIKitGuest {
         var disabled = false
         var duration = 0.25
         var timing = 0
+        var values = [String:Int]()
+        var completion = 0
+        var animations = Set<Int>()
+    }
+
+    // A transaction owns its copied callback until all the animations it
+    // scheduled have finished or been removed. Transfer it to the main queue.
+    var hasReadyTransaction:Bool {
+        if let stack = layerTransactions[localThreadID], stack.count == 1, stack[0].completion != 0 { return true }
+        return transactionCompletions.contains { request in
+            !request.animations.contains(where:{ layerAnimations[$0]?.finished == false })
+        }
+    }
+
+    func flushTransactionCompletions() throws {
+        let thread = localThreadID
+        if let stack = layerTransactions[thread], stack.count == 1,
+           let root = stack.first, root.completion != 0 {
+            try queueTransactionCompletion(root)
+            layerTransactions[thread]?[0].completion = 0
+            layerTransactions[thread]?[0].animations.removeAll()
+        }
+        var index = 0
+        while index < transactionCompletions.count {
+            let request = transactionCompletions[index]
+            if request.animations.contains(where:{ layerAnimations[$0]?.finished == false }) {
+                index += 1
+                continue
+            }
+            try enqueueAnimationCompletion(request.completion)
+            transactionCompletions.remove(at:index)
+            try releaseCopiedBlock(request.completion)
+        }
+    }
+
+    private func queueTransactionCompletion(_ item:LayerTransaction) throws {
+        guard item.completion != 0 else { return }
+        guard transactionCompletions.count < 256 else { throw Stop("描画完了処理の上限") }
+        transactionCompletions.append(item)
     }
 
     func transactionCall(_ selector:String,_ arg:Int) throws -> Bool {
@@ -14,10 +53,47 @@ extension UIKitGuest {
         switch selector {
         case "begin":
             guard stack.count <= 64 else { throw Stop("レイヤートランザクションの上限") }
+            top.completion = 0
+            top.animations.removeAll()
             stack.append(top)
         case "commit":
             guard stack.count > 1 else { throw Stop("レイヤートランザクションが開始されていません") }
+            try queueTransactionCompletion(top)
             stack.removeLast()
+        case "valueForKey:", "setValue:forKey:":
+            let write = selector == "setValue:forKey:"
+            let keyRef = write ? cpu.x[3] : arg
+            let key = try image.imports[keyRef] ?? text(keyRef)
+            switch key {
+            case "_kCATransactionDisableActions", "disableActions":
+                if write { top.disabled = try (animationNumber(arg) ?? 0) != 0 }
+                else { cpu.x[0] = try boxedScalar(top.disabled ? 1 : 0) }
+            case "_kCATransactionAnimationDuration", "animationDuration":
+                if write {
+                    guard let seconds = try animationNumber(arg), seconds.isFinite, seconds >= 0 else { throw Stop("アニメーション時間が不正です") }
+                    top.duration = seconds
+                } else { cpu.x[0] = try boxedScalar(top.duration) }
+            case "_kCATransactionAnimationTimingFunction", "animationTimingFunction":
+                if write { return try transactionCall("setAnimationTimingFunction:",arg) }
+                cpu.x[0] = top.timing
+            case "_kCATransactionCompletionBlock", "completionBlock":
+                if write { return try transactionCall("setCompletionBlock:",arg) }
+                cpu.x[0] = top.completion
+            default:
+                guard !key.isEmpty, key.utf8.count <= 4096 else { throw Stop("描画設定キーが不正です") }
+                if write {
+                    guard top.values.count < 128 || top.values[key] != nil else { throw Stop("描画設定の上限") }
+                    top.values[key] = arg == 0 ? nil : arg
+                } else { cpu.x[0] = top.values[key] ?? 0 }
+            }
+            stack[stack.count-1] = top
+        case "completionBlock": cpu.x[0] = top.completion
+        case "setCompletionBlock:":
+            let copy = try arg == 0 ? 0 : copyGuestBlock(arg).1
+            if top.completion != 0 { try releaseCopiedBlock(top.completion) }
+            top.completion = copy
+            top.animations.removeAll()
+            stack[stack.count-1] = top
         case "disableActions": cpu.x[0] = top.disabled ? 1 : 0
         case "animationDuration": cpu.fp[0] = Int(top.duration.bitPattern); cpu.fpHigh[0] = 0
         case "animationTimingFunction": cpu.x[0] = top.timing

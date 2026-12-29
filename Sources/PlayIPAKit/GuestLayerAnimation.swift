@@ -67,6 +67,7 @@ extension UIKitGuest {
             try animationMessage(copy,"animationDidStop:finished:",!current.cancelled)
         }
         for layer in pending where dirtyDisplayLayers.contains(layer) { try redrawLayer(layer) }
+        try flushTransactionCompletions()
     }
 
     private func animationString(_ text:String) throws -> Int {
@@ -243,6 +244,10 @@ extension UIKitGuest {
         if let key, let old = layerAnimations.first(where:{ !$0.value.cancelled && $0.value.layer == layer && $0.value.key == key }) {
             cancelLayerAnimation(old.key)
         }
+        if var stack = layerTransactions[localThreadID] {
+            for i in stack.indices where stack[i].completion != 0 { stack[i].animations.insert(copy) }
+            layerTransactions[localThreadID] = stack
+        }
         layerAnimations[copy] = GuestLayerAnimation(layer:layer,key:key,start:start,end:max(start,end),
             duration:duration,offset:offset,scalar:scalar,traversals:traversals,reverses:reverses)
     }
@@ -272,13 +277,13 @@ extension UIKitGuest {
         return nil
     }
 
-    private func animationNumber(_ ref:Int) throws -> Double? {
-        if let value = collection.floating[ref] { return value }
+    func animationNumber(_ ref:Int) throws -> Double? {
+        if let value = collection.floating[ref] ?? constantFloatingValue(ref) { return value }
         if let value = try numberValue(ref) { return Double(value) }
         return nil
     }
 
-    private func boxedScalar(_ value:Double) throws -> Int {
+    func boxedScalar(_ value:Double) throws -> Int {
         let ref = try make("NSNumber")
         collection.floating[ref] = value
         collection.numberTypes[ref] = 100
@@ -287,7 +292,7 @@ extension UIKitGuest {
     }
 
     private func layerPropertyCall(_ selector:String,_ id:Int,_ arg:Int) throws -> Bool {
-        let kvc = selector == "setValue:forKey:" || selector == "valueForKey:"
+        let kvc = ["setValue:forKey:", "valueForKey:", "setValue:forKeyPath:", "valueForKeyPath:"].contains(selector)
         let write = selector.hasPrefix("set") && selector.hasSuffix(":")
         let key:String
         if kvc { key = try animationKey(write ? cpu.x[3] : arg) }
@@ -295,6 +300,32 @@ extension UIKitGuest {
             let suffix = selector.dropFirst(3).dropLast()
             key = suffix.prefix(1).lowercased() + suffix.dropFirst()
         } else { key = selector }
+        if kvc {
+            switch key {
+            case "lineWidth","strokeStart","strokeEnd","lineDashPhase","cornerRadius","borderWidth","zPosition":
+                let field = "set" + key.prefix(1).uppercased() + key.dropFirst() + ":"
+                if write {
+                    guard let value = try animationNumber(arg), value.isFinite else { throw Stop("レイヤーの値が不正です") }
+                    cpu.fp[0] = Int(truncatingIfNeeded:value.bitPattern)
+                    return try layerCall(field,id,type(id),0)
+                }
+                let initial:Double = (key == "lineWidth" || key == "strokeEnd") ? 1 : 0
+                let bits = attributes[id]?[field] ?? Int(initial.bitPattern)
+                cpu.x[0] = try boxedScalar(Double(bitPattern:UInt64(truncatingIfNeeded:bits)))
+                return true
+            case "transform.rotation","transform.rotation.z":
+                let matrix = storedMatrix(id,"layerMatrix")
+                let old = atan2(matrix[1],matrix[0])
+                if write {
+                    guard let angle = try animationNumber(arg), angle.isFinite else { throw Stop("回転角が不正です") }
+                    let turn = try LayerMatrix.rotation(angle-old,0,0,1)
+                    let values = LayerMatrix.product(matrix,turn)
+                    for i in values.indices { attributes[id,default:[:]]["layerMatrix"+String(i)] = Int(truncatingIfNeeded:values[i].bitPattern) }
+                } else { cpu.x[0] = try boxedScalar(old) }
+                return true
+            default: break
+            }
+        }
         guard let kind = try dynamicLayerType(id,key) else { return false }
         let field = "layerProperty:"+key
         // Objective-C BOOL (TB) uses w2/w0, including on a guest where

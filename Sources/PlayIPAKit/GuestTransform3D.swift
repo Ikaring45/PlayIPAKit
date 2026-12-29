@@ -2,7 +2,7 @@ import Foundation
 
 // Core Animation stores the 16 CGFloat values row by row. Translation lives
 // in m41...m43. Both this matrix and CGAffineTransform are indirect on arm64.
-private enum LayerMatrix {
+enum LayerMatrix {
     static let identity:[Double] = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
     static let affine = [0,1,4,5,12,13]
 
@@ -86,7 +86,7 @@ extension UIKitGuest {
         try writeLayerMatrix(LayerMatrix.identity,at:address)
     }
 
-    private func storedMatrix(_ layer:Int,_ key:String) -> [Double] {
+    func storedMatrix(_ layer:Int,_ key:String) -> [Double] {
         var values = LayerMatrix.identity
         for i in values.indices {
             if let bits = attributes[layer]?[key+String(i)] {

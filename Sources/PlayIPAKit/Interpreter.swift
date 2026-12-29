@@ -12,6 +12,8 @@ struct Frame {
     let steps: Int
     let pixels: Data
     var screen: GuestScreen?
+    var editorID = 0
+    var editorText:String?
     var session: GuestSession?
     var frameworkCalls = [String:Int]()
 
@@ -21,6 +23,8 @@ struct Frame {
     func frozen(after reason:String) -> Frame {
         var result = self
         result.session = nil
+        result.editorID = 0
+        result.editorText = nil
         result.timedWork = false
         result.pendingTasks = 0
         result.stoppedReason = reason

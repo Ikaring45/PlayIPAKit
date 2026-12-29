@@ -118,6 +118,34 @@ extension UIKitGuest {
         try pathEdit(id,[.close])
     }
 
+    // UIKit's positive y axis points down, so increasing angles run clockwise.
+    // Split into at most four quarter-turn cubics, keeping tangents continuous.
+    private func pathArc(clockwise:Bool,from current:CGPoint?) throws -> [GuestPathElement] {
+        let x = pathNumber(0), y = pathNumber(1), r = pathNumber(2)
+        let start = pathNumber(3), end = pathNumber(4), tau = 2 * Double.pi
+        var sweep = end - start
+        guard [x,y,r,start,end,sweep].allSatisfy({ $0.isFinite }), r >= 0 else { throw Stop("円弧の引数が不正です") }
+        if abs(sweep) >= tau { sweep = clockwise ? tau : -tau }
+        else if clockwise && sweep < 0 { sweep += tau }
+        else if !clockwise && sweep > 0 { sweep -= tau }
+        func point(_ t:Double,_ k:Double = 0) -> CGPoint {
+            CGPoint(x:x+r*(cos(t)-k*sin(t)),y:y+r*(sin(t)+k*cos(t)))
+        }
+        let a = start.truncatingRemainder(dividingBy:tau)
+        let first = point(a)
+        var result = [GuestPathElement]()
+        if current == nil { result.append(.move(first)) }
+        else if current != first { result.append(.line(first)) }
+        guard r > 0, sweep != 0 else { return result }
+        let count = max(1,Int(ceil(abs(sweep) / (Double.pi/2))))
+        let step = sweep/Double(count), k = (4.0/3.0) * tan(step/4)
+        for i in 0..<count {
+            let t = a+step*Double(i), u = a+step*Double(i+1)
+            result.append(.cubic(point(t,k),point(u,-k),i+1 == count && abs(sweep) == tau ? first : point(u)))
+        }
+        return result
+    }
+
     private func pathBox(_ rounded:Bool,_ oval:Bool = false,corners:Int = 15) throws -> [GuestPathElement] {
         let x = pathNumber(0), y = pathNumber(1), w = pathNumber(2), h = pathNumber(3)
         let rx = oval ? w/2 : rounded ? pathNumber(4) : 0
@@ -296,6 +324,11 @@ extension UIKitGuest {
         case "bezierPathWithRect:","bezierPathWithOvalInRect:","bezierPathWithRoundedRect:cornerRadius:":
             if selector.contains("Rounded") { cpu.fp[5] = cpu.fp[4] }
             cpu.x[0] = try newPath("UIBezierPath",pathBox(selector.contains("Rounded"),selector.contains("Oval")))
+        case "bezierPathWithArcCenter:radius:startAngle:endAngle:clockwise:":
+            cpu.x[0] = try newPath("UIBezierPath",pathArc(clockwise:arg & 1 != 0,from:nil))
+        case "addArcWithCenter:radius:startAngle:endAngle:clockwise:":
+            let current = try pathElements(id).isEmpty ? nil : pathCoordinate(id)
+            try pathEdit(id,pathArc(clockwise:arg & 1 != 0,from:current))
         case "bezierPathWithCGPath:": cpu.x[0] = try newPath("UIBezierPath",pathElements(arg))
         case "copy","copyWithZone:":
             let copy = try newPath("UIBezierPath",pathElements(id))

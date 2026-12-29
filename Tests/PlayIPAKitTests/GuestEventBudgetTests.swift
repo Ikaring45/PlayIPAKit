@@ -1,0 +1,153 @@
+import Foundation
+import XCTest
+@testable import PlayIPAKit
+
+final class GuestEventBudgetTests: XCTestCase {
+    private let entry = 4096, queue = 8192
+
+    private func guest(_ code:[UInt32] = []) throws -> UIKitGuest {
+        var data = Data(count:32)
+        for word in code {
+            withUnsafeBytes(of:word.littleEndian) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        if !code.isEmpty {
+            g.image.segments.append((entry,32,code.count*4))
+            g.image.sections["__text"] = (entry,code.count*4)
+        }
+        g.image.imports[queue] = "__dispatch_main_q"
+        g.argv = g.cpu.x[31]
+        return g
+    }
+
+    private func block(_ g:UIKitGuest,_ invoke:Int,_ captures:[Int] = []) throws -> Int {
+        let size = 32 + 8*captures.count
+        let address = try g.cpu.reserve(size), descriptor = try g.cpu.reserve(16)
+        try g.cpu.write(descriptor+8,size,8)
+        try g.cpu.write(address+16,invoke,8)
+        try g.cpu.write(address+24,descriptor,8)
+        for (i,value) in captures.enumerated() { try g.cpu.write(address+32+i*8,value,8) }
+        return address
+    }
+
+    private func enqueue(_ g:UIKitGuest,_ handler:Int) throws {
+        g.cpu.x[0] = queue
+        g.cpu.x[1] = handler
+        try g.dispatch("_dispatch_async")
+    }
+
+    func testHostEventRenewsTheBudgetWithoutResettingLifetimeSteps() throws {
+        let g = try guest([0xd65f03c0]) // ret
+        let cpu = g.cpu
+        cpu.startupSteps = 91
+        cpu.steps = cpu.startupSteps + cpu.executionLimit - 1
+        try cpu.execute(entry,call:g.dispatch)
+        let boundary = cpu.steps
+        XCTAssertEqual(boundary,cpu.startupSteps + cpu.executionLimit)
+        try cpu.beginUIEvent()
+        try cpu.execute(entry,call:g.dispatch)
+        XCTAssertEqual(cpu.eventStart,boundary)
+        XCTAssertEqual(cpu.steps,boundary+1)
+        XCTAssertEqual(cpu.startupSteps,91)
+    }
+
+    func testStartupNestedCallbackAndWorkerCannotRenewTheBudget() throws {
+        let g = try guest(), cpu = g.cpu
+        cpu.steps = 101
+        cpu.startup = true
+        XCTAssertThrowsError(try cpu.beginUIEvent())
+        cpu.startup = false
+        g.image.imports[entry] = "_test_callback"
+        try cpu.execute(entry) { _ in
+            XCTAssertThrowsError(try cpu.beginUIEvent())
+        }
+        var worker = GuestCPU.Registers()
+        worker.base = cpu.low + (1 << 24)
+        cpu.newStack(worker.base,size:16384)
+        try cpu.exchange(&worker)
+        XCTAssertThrowsError(try cpu.beginUIEvent())
+        try cpu.exchange(&worker)
+        cpu.releaseStack(worker.base)
+        XCTAssertEqual(cpu.eventStart,0)
+        try cpu.beginUIEvent()
+        XCTAssertEqual(cpu.eventStart,102)
+    }
+
+    func testRunawayDispatchCallbackStillHitsTheHardLimit() throws {
+        let g = try guest([0x14000000]) // b .
+        let cpu = g.cpu
+        cpu.steps = 120
+        try cpu.beginUIEvent()
+        try enqueue(g,block(g,entry))
+        // Start near the boundary so the runaway loop takes only a few steps.
+        cpu.steps += cpu.executionLimit - 4
+        XCTAssertThrowsError(try g.drainBlocks()) { error in
+            XCTAssertTrue(error.localizedDescription.contains(String(cpu.executionLimit)))
+        }
+        XCTAssertEqual(cpu.steps,cpu.eventStart + cpu.executionLimit + 1)
+        XCTAssertEqual(cpu.interpreterDepth,0)
+    }
+
+    func testLaunchYieldsOnlyAfterAVisibleFrameIsAvailable() throws {
+        let g = try guest(), cpu = g.cpu
+        let window = try g.make("UIWindow"), root = try g.make("UIViewController")
+        let view = try g.make("UIView")
+        g.appMain = true
+        g.visible = window
+        cpu.startupSteps = 73
+        cpu.steps = cpu.startupSteps + cpu.executionLimit/2
+        XCTAssertFalse(g.shouldPresentEvent)
+        g.launchUI.last = (window,root,view,Frame(value:0,steps:cpu.steps,pixels:Data()))
+        XCTAssertTrue(g.shouldPresentEvent)
+        g.visible = 0
+        XCTAssertFalse(g.shouldPresentEvent)
+        g.visible = window
+        try cpu.beginUIEvent()
+        XCTAssertFalse(g.shouldPresentEvent)
+    }
+
+    func testResubmittedMainQueueWorkPublishesOnTheNextSessionTurn() async throws {
+        // The producer submits a second block. The consumer sends setText:
+        // to its captured label, making its execution visible in the frame.
+        let g = try guest([
+            0xf9401401,0xf9401000,0x14000004,
+            0xf9401402,0xf9401000,0x14000002
+        ])
+        g.image.imports[entry+24] = "_dispatch_async"
+        g.image.imports[entry+28] = "_objc_msgSend$setText:"
+        let controller = try g.make("UIViewController"), root = try g.make("UIView")
+        let label = try g.make("UILabel"), text = try g.make("NSString")
+        g.appMain = true
+        g.visible = try g.make("UIWindow")
+        g.navigation.current = controller
+        g.attributes[g.visible] = ["setRootViewController:":controller]
+        g.attributes[controller] = ["view":root]
+        try g.attachView(label,to:root)
+        var budget = 8
+        try g.applyFrame(label,"UILabel",[8,10,100,30],0,&budget)
+        g.labels[label]?.text = "Before"
+        g.stringValues[text] = "After"
+        let consumer = try block(g,entry+12,[label,text])
+        try enqueue(g,block(g,entry,[queue,consumer]))
+        g.cpu.steps = g.cpu.executionLimit/2 - 1
+        XCTAssertFalse(g.shouldPresentEvent)
+        try g.drainBlocks()
+        XCTAssertTrue(g.shouldPresentEvent)
+        XCTAssertEqual(g.pendingWorkCount,1)
+        try g.drainBlocks()
+        let before = try g.snapshot()
+        XCTAssertEqual(before.screen?.labels.first?.text,"Before")
+        XCTAssertTrue(before.timedWork)
+
+        let session = GuestSession(g)
+        let next = try await session.advanceIfDue()
+        let after = try XCTUnwrap(next)
+        XCTAssertEqual(after.screen?.labels.first?.text,"After")
+        XCTAssertGreaterThan(after.steps,before.steps)
+        XCTAssertFalse(after.timedWork)
+        XCTAssertNil(after.stoppedReason)
+        XCTAssertTrue(after.session === session)
+        let idle = try await session.advanceIfDue()
+        XCTAssertNil(idle)
+    }
+}

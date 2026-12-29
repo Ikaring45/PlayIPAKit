@@ -293,6 +293,17 @@ extension UIKitGuest {
     }
 
     func gestureMessage(_ selector:String,_ id:Int,_ arg:Int) throws -> Bool {
+        if type(id) == "UITouch" {
+            switch selector {
+            case "view": cpu.x[0] = attributes[id]?["gestureView"] ?? 0
+            case "window": cpu.x[0] = try windowForView(attributes[id]?["gestureView"] ?? 0)
+            case "tapCount": cpu.x[0] = 1
+            case "phase": cpu.x[0] = attributes[id]?["phase"] ?? 0
+            case "locationInView:", "previousLocationInView:": try guestTapLocation(id,in:arg)
+            default: return false
+            }
+            return true
+        }
         switch selector {
         case "initWithTarget:action:","addTarget:action:":
             let initial = selector == "initWithTarget:action:"
@@ -340,7 +351,9 @@ extension UIKitGuest {
             attributes[id,default:[:]][selector] = arg
         case "minimumNumberOfTouches": cpu.x[0] = attributes[id]?["setMinimumNumberOfTouches:"] ?? 1
         case "maximumNumberOfTouches": cpu.x[0] = attributes[id]?["setMaximumNumberOfTouches:"] ?? Int.max
-        case "state": cpu.x[0] = 0 // No touch sequence has begun.
+        case "state": cpu.x[0] = attributes[id]?["tapState"] ?? 0
+        case "numberOfTouches": cpu.x[0] = attributes[id]?["tapState"] == 3 ? 1 : 0
+        case "locationInView:": try guestTapLocation(id,in:arg)
         default: return false
         }
         return true
@@ -450,6 +463,7 @@ extension UIKitGuest {
         children[parent,default:[]].append(child)
         requestViewLayout(parent)
         attributes[child,default:[:]]["superview"] = parent
+        if !appearance.proxies.isEmpty { try applyGuestAppearance(child) }
     }
 
     // Drawing and action validation use the same tree, including hidden ancestors.
@@ -457,7 +471,7 @@ extension UIKitGuest {
         var result = [GuestLabel]()
         var videoCount = 0, budget = GuestLayerBudget()
         var seen = Set<Int>()
-        func visit(_ id:Int,_ parent:LayerPlacement,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?,_ opacity:Double,_ axHidden:Bool,titleOwner:Int? = nil) throws {
+        func visit(_ id:Int,_ parent:LayerPlacement,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?,_ opacity:Double,_ axHidden:Bool,hitClip:[Double],titleOwner:Int? = nil) throws {
             guard depth <= 64, seen.count < 4096, seen.insert(id).inserted else {
                 throw Stop("ビュー階層の上限または循環参照")
             }
@@ -475,9 +489,10 @@ extension UIKitGuest {
             let own = try displayPlacement(parent,layer:backing,x:depth == 0 ? 0 : frame?[0] ?? 0,
                                            y:depth == 0 ? 0 : frame?[1] ?? 0,width:width,height:height)
             let canInteract = interactive && enabled != 0 && alpha >= 0.01 && own.sx > 0 && own.sy > 0
+            let bounds = [own.x,own.y,width*own.sx,height*own.sy]
+            let hitArea = GuestLabel.intersection(hitClip,bounds)
             var inherited = clip
             if clipsChildren(id) {
-                let bounds = [own.x,own.y,width*own.sx,height*own.sy]
                 inherited = clip.map { GuestLabel.intersection($0,bounds) } ?? bounds
             }
             let contents = backing.flatMap { attributes[$0]?["layerContents"] }
@@ -592,6 +607,17 @@ extension UIKitGuest {
                     else { layerRows[layer,default:[]].append(surface) }
                 }
             }
+            // Retain the host view's hit area even when only its sublayers
+            // draw pixels. Child controls stay above their parent's targets.
+            if layout == nil, canInteract, !isHidden, opacity*alpha >= 0.01,
+               depth == 0 || frame != nil, hitArea[2] > 0, hitArea[3] > 0,
+               let recognizers = gestures[id] {
+                for gesture in recognizers {
+                    guard let region = try guestTapRegion(gesture,view:id,root:root,rect:bounds,
+                                                         clip:hitClip,axHidden:accessibilityHidden) else { continue }
+                    result.append(region)
+                }
+            }
             let siblings = children[id] ?? []
             let modal = siblings.last { child in
                 attributes[child]?["setAccessibilityViewIsModal:"] == 1 && attributes[child]?["setHidden:"] != 1 &&
@@ -606,13 +632,14 @@ extension UIKitGuest {
                 guard slot < siblings.count else { break }
                 let child = siblings[slot]
                 let hiddenFromReader = accessibilityHidden || (modal != nil && modal != child)
-                try visit(child,descendants,depth+1,isHidden,canInteract,inherited,opacity * alpha,hiddenFromReader)
+                try visit(child,descendants,depth+1,isHidden,canInteract,inherited,opacity * alpha,hiddenFromReader,hitClip:hitArea)
             }
             if let title = positionedTitle {
-                try visit(title,descendants,depth+1,isHidden,false,inherited,opacity * alpha,true,titleOwner:id)
+                try visit(title,descendants,depth+1,isHidden,false,inherited,opacity * alpha,true,hitClip:hitArea,titleOwner:id)
             }
         }
-        try visit(root,(0,0,1,1),0,false,true,nil,1,false)
+        let viewport = viewFrames[visible] ?? viewFrames[root] ?? [0,0,390,844]
+        try visit(root,(0,0,1,1),0,false,true,nil,1,false,hitClip:[0,0,viewport[2],viewport[3]])
         return result
     }
 }

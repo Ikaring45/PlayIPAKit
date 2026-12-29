@@ -90,17 +90,7 @@ public struct PlayIPAView: View {
                 VStack(spacing: 20) {
                     if let screen = result.frame.screen {
                         GuestDisplay(screen: screen) { button in
-                            guard let session = result.frame.session else { return }
-                            perform {
-                                do {
-                                    let frame = try await session.tap(button)
-                                    if output?.id == result.id { output = Output(id:result.id,name:result.name,frame:frame) }
-                                } catch {
-                                    if let current = output, current.id == result.id {
-                                        output = current.stopped(after:error)
-                                    }
-                                }
-                            }
+                            interact(result) { try await $0.tap(button) }
                         }
                         .id(screen.depth)
                         .transition(.opacity)
@@ -109,13 +99,18 @@ public struct PlayIPAView: View {
                         Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 480)
                     }
                     if result.frame.screen == nil { Text("戻り値  \(result.frame.value)").font(.title2.bold()) }
-                    if result.frame.pendingTasks > 0, let session = result.frame.session {
+                    if result.frame.pendingTasks > 0, result.frame.session != nil {
                         Button("予約タスクをコンテナー内で実行（\(result.frame.pendingTasks)件）") {
-                            perform {
-                                let frame = try await session.runBackgroundTask()
-                                if output?.id == result.id { output = Output(id:result.id,name:result.name,frame:frame) }
-                            }
+                            interact(result,stopOnFailure:false) { try await $0.runBackgroundTask() }
                         }.disabled(busy)
+                    }
+                    if let value = result.frame.editorText, result.frame.session != nil {
+                        let field = result.frame.editorID
+                        GuestKeyboard(value:value) { change, submit in
+                            interact(result) { try await $0.edit(field,change,submit:submit) }
+                        }
+                        .id(field)
+                        .disabled(busy)
                     }
                     if let reason = result.frame.stoppedReason {
                         DisclosureGroup("実行停止・最後に描画した画面を表示中") {
@@ -125,23 +120,7 @@ public struct PlayIPAView: View {
                     }
                     Text("\(result.frame.steps) ステップ").monospacedDigit()
                 }.animation(.easeInOut(duration:0.22),value:result.frame.screen?.depth)
-                .task(id:result.id) {
-                    do {
-                        while !Task.isCancelled, output?.id == result.id, output?.frame.timedWork == true {
-                            try await Task.sleep(nanoseconds:100_000_000)
-                            guard !busy, output?.id == result.id, let session = output?.frame.session else { continue }
-                            if let frame = try await session.advanceIfDue(), output?.id == result.id, !Task.isCancelled {
-                                output = Output(id:result.id,name:result.name,frame:frame)
-                            }
-                        }
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        if let current = output, current.id == result.id {
-                            output = current.stopped(after:error)
-                        }
-                    }
-                }
+                .task(id:busy ? nil : result.refreshID) { await refresh(result) }
                 .padding().navigationTitle(result.name)
                     .toolbar { Button("閉じる") { output = nil } }
             }
@@ -149,6 +128,45 @@ public struct PlayIPAView: View {
         .alert("PlayIPA", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK") { message = nil }
         } message: { Text(message ?? "") }
+    }
+
+    // A tap or edit can schedule work after the previous frame went idle.
+    // A new frame restarts polling without changing the sheet's identity.
+    @MainActor private func refresh(_ source:Output) async {
+        guard let revision = source.refreshID, let session = source.frame.session else { return }
+        do {
+            while !Task.isCancelled, !busy, output?.revision == revision {
+                try await Task.sleep(nanoseconds:100_000_000)
+                guard !busy, !Task.isCancelled, output?.revision == revision else { return }
+                guard let frame = try await session.advanceIfDue() else { continue }
+                guard !busy, !Task.isCancelled, output?.revision == revision else { return }
+                output = source.updated(frame)
+                return
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !busy, !Task.isCancelled, output?.revision == revision else { return }
+            output = source.stopped(after:error)
+        }
+    }
+
+    @MainActor private func interact(_ source:Output,stopOnFailure:Bool = true,
+                                    _ operation:@escaping @MainActor (GuestSession) async throws -> Frame) {
+        guard let session = source.frame.session, output?.revision == source.revision else { return }
+        perform {
+            guard output?.revision == source.revision else { return }
+            do {
+                let frame = try await operation(session)
+                if output?.revision == source.revision { output = source.updated(frame) }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard output?.revision == source.revision else { return }
+                if stopOnFailure { output = source.stopped(after:error) }
+                else { message = error.localizedDescription }
+            }
+        }
     }
 
     @MainActor private func launch(_ item:Item,hosts:Set<String>,allowPOST:Bool = false) {
@@ -168,6 +186,44 @@ public struct PlayIPAView: View {
             defer { busy = false }
             do { try await action() } catch { message = error.localizedDescription }
         }
+    }
+}
+
+// A system keyboard for the active non-secure guest first responder.
+// Editing and Return are delivered through the guest's delegate and targets.
+private struct GuestKeyboard: View {
+    let value:String
+    let send:(GuestTextEdit,Bool) -> Void
+    @State private var draft:String?
+    @FocusState private var focused:Bool
+
+    init(value:String,send:@escaping (GuestTextEdit,Bool) -> Void) {
+        self.value = value
+        self.send = send
+    }
+
+    private func submit() {
+        guard (draft ?? value).utf16.count <= 8192 else { return }
+        if let draft { send(.replace(draft),true) }
+        else { send(.submit,false) }
+    }
+    var body:some View {
+        HStack {
+            TextField("アプリに入力",text:Binding(get:{ draft ?? value },set:{ draft = $0 == value ? nil : $0 }))
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focused)
+                .onSubmit { submit() }
+            Button("確定") { submit() }
+                .disabled((draft ?? value).utf16.count > 8192)
+            Button { send(.resign,false) } label: {
+                Image(systemName:"keyboard.chevron.compact.down")
+            }.accessibilityLabel("入力を終了")
+        }
+        .onAppear { focused = true }
+        // Ignore unrelated guest refreshes while the host draft is unsent.
+        .onChange(of:value) { updated in if draft == updated { draft = nil } }
     }
 }
 
@@ -226,10 +282,15 @@ private struct NetworkGrant: View {
 
 private struct Output: Identifiable {
     let id: UUID
+    let revision = UUID()
     let name: String
     let frame: Frame
+    var refreshID:UUID? { frame.timedWork && frame.session != nil ? revision : nil }
+    func updated(_ frame:Frame) -> Output {
+        Output(id:id,name:name,frame:frame)
+    }
     func stopped(after error:Error) -> Output {
-        Output(id:id,name:name,frame:frame.frozen(after:error.localizedDescription))
+        updated(frame.frozen(after:error.localizedDescription))
     }
     var image: UIImage? {
         guard let source = CGDataProvider(data: frame.pixels as CFData),

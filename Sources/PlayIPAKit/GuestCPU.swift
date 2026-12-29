@@ -139,6 +139,15 @@ final class GuestCPU {
     let heapLimit:Int
     var pc = 0, steps = 0
     var startup = false, startupSteps = 0
+    // Keep the diagnostic clock monotonic. A new host event may get a
+    // fresh budget only after control has returned from the interpreter.
+    private(set) var eventStart = 0
+    func beginUIEvent() throws {
+        guard !startup, interpreterDepth == 0, low == 0x700000000 else {
+            throw Stop("処理中のゲストイベントには再入できません")
+        }
+        eventStart = steps
+    }
     var frameworkCalls = [String:Int]()
     var zero = false, negative = false, carry = false, overflow = false
     init(_ image: MachImage) {
@@ -383,7 +392,7 @@ final class GuestCPU {
             steps += 1
             if startup {
                 guard steps <= 32_000_000 else { throw Stop("初期化の3200万命令上限") }
-            } else if steps-startupSteps > executionLimit { throw Stop("実行上限 \(executionLimit) 命令に達しました") }
+            } else if steps-max(startupSteps,eventStart) > executionLimit { throw Stop("実行上限 \(executionLimit) 命令に達しました") }
             if let address = image.links[pc], let name = image.imports[pc] {
                 frameworkCalls[name,default:0] += 1
                 pc = address

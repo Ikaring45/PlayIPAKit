@@ -15,6 +15,40 @@ final class GuestAttributedTextTests:XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testLongestRangesClipToSearchRangeAndIgnoreUnrelatedStyles() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let run = try g.make("NSMutableAttributedString"), out = try g.cpu.reserve(16)
+        let font = try g.modelText("NSFont"), color = try g.modelText("NSColor")
+        let typeface = try g.make("UIFont")
+        try send(g,run,"initWithString:",g.modelText("東京🚃大阪"))
+        g.cpu.x[4] = 0
+        g.cpu.x[5] = 6
+        try send(g,run,"addAttribute:value:range:",font,typeface)
+        g.cpu.x[4] = 4
+        g.cpu.x[5] = 2
+        try send(g,run,"addAttribute:value:range:",color,g.make("UIColor"))
+
+        let key = "attribute:atIndex:longestEffectiveRange:inRange:"
+        g.cpu.x[4] = out
+        g.cpu.x[5] = 1
+        g.cpu.x[6] = 4
+        XCTAssertEqual(try send(g,run,key,font,4),typeface)
+        XCTAssertEqual(try g.cpu.read(out,8),1)
+        XCTAssertEqual(try g.cpu.read(out+8,8),4)
+        g.cpu.x[4] = 1
+        g.cpu.x[5] = 4
+        let style = try send(g,run,"attributesAtIndex:longestEffectiveRange:inRange:",4,out)
+        XCTAssertEqual(g.collection.dictionaries[style]?["sNSFont"],typeface)
+        XCTAssertEqual(try g.cpu.read(out,8),4)
+        XCTAssertEqual(try g.cpu.read(out+8,8),1)
+        g.cpu.x[4] = out
+        g.cpu.x[5] = 1
+        g.cpu.x[6] = 4
+        XCTAssertThrowsError(try send(g,run,key,font,0))
+        g.cpu.x[6] = Int.max
+        XCTAssertThrowsError(try send(g,run,key,font,1))
+    }
+
     func testUTF16SnapshotAndEffectiveRange() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let source = try g.make("NSMutableString"), run = try g.make("NSAttributedString")

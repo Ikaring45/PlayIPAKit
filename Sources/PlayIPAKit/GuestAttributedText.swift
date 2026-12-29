@@ -133,9 +133,11 @@ extension UIKitGuest {
         attributes[id]?["textAttributes"] = next[0].style
     }
 
-    private func readTextStyle(_ id:Int,_ index:Int,_ range:Int,key:String?) throws -> Int {
+    private func readTextStyle(_ id:Int,_ index:Int,_ range:Int,key:String?,within bounds:(Int,Int)? = nil) throws -> Int {
         let length = stringValues[id]?.utf16.count ?? 0
-        guard (0..<length).contains(index) else { throw Stop("文字属性の範囲外") }
+        let (first,count) = bounds ?? (0,length)
+        guard first >= 0, first <= length, count > 0, count <= length-first,
+              index >= first, index-first < count else { throw Stop("文字属性の範囲外") }
         let runs = textRuns(id)
         guard let i = runs.lastIndex(where:{ $0.start <= index }) else { throw Stop("文字属性がありません") }
         func value(_ j:Int) -> Int {
@@ -145,11 +147,17 @@ extension UIKitGuest {
         let result = value(i)
         if range != 0 {
             var start = i, end = i+1
-            while start > 0 && value(start-1) == result { start -= 1 }
-            while end < runs.count && value(end) == result { end += 1 }
-            let limit = end < runs.count ? runs[end].start : length
-            try cpu.write(range,runs[start].start,8)
-            try cpu.write(range &+ 8,limit-runs[start].start,8)
+            func matches(_ other:Int) -> Bool {
+                if result == other { return true }
+                if key == nil { return (collection.dictionaries[result] ?? [:]) == (collection.dictionaries[other] ?? [:]) }
+                return false
+            }
+            while start > 0 && matches(value(start-1)) { start -= 1 }
+            while end < runs.count && matches(value(end)) { end += 1 }
+            let location = max(first,runs[start].start)
+            let limit = min(first+count,end < runs.count ? runs[end].start : length)
+            try cpu.write(range,location,8)
+            try cpu.write(range &+ 8,limit-location,8)
         }
         return try textStyleResult(id,result,key:key)
     }
@@ -257,6 +265,10 @@ extension UIKitGuest {
         case "mutableCopy","mutableCopyWithZone:": cpu.x[0] = try copyAttributed(object,mutable:true)
         case "string": cpu.x[0] = attributes[object]?["plainString"] ?? 0
         case "length": cpu.x[0] = stringValues[object]?.utf16.count ?? 0
+        case "attributesAtIndex:longestEffectiveRange:inRange:":
+            cpu.x[0] = try readTextStyle(object,arg,cpu.x[3],key:nil,within:(cpu.x[4],cpu.x[5]))
+        case "attribute:atIndex:longestEffectiveRange:inRange:":
+            cpu.x[0] = try readTextStyle(object,cpu.x[3],cpu.x[4],key:textAttributeKey(arg),within:(cpu.x[5],cpu.x[6]))
         case "attributesAtIndex:effectiveRange:":
             cpu.x[0] = try readTextStyle(object,arg,cpu.x[3],key:nil)
         case "attribute:atIndex:effectiveRange:":

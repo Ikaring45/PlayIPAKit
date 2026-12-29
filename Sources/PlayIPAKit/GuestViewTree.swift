@@ -5,8 +5,9 @@ extension UIKitGuest {
         var current = ref
         for _ in 0..<8 {
             guard let entry = attributes[current]?["provider"], let block = attributes[current]?["context"] else { return current }
-            if traits == 0, collection.traits == 0 { collection.traits = try make("UITraitCollection") }
-            let target = traits == 0 ? collection.traits : traits
+            let selected = traits == 0 ? collection.scopedTraits[localThreadID] ?? 0 : traits
+            if selected == 0, collection.traits == 0 { collection.traits = try make("UITraitCollection") }
+            let target = selected == 0 ? collection.traits : selected
             guard type(target) == "UITraitCollection" else { throw Stop("不明なカラー特性") }
             current = try runBlockHelper(entry,block,target)
             guard current != 0 else { throw Stop("動的カラーが空です") }

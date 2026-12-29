@@ -54,6 +54,35 @@ final class GuestTraitFactoryTests:XCTestCase {
         XCTAssertThrowsError(try send(g,cls,"traitCollectionWithForceTouchCapability:",3))
     }
 
+    func testScopedTraitsExecuteTheBlockAndRestoreOnFailure() throws {
+        var data = Data(count:32)
+        // Save the block and return address. Ask the guest for its current
+        // collection and store the result into the block's captured slot.
+        for var op:UInt32 in [0xaa0003f3,0xaa1e03f4,0xf9401260,0x940003fd,
+                              0xf9001660,0xaa1403fe,0xd65f03c0] {
+            withUnsafeBytes(of:&op) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        g.image.segments.append((4096,32,28))
+        g.image.imports[8192] = "_objc_msgSend$currentTraitCollection"
+        let cls = try g.make("UITraitCollection"), block = try cpu.reserve(48)
+        let current = try send(g,cls,"currentTraitCollection")
+        let previous = try send(g,cls,"traitCollectionWithHorizontalSizeClass:",1)
+        let override = try send(g,cls,"traitCollectionWithVerticalSizeClass:",2)
+        g.collection.scopedTraits[g.localThreadID] = previous
+        try cpu.write(block+16,4096,8)
+        try cpu.write(block+32,cls,8)
+        _ = try send(g,override,"performAsCurrentTraitCollection:",block)
+        XCTAssertEqual(try cpu.read(block+40,8),override)
+        XCTAssertEqual(try send(g,cls,"currentTraitCollection"),previous)
+        try cpu.write(block+16,0,8)
+        XCTAssertThrowsError(try send(g,override,"performAsCurrentTraitCollection:",block))
+        XCTAssertEqual(try send(g,cls,"currentTraitCollection"),previous)
+        g.collection.scopedTraits.removeAll()
+        XCTAssertEqual(try send(g,cls,"currentTraitCollection"),current)
+        XCTAssertThrowsError(try send(g,override,"performAsCurrentTraitCollection:",0))
+    }
+
     func testRejectsInvalidSizeClassesAndMixedLists() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let factory = try g.make("UITraitCollection"), list = try g.make("NSArray")

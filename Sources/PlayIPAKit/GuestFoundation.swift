@@ -49,6 +49,7 @@ extension UIKitGuest {
         var device = 0
         var screen = 0, defaultTint = 0
         var traits = 0, darkTraits = 0
+        var scopedTraits = [Int:Int]()
         var brightness = 0.5
         var manager = 0
         var filePaths = [Int:String]()
@@ -3005,9 +3006,23 @@ extension UIKitGuest {
         case ("UIView","overrideUserInterfaceStyle"), ("UIWindow","overrideUserInterfaceStyle"),
              ("UIViewController","overrideUserInterfaceStyle"):
             cpu.x[0] = attributes[object]?["overrideUserInterfaceStyle"] ?? 0
+        case ("UITraitCollection","performAsCurrentTraitCollection:"):
+            // This is a synchronous, nonescaping block. Scope the override
+            // to its guest thread and unwind it on nested calls and errors.
+            guard arg != 0, type(object) == "UITraitCollection" else { throw Stop("表示特性のブロックがありません") }
+            let entry = try cpu.read(arg &+ 16,8)
+            let thread = localThreadID, saved = collection.scopedTraits[localThreadID]
+            collection.scopedTraits[thread] = object
+            defer { collection.scopedTraits[thread] = saved }
+            try runBlockHelper(entry,arg,0)
+            cpu.x[0] = 0
         case ("UIScreen","traitCollection"), ("UIWindowScene","traitCollection"),
              ("UIViewController","traitCollection"), ("UIView","traitCollection"),
              ("UIWindow","traitCollection"), ("UITraitCollection","currentTraitCollection"):
+            if selector == "currentTraitCollection", let scoped = collection.scopedTraits[localThreadID] {
+                cpu.x[0] = scoped
+                return true
+            }
             var target = object, style = 0
             for _ in 0..<64 {
                 guard target != 0 else { break }

@@ -1386,6 +1386,19 @@ final class UIKitGuest {
             if let cls = classIDs[kind] { try initializeClass(cls) }
         }
         switch symbol {
+        case "_CGRectInset","_CGRectOffset":
+            let fields = cpu.fp.prefix(6).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+            for axis in 0..<2 {
+                let delta = fields[axis+4]
+                let size = fields[axis+2]
+                let inset = symbol == "_CGRectInset"
+                let origin = fields[axis] + (inset ? min(0,size) : 0) + delta
+                let extent = inset ? abs(size)-2*delta : size
+                cpu.fp[axis] = Int(truncatingIfNeeded:origin.bitPattern)
+                cpu.fp[axis+2] = Int(truncatingIfNeeded:extent.bitPattern)
+                cpu.fpHigh[axis] = 0
+                cpu.fpHigh[axis+2] = 0
+            }
         case "_CGRectGetMinX","_CGRectGetMinY","_CGRectGetMaxX","_CGRectGetMaxY",
              "_CGRectGetMidX","_CGRectGetMidY","_CGRectGetWidth","_CGRectGetHeight":
             let axis = symbol.hasSuffix("Y") || symbol == "_CGRectGetHeight" ? 1 : 0

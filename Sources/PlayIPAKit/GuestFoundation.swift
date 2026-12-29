@@ -3438,6 +3438,16 @@ extension UIKitGuest {
             }
         case ("NSArray","objectAtIndex:"), ("NSMutableArray","objectAtIndex:"),
              ("NSArray","objectAtIndexedSubscript:"), ("NSMutableArray","objectAtIndexedSubscript:"):
+            // NSArray subscripting is defined in terms of objectAtIndex:.
+            // A guest subclass can keep all of its elements in another array.
+            if selector == "objectAtIndexedSubscript:", let cls = classIDs[type(object)] {
+                let command = cpu.x[1]
+                defer { cpu.x[1] = command }
+                if let entry = try inheritedMethod(cls,"objectAtIndex:",isClass:false) {
+                    cpu.x[0] = try runBlockHelper(entry,object,registerSelector("objectAtIndex:"),arg)
+                    return true
+                }
+            }
             guard let array = collection.arrays[object], array.indices.contains(arg) else { throw Stop("配列の範囲外") }
             cpu.x[0] = array[arg]
         case ("NSDictionary","initWithDictionary:copyItems:"), ("NSMutableDictionary","initWithDictionary:copyItems:"),

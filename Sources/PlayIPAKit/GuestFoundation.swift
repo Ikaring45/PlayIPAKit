@@ -269,6 +269,9 @@ extension UIKitGuest {
            selector == "copy" || selector == "copyWithZone:" || selector == "resolvedColorWithTraitCollection:" {
             return try foundation(selector,object,"UIColor",arg)
         }
+        if kind == "UIFont", try fontMetricCall(selector,object,arg) { return true }
+        if kind == "NSParagraphStyle" || kind == "NSMutableParagraphStyle",
+           try paragraphStyleCall(selector,object,kind,arg) { return true }
         if kind == "NSNumberFormatter" {
             return try numberFormatterCall(selector,object,arg)
         }
@@ -286,6 +289,23 @@ extension UIKitGuest {
             case "newlineCharacterSet": standard = .newlines
             case "decimalDigitCharacterSet": standard = .decimalDigits
             case "letterCharacterSet": standard = .letters
+            case "punctuationCharacterSet": standard = .punctuationCharacters
+            case "symbolCharacterSet": standard = .symbols
+            case "controlCharacterSet": standard = .controlCharacters
+            case "nonBaseCharacterSet": standard = .nonBaseCharacters
+            case "illegalCharacterSet": standard = .illegalCharacters
+            case "lowercaseLetterCharacterSet": standard = .lowercaseLetters
+            case "uppercaseLetterCharacterSet": standard = .uppercaseLetters
+            case "formUnionWithCharacterSet:", "formIntersectionWithCharacterSet:":
+                guard kind == "NSMutableCharacterSet", let rhs = collection.characterSets[arg] else {
+                    throw Stop("文字集合の演算に必要な値がありません")
+                }
+                var result = collection.characterSets[object] ?? CharacterSet()
+                if selector == "formUnionWithCharacterSet:" { result.formUnion(rhs) }
+                else { result.formIntersection(rhs) }
+                collection.characterSets[object] = result
+                cpu.x[0] = 0
+                return true
             case "characterIsMember:","longCharacterIsMember:":
                 guard let value = UInt32(exactly:arg), let scalar = Unicode.Scalar(value) else {
                     cpu.x[0] = 0
@@ -568,7 +588,13 @@ extension UIKitGuest {
             if a == b { return true }
             if a == 0 || b == 0 { return false }
             let left = type(a), right = type(b)
-            if left == "NSString", right == "NSString" { return try text(a) == text(b) }
+            if left == "NSString" || left == "NSMutableString", right == "NSString" || right == "NSMutableString" {
+                return try text(a) == text(b)
+            }
+            if left == "NSAttributedString" || left == "NSMutableAttributedString",
+               right == "NSAttributedString" || right == "NSMutableAttributedString" {
+                return try equalAttributed(a,b) { try equal($0,$1,depth+1) }
+            }
             if let number = try numberValue(a) { return try numberValue(b) == number }
             if let x = collection.data[a], let y = collection.data[b] {
                 guard x.count == y.count else { return false }
@@ -2757,7 +2783,11 @@ extension UIKitGuest {
             collection.arrays[cpu.x[0]] = collection.arrays[object]
         case ("NSCharacterSet","characterSetWithCharactersInString:"), ("NSMutableCharacterSet","characterSetWithCharactersInString:"):
             let id = try make(kind)
-            collection.characterSets[id] = try CharacterSet(charactersIn:text(arg))
+            // The Windows Foundation string initializer can discard non-BMP
+            // characters. Construct from scalar values on every platform.
+            var set = CharacterSet()
+            for scalar in try text(arg).unicodeScalars { set.insert(scalar) }
+            collection.characterSets[id] = set
             cpu.x[0] = id
         case ("NSString","stringByRemovingPercentEncoding"), ("NSString","stringByReplacingPercentEscapesUsingEncoding:"):
             guard selector == "stringByRemovingPercentEncoding" || arg == 4 else {
@@ -2771,24 +2801,58 @@ extension UIKitGuest {
             let id = try make(kind)
             collection.characterSets[id] = .alphanumerics
             cpu.x[0] = id
+        case ("NSMutableCharacterSet","addCharactersInRange:"), ("NSMutableCharacterSet","removeCharactersInRange:"),
+             ("NSCharacterSet","characterSetWithRange:"), ("NSMutableCharacterSet","characterSetWithRange:"):
+            guard (0...0x110000).contains(arg), second >= 0, second <= 0x110000-arg else {
+                throw Stop("文字集合の Unicode 範囲が不正です")
+            }
+            let creating = selector == "characterSetWithRange:"
+            let target = try creating ? make(kind) : object
+            var set = collection.characterSets[target] ?? CharacterSet()
+            // NSRange here addresses Unicode values, not UTF-16 positions.
+            // Split at the surrogate gap so both bounds are valid scalars.
+            for plane in [0..<0xd800,0xe000..<0x110000] {
+                let lo = max(arg,plane.lowerBound), hi = min(arg+second,plane.upperBound)
+                guard lo < hi, let a = Unicode.Scalar(lo), let b = Unicode.Scalar(hi-1) else { continue }
+                if selector == "removeCharactersInRange:" { set.remove(charactersIn:a...b) }
+                else { set.insert(charactersIn:a...b) }
+            }
+            collection.characterSets[target] = set
+            cpu.x[0] = creating ? target : 0
+        case ("NSMutableCharacterSet","invert"):
+            collection.characterSets[object,default:CharacterSet()].invert()
+            cpu.x[0] = 0
         case ("NSCharacterSet","mutableCopy"), ("NSMutableCharacterSet","mutableCopy"),
+             ("NSCharacterSet","mutableCopyWithZone:"), ("NSMutableCharacterSet","mutableCopyWithZone:"),
+             ("NSCharacterSet","copyWithZone:"), ("NSMutableCharacterSet","copyWithZone:"),
              ("NSCharacterSet","copy"), ("NSMutableCharacterSet","copy"):
-            let id = try make(selector == "copy" ? "NSCharacterSet" : "NSMutableCharacterSet")
-            collection.characterSets[id] = collection.characterSets[object]
+            let id = try make(selector.hasPrefix("copy") ? "NSCharacterSet" : "NSMutableCharacterSet")
+            collection.characterSets[id] = collection.characterSets[object] ?? CharacterSet()
             cpu.x[0] = id
-        case ("NSMutableCharacterSet","removeCharactersInString:"):
-            let string = try text(arg)
-            collection.characterSets[object,default:CharacterSet()].remove(charactersIn:string)
-        case ("NSMutableCharacterSet","addCharactersInString:"):
-            let string = try text(arg)
-            collection.characterSets[object,default:CharacterSet()].insert(charactersIn:string)
+        case ("NSMutableCharacterSet","removeCharactersInString:"), ("NSMutableCharacterSet","addCharactersInString:"):
+            var set = collection.characterSets[object] ?? CharacterSet()
+            let adding = selector == "addCharactersInString:"
+            for scalar in try text(arg).unicodeScalars {
+                if adding { set.insert(scalar) } else { set.remove(scalar) }
+            }
+            collection.characterSets[object] = set
+            cpu.x[0] = 0
         case ("NSCharacterSet","invertedSet"), ("NSMutableCharacterSet","invertedSet"):
             let id = try make("NSCharacterSet")
             collection.characterSets[id] = collection.characterSets[object,default:CharacterSet()].inverted
             cpu.x[0] = id
-        case ("NSString","rangeOfCharacterFromSet:"):
+        case ("NSString","rangeOfCharacterFromSet:"), ("NSString","rangeOfCharacterFromSet:options:"),
+             ("NSString","rangeOfCharacterFromSet:options:range:"):
             guard let set = collection.characterSets[arg] else { throw Stop("文字集合がありません") }
-            let range = try (text(object) as NSString).rangeOfCharacter(from:set)
+            let string = try text(object) as NSString
+            let flags = selector == "rangeOfCharacterFromSet:" ? 0 : second
+            let options = NSString.CompareOptions(rawValue:UInt(bitPattern:flags))
+            let start = selector.hasSuffix("range:") ? cpu.x[4] : 0
+            let length = selector.hasSuffix("range:") ? cpu.x[5] : string.length
+            guard start >= 0, start <= string.length, length >= 0, length <= string.length-start else {
+                throw Stop("文字集合の検索範囲が不正です")
+            }
+            let range = string.rangeOfCharacter(from:set,options:options,range:NSRange(location:start,length:length))
             cpu.x[0] = range.location
             cpu.x[1] = range.length
         case ("NSString","stringByTrimmingCharactersInSet:"):
@@ -3896,23 +3960,31 @@ extension UIKitGuest {
             let ref = try selector.hasPrefix("init") ? object : make(kind)
             collection.dictionaries[ref] = values
             cpu.x[0] = ref
-        case ("NSDictionary","dictionaryWithObjects:forKeys:count:"), ("NSMutableDictionary","dictionaryWithObjects:forKeys:count:"):
+        case ("NSDictionary","dictionaryWithObjects:forKeys:count:"), ("NSMutableDictionary","dictionaryWithObjects:forKeys:count:"),
+             ("NSDictionary","initWithObjects:forKeys:count:"), ("NSMutableDictionary","initWithObjects:forKeys:count:"):
             let count = cpu.x[4]
             try charge(count)
-            let id = try make(kind)
+            var values = [String:Int](), keys = [String:Int]()
             for i in 0..<count {
                 let keyID = try cpu.read(second &+ (i*8),8)
+                let value = try cpu.read(arg &+ (i*8),8)
+                guard keyID != 0, value != 0 else { throw Stop("辞書のキーまたは値が nil です") }
                 let k = try key(keyID)
-                originalKeys[id,default:[:]][k] = keyID
-                collection.dictionaries[id,default:[:]][k] = try cpu.read(arg &+ (i*8),8)
+                keys[k] = keyID
+                values[k] = value
             }
+            let id = try selector.hasPrefix("init") ? object : make(kind)
+            originalKeys[id] = keys
+            collection.dictionaries[id] = values
             cpu.x[0] = id
         case ("NSMutableDictionary","setValue:forKey:"), ("NSUserDefaults","setValue:forKey:"), ("NSUserDefaults","setObject:forKey:"), ("NSMutableDictionary","setObject:forKey:"), ("NSMutableDictionary","setObject:forKeyedSubscript:"):
             try charge(1)
             let k = try key(second)
             if kind == "NSMutableDictionary" { originalKeys[object,default:[:]][k] = arg == 0 ? nil : second }
             collection.dictionaries[collection.domains[object] ?? object,default:[:]][k] = arg == 0 ? nil : arg
-        case ("NSDictionary","isEqualToDictionary:"), ("NSMutableDictionary","isEqualToDictionary:"),
+        case ("NSAttributedString","isEqual:"), ("NSMutableAttributedString","isEqual:"),
+             ("NSAttributedString","isEqualToAttributedString:"), ("NSMutableAttributedString","isEqualToAttributedString:"),
+             ("NSDictionary","isEqualToDictionary:"), ("NSMutableDictionary","isEqualToDictionary:"),
              ("NSDictionary","isEqual:"), ("NSMutableDictionary","isEqual:"),
              ("NSArray","isEqualToArray:"), ("NSMutableArray","isEqualToArray:"),
              ("NSArray","isEqual:"), ("NSMutableArray","isEqual:"),

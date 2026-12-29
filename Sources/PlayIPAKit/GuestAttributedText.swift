@@ -12,6 +12,29 @@ extension UIKitGuest {
         return stride(from:0,to:pairs.count,by:2).map { (pairs[$0],pairs[$0+1]) }
     }
 
+    // Two equal strings may have been edited in a different order, leaving
+    // different run boundaries. Compare each interval covered by either side.
+    func equalAttributed(_ lhs:Int,_ rhs:Int,_ same:(Int,Int) throws -> Bool) rethrows -> Bool {
+        guard let text = stringValues[lhs], let other = stringValues[rhs],
+              text.utf16.elementsEqual(other.utf16) else { return false }
+        if text.isEmpty { return true }
+        let a = textRuns(lhs), b = textRuns(rhs)
+        var i = 0, j = 0
+        while true {
+            let left = a[i].style, right = b[j].style
+            if left != right {
+                if left == 0 || right == 0 {
+                    if !(collection.dictionaries[left == 0 ? right : left] ?? [:]).isEmpty { return false }
+                } else if try !same(left,right) { return false }
+            }
+            let nextA = i+1 < a.count ? a[i+1].start : Int.max
+            let nextB = j+1 < b.count ? b[j+1].start : Int.max
+            if min(nextA,nextB) == Int.max { return true }
+            if nextA <= nextB { i += 1 }
+            if nextB <= nextA { j += 1 }
+        }
+    }
+
     private func copyAttributed(_ id:Int,into destination:Int? = nil,mutable:Bool = false) throws -> Int {
         guard type(id) == "NSAttributedString" || type(id) == "NSMutableAttributedString",
               let plain = attributes[id]?["plainString"], let value = stringValues[id] else {
@@ -128,12 +151,51 @@ extension UIKitGuest {
             try cpu.write(range,runs[start].start,8)
             try cpu.write(range &+ 8,limit-runs[start].start,8)
         }
+        return try textStyleResult(id,result,key:key)
+    }
+
+    private func textStyleResult(_ id:Int,_ result:Int,key:String?) throws -> Int {
         if key != nil || result != 0 { return result }
         if let empty = attributes[id]?["emptyStyle"] { return empty }
         let empty = try make("NSDictionary")
         collection.dictionaries[empty] = [:]
         attributes[id]?["emptyStyle"] = empty
         return empty
+    }
+
+    private func enumerateTextStyles(_ id:Int,_ first:Int,_ count:Int,_ options:Int,_ block:Int,key:String?) throws {
+        let reverse = 2, longestNotRequired = 1 << 20
+        guard let length = stringValues[id]?.utf16.count, first >= 0, first <= length,
+              count >= 0, count <= length-first, options & ~(reverse | longestNotRequired) == 0,
+              block != 0 else { throw Stop("文字属性の列挙範囲または指定が不正です") }
+        guard count != 0 else { return }
+        let entry = try cpu.read(block &+ 16,8)
+        guard entry != 0 else { throw Stop("文字属性の列挙ブロックが不正です") }
+        let end = first + count, runs = textRuns(id)
+        var spans = [(start:Int,end:Int,value:Int)]()
+        for (i,run) in runs.enumerated() {
+            let start = max(run.start,first)
+            let limit = min(i+1 < runs.count ? runs[i+1].start : length,end)
+            guard start < limit else { continue }
+            let value = key.map { collection.dictionaries[run.style]?[$0] ?? 0 } ?? run.style
+            // A change in a different attribute need not split this key's range.
+            if options & longestNotRequired == 0, spans.last?.value == value {
+                spans[spans.count-1].end = limit
+            } else {
+                spans.append((start,limit,value))
+            }
+        }
+        let stop = try cpu.reserve(1)
+        try cpu.write(stop,0,1)
+        let prior = attributes[id]?["enumeratingText"]
+        attributes[id,default:[:]]["enumeratingText"] = 1
+        defer { attributes[id]?["enumeratingText"] = prior }
+        for i in spans.indices {
+            let span = spans[options & reverse == 0 ? i : spans.count-1-i]
+            let value = try textStyleResult(id,span.value,key:key)
+            try runBlockHelper(entry,block,value,span.start,span.end-span.start,stop)
+            if try cpu.read(stop,1) != 0 { break }
+        }
     }
 
     func attributedText(_ selector:String,_ object:Int,_ kind:String,_ arg:Int) throws -> Bool {
@@ -164,7 +226,17 @@ extension UIKitGuest {
             return true
         }
         guard kind == "NSAttributedString" || kind == "NSMutableAttributedString" else { return false }
+        if attributes[object]?["enumeratingText"] != nil,
+           ["init","add","remove","set","replace","append","insert","delete","mutableString"].contains(where:{ selector.hasPrefix($0) }) {
+            throw Stop("列挙中の属性付き文字列の変更には未対応です")
+        }
         switch selector {
+        case "enumerateAttribute:inRange:options:usingBlock:":
+            try enumerateTextStyles(object,cpu.x[3],cpu.x[4],cpu.x[5],cpu.x[6],key:textAttributeKey(arg))
+            cpu.x[0] = 0
+        case "enumerateAttributesInRange:options:usingBlock:":
+            try enumerateTextStyles(object,arg,cpu.x[3],cpu.x[4],cpu.x[5],key:nil)
+            cpu.x[0] = 0
         case "initWithString:", "initWithString:attributes:":
             guard type(arg) == "NSString" || type(arg) == "NSMutableString",
                   objects[arg] == nil || stringValues[arg] != nil else {

@@ -13,6 +13,29 @@ final class GuestVectorTests:XCTestCase {
         return g
     }
 
+    func testPackedAbsoluteAndNegationOnlyChangeSignBits() throws {
+        let g = try example([0x6ee0f821]), cpu = g.cpu  // fneg v1.2d,v1.2d
+        cpu.fp[1] = Int.min
+        cpu.fpHigh[1] = 0x7ff8000000000042
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[1],0)
+        XCTAssertEqual(cpu.fpHigh[1],Int.min | 0x7ff8000000000042)
+        let h = try example([0x4ee0f841]) // fabs v1.2d,v2.2d
+        h.cpu.fp[2] = Int.min | 1
+        h.cpu.fpHigh[2] = Int.min | 0x7ff8000000000042
+        try h.cpu.execute(4096,call:h.dispatch)
+        XCTAssertEqual(h.cpu.fp[1],1)
+        XCTAssertEqual(h.cpu.fpHigh[1],0x7ff8000000000042)
+        let singles = try example([0x2ea0f820])
+        singles.cpu.fp[1] = Int.min | 7
+        singles.cpu.fpHigh[0] = -1
+        try singles.cpu.execute(4096,call:singles.dispatch)
+        XCTAssertEqual(singles.cpu.fp[0],0x80000007)
+        XCTAssertEqual(singles.cpu.fpHigh[0],0)
+        let invalid = try example([0x2ee0f821])
+        XCTAssertThrowsError(try invalid.cpu.execute(4096,call:invalid.dispatch))
+    }
+
     func testReadAndWriteConditionFlagsRespectReservedBits() throws {
         // msr NZCV,x1 / mrs x8,NZCV / mrs xzr,NZCV
         let g = try example([0xd51b4201,0xd53b4208,0xd53b421f])

@@ -1018,10 +1018,15 @@ final class GuestCPU {
                 func reverse(_ v:Int) -> Int { (v << 32) | ((v >> 32) & 0xffffffff) }
                 fp[d] = reverse(fp[n])
                 fpHigh[d] = op & 0x40000000 == 0 ? 0 : reverse(fpHigh[n])
-            case _ where op & 0xbffffc00 == 0x2ea0f800:
-                let signs = Int(bitPattern:0x8000000080000000)
-                fp[d] = fp[n] ^ signs
-                fpHigh[d] = op & 0x40000000 == 0 ? 0 : fpHigh[n] ^ signs
+            // FABS / FNEG on packed singles and doubles change only sign
+            // bits. Preserve signed zero, NaN payloads and subnormal values.
+            case _ where op & 0x9fbffc00 == 0x0ea0f800:
+                let doubles = op & 0x400000 != 0, full = op & 0x40000000 != 0
+                guard full || !doubles else { throw Stop("不正な浮動小数点ベクトル幅") }
+                let signs = doubles ? Int.min : (Int.min | (1 << 31))
+                func sign(_ v:Int) -> Int { op & 0x20000000 != 0 ? v ^ signs : v & ~signs }
+                fp[d] = sign(fp[n])
+                fpHigh[d] = full ? sign(fpHigh[n]) : 0
             case _ where op & 0xffe0bc00 == 0x4e803800:
                 let left = op & 0x4000 == 0 ? fp[n] : fpHigh[n]
                 let right = op & 0x4000 == 0 ? fp[m] : fpHigh[m]

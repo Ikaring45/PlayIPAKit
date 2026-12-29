@@ -67,6 +67,12 @@ extension UIKitGuest {
         return label
     }
 
+    func invalidateLayerBounds(_ layer:Int) throws {
+        guard attributes[layer]?["setNeedsDisplayOnBoundsChange:"] == 1 else { return }
+        // The display queue coalesces multiple bounds changes in one pass.
+        _ = try layerAnimationCall("setNeedsDisplay",layer,0)
+    }
+
     // Untransformed layers have a position in their parent's space and a
     // local bounds origin. Changing the bounds size preserves the position.
     func layerGeometry(_ selector:String,_ id:Int) throws {
@@ -96,6 +102,13 @@ extension UIKitGuest {
         }
         for i in 0..<4 { cpu.fp[i] = Int(truncatingIfNeeded:frame[i].bitPattern) }
         try storeViewFrame(view,kind:type(view))
+        if bounds {
+            let moved = (0..<2).contains { i in
+                let old = attributes[view]?["bounds" + String(i)] ?? 0
+                return Double(bitPattern:UInt64(truncatingIfNeeded:old)) != input[i]
+            }
+            if moved { try invalidateLayerBounds(id) }
+        }
         if bounds || selector == "setAnchorPoint:" {
             for i in 0..<2 {
                 let field = (bounds ? "bounds" : "anchor") + String(i)

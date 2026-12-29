@@ -40,6 +40,55 @@ final class GuestBezierFillTests:XCTestCase {
         XCTAssertEqual(Array(pixels[center..<(center+4)]),[255,0,0,255])
     }
 
+    func testStrokePaintsRoundedBorderWithIndependentColor() throws {
+        let (g,_,cls) = try begin(28,20)
+        try call(g,"setStroke",g.make("blueColor"))
+        let path = try call(g,"bezierPathWithRoundedRect:cornerRadius:",cls,0,[2,2,24,16,8])
+        try call(g,"setLineWidth:",path,0,[2])
+        try call(g,"stroke",path)
+        let pixels = try finish(g)
+        func pixel(_ x:Int,_ y:Int) -> [UInt8] {
+            let offset = (y*28+x)*4
+            return Array(pixels[offset..<(offset+4)])
+        }
+        XCTAssertEqual(pixel(14,1),[0,0,255,255])
+        XCTAssertEqual(pixel(14,2),[0,0,255,255])
+        XCTAssertEqual(pixel(14,3),[0,0,0,0])
+        XCTAssertEqual(pixel(2,10),[0,0,255,255])
+        XCTAssertEqual(pixel(2,2),[0,0,0,0])
+        XCTAssertEqual(pixel(14,10),[0,0,0,0])
+    }
+
+    func testStrokeOverlapsCompositeOnceAndOpenEndsRespectCaps() throws {
+        let (g,ctx,cls) = try begin(12,12)
+        try call(g,"_CGContextSetAlpha",ctx,0,[0.5])
+        let path = try call(g,"bezierPath",cls)
+        try call(g,"moveToPoint:",path,0,[2,6])
+        try call(g,"addLineToPoint:",path,0,[10,6])
+        try call(g,"moveToPoint:",path,0,[6,2])
+        try call(g,"addLineToPoint:",path,0,[6,10])
+        try call(g,"setLineWidth:",path,0,[2])
+        try call(g,"setLineCapStyle:",path,2)
+        try call(g,"setUsesEvenOddFillRule:",path,1)
+        try call(g,"strokeWithBlendMode:alpha:",path,0,[0.5])
+        let pixels = try finish(g)
+        func alpha(_ x:Int,_ y:Int) -> UInt8 { pixels[(y*12+x)*4+3] }
+        XCTAssertEqual(alpha(1,5),64)
+        XCTAssertEqual(alpha(0,5),0)
+        XCTAssertEqual(alpha(5,5),64)
+        XCTAssertEqual(alpha(10,6),64)
+        XCTAssertEqual(alpha(8,4),0)
+    }
+
+    func testStrokeRejectsUnsupportedBlendAndOversizedWidth() throws {
+        let (g,_,cls) = try begin(8,8)
+        let path = try call(g,"bezierPathWithRect:",cls,0,[1,1,6,6])
+        XCTAssertThrowsError(try call(g,"strokeWithBlendMode:alpha:",path,99,[1]))
+        try call(g,"setLineWidth:",path,0,[Double.greatestFiniteMagnitude])
+        XCTAssertThrowsError(try call(g,"stroke",path))
+        XCTAssertTrue(try finish(g).allSatisfy { $0 == 0 })
+    }
+
     func testSameWindingInnerRectOnlyCutsHoleForEvenOdd() throws {
         for rule in [0,1] {
             let (g,_,cls) = try begin(8,8)

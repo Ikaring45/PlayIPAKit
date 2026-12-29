@@ -3,7 +3,8 @@ import Foundation
 extension UIKitGuest {
     // Rasterize into a coverage mask in device space. The existing compositor
     // applies that mask after the blend operation, including for clear/copy.
-    func fillGuestPath(_ elements:[GuestPathElement],evenOdd:Bool,blend:Int?,alpha:Double) throws {
+    func paintGuestPath(_ elements:[GuestPathElement],stroke:GuestBezierStroke?,evenOdd:Bool,
+                        blend:Int?,alpha:Double) throws {
         guard let canvas = artwork.active.last else { throw Stop("パスの描画先がありません") }
         let state = canvas.state, mode = blend ?? state.blend
         guard [0,16,17,18,20,22,23].contains(mode), alpha.isFinite else {
@@ -12,29 +13,45 @@ extension UIKitGuest {
         guard !elements.isEmpty else { return }
         let w = canvas.image.width, h = canvas.image.height
         let count = w*h, scale = canvas.renderer.format.scale
+        let color = stroke == nil ? state.fill : state.stroke
         guard count <= artwork.remainingPixels, state.mask == nil || state.mask?.count == count,
-              var solid = GuestRaster(width:1,height:1), state.fill.count == 4 else {
+              var solid = GuestRaster(width:1,height:1), color.count == 4 else {
             throw Stop("描画ピクセル数の上限")
         }
         artwork.remainingPixels -= count
-        solid.pixels = state.fill
+        solid.pixels = color
         let samples = state.antialias && state.allowsAntialias ? 4 : 1
         let rate = Double(samples)
         typealias Edge = (a:CGPoint,b:CGPoint)
         var edges = [Edge](), start:CGPoint?, last:CGPoint?
+        var polyline = [CGPoint]()
         func point(_ p:CGPoint) throws -> CGPoint {
             let x = (Double(p.x)*state.sx+state.x)*scale
             let y = (Double(p.y)*state.sy+state.y)*scale
             guard abs(x) <= 1e8, abs(y) <= 1e8 else { throw Stop("描画範囲外のパス") }
             return CGPoint(x:x,y:y)
         }
+        func edge(_ a:CGPoint,_ b:CGPoint) throws {
+            guard a.y != b.y else { return }
+            guard edges.count < 65536 else { throw Stop("曲線の分割上限") }
+            edges.append((a,b))
+        }
         func line(_ p:CGPoint) throws {
-            if let q = last, q.y != p.y {
-                guard edges.count < 65536 else { throw Stop("曲線の分割上限") }
-                edges.append((q,p))
+            if let q = last, q != p {
+                if stroke != nil {
+                    if polyline.isEmpty { polyline.append(q) }
+                    polyline.append(p)
+                } else { try edge(q,p) }
             }
             if start == nil { start = p }
             last = p
+        }
+        func finish(closed:Bool) throws {
+            if let stroke {
+                try stroke.outline(polyline,closed:closed,sx:state.sx*scale,sy:state.sy*scale,edge:edge)
+                polyline.removeAll(keepingCapacity:true)
+                if closed { last = start }
+            } else if let origin = start { try line(origin) }
         }
         func midpoint(_ a:CGPoint,_ b:CGPoint) -> CGPoint {
             CGPoint(x:(a.x+b.x)*0.5,y:(a.y+b.y)*0.5)
@@ -56,7 +73,7 @@ extension UIKitGuest {
         for element in elements {
             switch element {
             case .move(let p):
-                if let origin = start { try line(origin) }
+                try finish(closed:false)
                 start = try point(p)
                 last = start
             case .line(let p): try line(point(p))
@@ -71,10 +88,10 @@ extension UIKitGuest {
                 guard let a = last else { throw Stop("曲線の開始点がありません") }
                 try curve(a,point(b),point(c),point(d),0)
             case .close:
-                if let origin = start { try line(origin) }
+                try finish(closed:true)
             }
         }
-        if let origin = start { try line(origin) }
+        try finish(closed:false)
         guard !edges.isEmpty else { return }
         guard edges.count*h*samples <= 16_777_216 else { throw Stop("パスの走査上限") }
         var mask = [UInt8](repeating:0,count:count)

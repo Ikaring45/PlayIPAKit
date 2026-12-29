@@ -17,6 +17,7 @@ struct GuestArtwork {
         struct State {
             var alpha = 1.0
             var fill:[UInt8] = [0,0,0,255]
+            var stroke:[UInt8] = [0,0,0,255]
             var blend = 0
             var antialias = true, allowsAntialias = true
             var interpolation = 0
@@ -249,11 +250,14 @@ extension UIKitGuest {
             guard let source = GuestRaster(png:picture.bytes) else { throw Stop("未対応の描画マスクです") }
             try drawRaster(source,in:canvas,rect:(0..<4).map(graphicsValue),alpha:1,quartz:true,
                            clip:symbol == "_CGContextClipToMask")
-        case "_CGContextSetRGBFillColor","_CGContextSetGrayFillColor":
-            let indices = symbol == "_CGContextSetRGBFillColor" ? [0,1,2,3] : [0,0,0,1]
+        case "_CGContextSetRGBFillColor","_CGContextSetGrayFillColor",
+             "_CGContextSetRGBStrokeColor","_CGContextSetGrayStrokeColor":
+            let indices = symbol.contains("RGB") ? [0,1,2,3] : [0,0,0,1]
             let values = indices.map(graphicsValue)
             guard values.allSatisfy({$0.isFinite}) else { throw Stop("塗りつぶし色が不正です") }
-            canvas.state.fill = values.map { UInt8((min(1,max(0,$0))*255).rounded()) }
+            let bytes = values.map { UInt8((min(1,max(0,$0))*255).rounded()) }
+            if symbol.contains("Stroke") { canvas.state.stroke = bytes }
+            else { canvas.state.fill = bytes }
         case "_CGContextSaveGState":
             guard canvas.stack.count < 64 else { throw Stop("描画状態の保存上限") }
             canvas.stack.append(canvas.state)
@@ -265,6 +269,7 @@ extension UIKitGuest {
             guard value.isFinite else { throw Stop("描画の不透明度が不正です") }
             canvas.state.alpha = min(1,max(0,value))
         case "_CGContextSetFillColorWithColor": canvas.state.fill = try rgbaBytes(cpu.x[1])
+        case "_CGContextSetStrokeColorWithColor": canvas.state.stroke = try rgbaBytes(cpu.x[1])
         case "_CGContextSetBlendMode": canvas.state.blend = cpu.x[1] & 0xffffffff
         case "_UIRectFillUsingBlendMode":
             let previous = canvas.state.blend
@@ -331,8 +336,10 @@ extension UIKitGuest {
             }
             return true
         }
-        if selector == "setFill", let canvas = artwork.active.last {
-            canvas.state.fill = try rgbaBytes(id)
+        if ["setFill","setStroke","set"].contains(selector), let canvas = artwork.active.last {
+            let bytes = try rgbaBytes(id)
+            if selector != "setStroke" { canvas.state.fill = bytes }
+            if selector != "setFill" { canvas.state.stroke = bytes }
             return true
         }
         guard kind == "UIImage", let picture = pictures[id] else { return false }

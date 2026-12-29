@@ -359,7 +359,7 @@ extension UIKitGuest {
             if try pictureCall(selector,object,kind,arg) { return true }
         }
         if kind.hasPrefix("UIGraphics") || kind == "UIImage" ||
-           (selector == "setFill" && (kind == "UIColor" || kind.hasSuffix("Color"))) {
+           ((kind == "UIColor" || kind.hasSuffix("Color")) && ["setFill","setStroke","set"].contains(selector)) {
             if try graphicsCall(selector,object,kind,arg) { return true }
         }
         if kind == "NSKeyedArchiver" || kind == "NSKeyedUnarchiver" {
@@ -448,6 +448,11 @@ extension UIKitGuest {
             return true
         }
         func key(_ id:Int) throws -> String {
+            // A fresh NSValue wrapping the same pointer must find the same
+            // entry. The class name alone would merge unrelated objects.
+            if objects[id] == "NSValue", let pointer = attributes[id]?["guestPointer"] {
+                return "v" + String(pointer)
+            }
             // Copying a global block preserves its identity. Its descriptor
             // and invoke fields are not an NSString buffer and length.
             if classReference(id) || isStableBlock(id) || objects[id] == "NSObject" {
@@ -2181,6 +2186,7 @@ extension UIKitGuest {
             }
             cpu.x[0] = attributes[color]?["CGColor"] ?? 0
         case ("UIColor","colorWithCGColor:"), ("UIColor","initWithCGColor:"):
+            if arg == 0 { cpu.x[0] = 0; return true }
             guard let rgba = collection.rgba[arg], type(arg) == "CGColor" else { throw Stop("不明な CGColor") }
             let ref = try selector.hasPrefix("init") ? object : make("UIColor")
             collection.rgba[ref] = rgba

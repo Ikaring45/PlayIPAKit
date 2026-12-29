@@ -148,7 +148,7 @@ extension UIKitGuest {
             } else {
                 _ = try layerAnimationCall("setNeedsDisplay",target,0)
             }
-        case "setNeedsLayout": attributes[id,default:[:]]["layoutDirty"] = 1
+        case "setNeedsLayout": requestViewLayout(id)
         case "needsLayout" where layer: cpu.x[0] = attributes[id]?["layoutDirty"] ?? 0
         case "layoutIfNeeded": try performLayout(id,layer:layer)
         case "invalidateIntrinsicContentSize" where !layer:
@@ -159,12 +159,12 @@ extension UIKitGuest {
             while target != 0 {
                 guard path.count < 128, path.insert(target).inserted else { throw Stop("ビュー階層が不正です") }
                 attributes[target,default:[:]]["constraintsDirty"] = 1
-                attributes[target,default:[:]]["layoutDirty"] = 1
+                requestViewLayout(target)
                 target = attributes[target]?["superview"] ?? 0
             }
         case "setNeedsUpdateConstraints" where !layer:
             attributes[id,default:[:]]["constraintsDirty"] = 1
-            attributes[id,default:[:]]["layoutDirty"] = 1
+            requestViewLayout(id)
         case "needsUpdateConstraints" where !layer: cpu.x[0] = attributes[id]?["constraintsDirty"] ?? 0
         case "updateConstraintsIfNeeded" where !layer: try performLayout(id,constraintsOnly:true)
         case "updateConstraints" where !layer: attributes[id]?["constraintsDirty"] = 0

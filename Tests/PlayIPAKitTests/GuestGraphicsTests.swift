@@ -124,6 +124,18 @@ final class GuestGraphicsTests:XCTestCase {
         XCTAssertEqual(g.cpu.x[0],outer)
         let red = try g.make("redColor")
         XCTAssertTrue(try g.foundation("setFill",red,"redColor",0))
+        let blue = try g.make("blueColor")
+        XCTAssertTrue(try g.foundation("setStroke",blue,"blueColor",0))
+        let canvas = try XCTUnwrap(g.artwork.active.last)
+        XCTAssertEqual(canvas.state.fill,[255,0,0,255])
+        XCTAssertEqual(canvas.state.stroke,[0,0,255,255])
+        g.cpu.x[0] = outer
+        try g.dispatch("_CGContextSaveGState")
+        XCTAssertTrue(try g.foundation("set",red,"redColor",0))
+        XCTAssertEqual(canvas.state.stroke,canvas.state.fill)
+        g.cpu.x[0] = outer
+        try g.dispatch("_CGContextRestoreGState")
+        XCTAssertEqual(canvas.state.stroke,[0,0,255,255])
         g.cpu.fp[0] = 0
         g.cpu.fp[1] = 0
         g.cpu.fp[2] = Int(2.0.bitPattern)

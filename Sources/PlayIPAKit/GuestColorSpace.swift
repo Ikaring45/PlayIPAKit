@@ -10,6 +10,9 @@ extension UIKitGuest {
     func colorFunction(_ symbol:String,_ id:Int) throws {
         let other = cpu.x[1]
         switch symbol {
+        case "_CGColorEqualToColor" where id == 0:
+            // A layer may have no background color before or after an update.
+            cpu.x[0] = other == 0 ? 1 : 0
         case "_CGColorSpaceCreateDeviceRGB","_CGColorSpaceCreateDeviceGray":
             cpu.x[0] = try deviceColorSpace(gray:symbol.hasSuffix("Gray"))
         case "_CGColorSpaceRetain","_CGColorSpaceRelease":

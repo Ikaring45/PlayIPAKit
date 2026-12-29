@@ -36,7 +36,19 @@ extension UIKitGuest {
         attributes[layer,default:[:]]["owner"] = view
         attributes[layer,default:[:]]["delegate"] = view
         attributes[view,default:[:]]["layer"] = layer
+        // The view can already have its final size when a guest first asks
+        // for its backing layer. The layer still needs its first layout.
+        attributes[layer]?["layoutDirty"] = 1
         return layer
+    }
+
+    // An existing backing layer shares its owner's bounds. Queue its own
+    // layout callback, without allocating a layer just for invalidation.
+    func requestViewLayout(_ view:Int) {
+        attributes[view,default:[:]]["layoutDirty"] = 1
+        if let layer = attributes[view]?["layer"], attributes[layer]?["owner"] == view {
+            attributes[layer]?["layoutDirty"] = 1
+        }
     }
 
     func clipsChildren(_ view:Int) -> Bool {
@@ -57,7 +69,12 @@ extension UIKitGuest {
         // Match the inclusive coordinate limit used by storyboard frames.
         guard rect.allSatisfy({ $0.isFinite && abs($0) <= 100000 }) else { throw Stop("不正なフレーム") }
         let previous = viewFrames[id] ?? labels[id]?.rect
-        if previous?[2] != rect[2] || previous?[3] != rect[3] { attributes[id,default:[:]]["layoutDirty"] = 1 }
+        if previous?[2] != rect[2] || previous?[3] != rect[3] {
+            requestViewLayout(id)
+            if (previous?[2] ?? 0) != rect[2] || (previous?[3] ?? 0) != rect[3] {
+                try invalidateLayerBounds(attributes[id]?["layer"] ?? id)
+            }
+        }
         viewFrames[id] = rect
         if kind == "UILabel" || kind == "UIButton" || labels[id] != nil {
             labels[id,default:GuestLabel()].rect = rect
@@ -263,6 +280,7 @@ extension UIKitGuest {
         if let existing = attributes[object]?["imageView"] { return existing }
         let view = try make("UIImageView")
         attributes[view,default:[:]]["buttonOwner"] = object
+        try attachView(view,to:object)
         attributes[object,default:[:]]["imageView"] = view
         return view
     }
@@ -353,7 +371,7 @@ extension UIKitGuest {
                 return false
             }
         }
-        attributes[parent,default:[:]]["layoutDirty"] = 1
+        requestViewLayout(parent)
     }
 
     func reorderView(_ selector:String,parent:Int,child:Int,relative:Int) throws {
@@ -363,7 +381,7 @@ extension UIKitGuest {
                 throw Stop("サブビューの交換位置が不正です")
             }
             children[parent]?.swapAt(child,relative)
-            attributes[parent,default:[:]]["layoutDirty"] = 1
+            requestViewLayout(parent)
             return
         }
         let remaining = current.filter { $0 != child }
@@ -405,7 +423,7 @@ extension UIKitGuest {
             detachView(child)
         }
         children[parent,default:[]].append(child)
-        attributes[parent,default:[:]]["layoutDirty"] = 1
+        requestViewLayout(parent)
         attributes[child,default:[:]]["superview"] = parent
     }
 
@@ -414,7 +432,7 @@ extension UIKitGuest {
         var result = [GuestLabel]()
         var videoCount = 0, budget = GuestLayerBudget()
         var seen = Set<Int>()
-        func visit(_ id:Int,_ parent:LayerPlacement,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?,_ opacity:Double,_ axHidden:Bool) throws {
+        func visit(_ id:Int,_ parent:LayerPlacement,_ depth:Int,_ hidden:Bool,_ interactive:Bool,_ clip:[Double]?,_ opacity:Double,_ axHidden:Bool,titleOwner:Int? = nil) throws {
             guard depth <= 64, seen.count < 4096, seen.insert(id).inserted else {
                 throw Stop("ビュー階層の上限または循環参照")
             }
@@ -439,7 +457,24 @@ extension UIKitGuest {
             }
             let contents = backing.flatMap { attributes[$0]?["layerContents"] }
             var ownerDrewContents = false
-            if depth > 0, var label = labels[id] {
+            var positionedTitle:Int?
+            if depth > 0, var label = labels[titleOwner ?? id] {
+                // UIButton stores its title and font on the control. A guest
+                // can lay out titleLabel separately, even outside the bounds
+                // of an unclipped button. Keep its hit area on the control.
+                if titleOwner != nil, let frame {
+                    label.rect = frame
+                    label.button = nil
+                    label.background = "clearColor"
+                    label.buttonBackground = nil
+                    label.contentInsets = [0,0,0,0]
+                } else if layout == nil, !label.text.isEmpty,
+                          let title = attributes[id]?["titleLabel"], viewFrames[title] != nil,
+                          attributes[title]?["buttonOwner"] == id, attributes[title]?["superview"] == nil {
+                    positionedTitle = title
+                    label.accessibilityLabel = label.accessibilityLabel ?? label.text
+                    label.text = ""
+                }
                 label.clipRect = inherited
                 label.opacity = opacity * alpha
                 label.accessibilityHidden = isHidden || accessibilityHidden || attributes[id]?["setIsAccessibilityElement:"] == 0
@@ -475,7 +510,8 @@ extension UIKitGuest {
                     label.picture = source
                     label.imageMode = attributes[id]?["setContentMode:"] ?? 0
                 }
-                let state = attributes[id]?["controlState"] ?? 0
+                let control = titleOwner ?? id
+                let state = attributes[control]?["controlState"] ?? 0
                 // Keep the title and background in one layout slot so compiled
                 // constraint indices, clipping and hit testing all stay intact.
                 if !isHidden, let ref = attributes[id]?["buttonBackground"+String(state)] ?? attributes[id]?["buttonBackground0"],
@@ -484,7 +520,7 @@ extension UIKitGuest {
                     if label.picture == nil, contents == ref { ownerDrewContents = true }
                     label.buttonBackground = source
                 }
-                if let color = attributes[id]?["titleColor"+String(state)] ?? attributes[id]?["titleColor0"] {
+                if positionedTitle == nil, let color = attributes[control]?["titleColor"+String(state)] ?? attributes[control]?["titleColor0"] {
                     label.color = try displayColor(color)
                 }
                 if !canInteract || state & 2 != 0 || (inherited != nil && layout == nil && !label.hasVisibleArea) {
@@ -534,6 +570,9 @@ extension UIKitGuest {
             for child in siblings {
                 let hiddenFromReader = accessibilityHidden || (modal != nil && modal != child)
                 try visit(child,descendants,depth+1,isHidden,canInteract,inherited,opacity * alpha,hiddenFromReader)
+            }
+            if let title = positionedTitle {
+                try visit(title,descendants,depth+1,isHidden,false,inherited,opacity * alpha,true,titleOwner:id)
             }
         }
         try visit(root,(0,0,1,1),0,false,true,nil,1,false)

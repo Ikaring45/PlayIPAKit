@@ -10,6 +10,23 @@ final class GuestColorSpaceTests:XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testAbsentLayerColorsCompareWithoutCreatingAColor() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let color = try g.make("CGColor")
+        g.collection.rgba[color] = [0,0,0,0]
+        XCTAssertEqual(try call(g,"EqualToColor",0,0),1)
+        XCTAssertEqual(try call(g,"EqualToColor",0,color),0)
+        XCTAssertEqual(try call(g,"EqualToColor",color,0),0)
+        XCTAssertEqual(try call(g,"EqualToColor",color,color),1)
+        XCTAssertThrowsError(try call(g,"GetComponents",0))
+        let layer = try g.make("CALayer")
+        XCTAssertTrue(try g.layerCall("backgroundColor",layer,"CALayer",0))
+        XCTAssertEqual(g.cpu.x[0],0)
+        XCTAssertTrue(try g.foundation("colorWithCGColor:",0,"UIColor",g.cpu.x[0]))
+        XCTAssertEqual(g.cpu.x[0],0)
+        XCTAssertThrowsError(try g.foundation("colorWithCGColor:",0,"UIColor",layer))
+    }
+
     func testDeviceSpacesRoundTripGuestComponentsAndAlphaCopies() throws {
         for gray in [false,true] {
             let g = try UIKitGuest(MachImage(Data(count:32)))

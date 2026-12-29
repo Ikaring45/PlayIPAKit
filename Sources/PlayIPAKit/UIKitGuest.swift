@@ -1594,6 +1594,7 @@ final class UIKitGuest {
              "_CGContextGetCTM", "_CGContextTranslateCTM", "_CGContextScaleCTM", "_CGContextClipToMask",
              "_CGContextDrawImage", "_CGImageGetWidth", "_CGImageGetHeight",
              "_CGContextSetRGBFillColor", "_CGContextSetGrayFillColor",
+             "_CGContextSetRGBStrokeColor", "_CGContextSetGrayStrokeColor", "_CGContextSetStrokeColorWithColor",
              "_UIGraphicsGetImageFromCurrentImageContext", "_UIGraphicsEndImageContext",
              "_UIRectFillUsingBlendMode", "_CGContextSetBlendMode",
              "_UIGraphicsGetCurrentContext", "_CGContextSetAlpha", "_CGContextSaveGState",
@@ -3310,6 +3311,18 @@ final class UIKitGuest {
             try cpu.write(out &+ 8,max(scale,0),4)
             try cpu.write(out &+ 12,scale > 0 ? 1 : 0,4)
             try cpu.write(out &+ 16,scale > 0 ? epoch : 0,8)
+        case "_ldexpf", "_scalbnf", "_ldexp", "_scalbn":
+            // AAPCS64 passes the floating operand in v0 and the signed
+            // exponent independently in w0. Scale once, including subnormals.
+            let power = Int(Int32(truncatingIfNeeded:id))
+            if symbol.hasSuffix("f") {
+                let value = Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0]))
+                cpu.fp[0] = Int(Float(sign:.plus,exponent:power,significand:value).bitPattern)
+            } else {
+                let value = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+                cpu.fp[0] = Int(truncatingIfNeeded:Double(sign:.plus,exponent:power,significand:value).bitPattern)
+            }
+            cpu.fpHigh[0] = 0
         case "___sincosf_stret","_sinf","_cosf":
             let angle = Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0]))
             cpu.fp[0] = Int((symbol == "_cosf" ? cos(angle) : sin(angle)).bitPattern)

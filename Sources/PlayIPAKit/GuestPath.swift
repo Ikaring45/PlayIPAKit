@@ -280,10 +280,12 @@ extension UIKitGuest {
 
     func bezierCall(_ selector:String,_ id:Int,_ arg:Int) throws -> Bool {
         switch selector {
-        case "fill","fillWithBlendMode:alpha:":
-            try fillGuestPath(try pathElements(id),evenOdd:attributes[id]?["setUsesEvenOddFillRule:"] == 1,
-                              blend:selector == "fill" ? nil : arg & 0xffffffff,
-                              alpha:selector == "fill" ? 1 : pathNumber(0))
+        case "fill","fillWithBlendMode:alpha:","stroke","strokeWithBlendMode:alpha:":
+            let stroke = selector.hasPrefix("stroke") ? GuestBezierStroke(attributes[id] ?? [:]) : nil
+            let explicit = selector.hasSuffix("alpha:")
+            try paintGuestPath(pathElements(id),stroke:stroke,
+                               evenOdd:stroke == nil && attributes[id]?["setUsesEvenOddFillRule:"] == 1,
+                               blend:explicit ? arg & 0xffffffff : nil,alpha:explicit ? pathNumber(0) : 1)
         case "bezierPath": cpu.x[0] = try newPath("UIBezierPath",[])
         case "bezierPathWithRoundedRect:byRoundingCorners:cornerRadii:":
             cpu.x[0] = try newPath("UIBezierPath",pathBox(true,corners:arg))

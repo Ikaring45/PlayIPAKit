@@ -466,7 +466,7 @@ extension UIKitGuest {
                     label.background = "clearColor"
                     label.button = nil
                 } else if let color = attributes[id]?["setBackgroundColor:"] {
-                    label.background = try displayColor(color)
+                    label.background = color == 0 ? "clearColor" : try displayColor(color)
                 }
                 if !isHidden, let ref = attributes[id]?["image"], let source = pictures[ref] {
                     try budget.charge(source)

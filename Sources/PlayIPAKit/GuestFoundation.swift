@@ -21,6 +21,7 @@ extension UIKitGuest {
         var nextArrayMessage = 0
         var weakPointerArrays = [Int:[Int]]()
         var dictionaries = [Int:[String:Int]]()
+        var cacheCosts = [Int:[String:Int]]()
         var center = 0
         var pendingNotifications = [String:Int]()
         var deliveredNotifications = [String:Int]()
@@ -224,6 +225,25 @@ extension UIKitGuest {
         default: return nil
         }
     }
+    private func removeGuestCacheCost(_ cache:Int,_ key:String) {
+        if let cost = collection.cacheCosts[cache]?.removeValue(forKey:key) {
+            attributes[cache,default:[:]]["cacheCost",default:0] -= cost
+        }
+    }
+
+    private func trimGuestCache(_ cache:Int,adding cost:Int = 0) {
+        let count = attributes[cache]?["countLimit"] ?? 0
+        let limit = attributes[cache]?["totalCostLimit"] ?? 0
+        let remaining = (limit > 0 ? limit : Int.max) - cost
+        // Evict only cache entries, never the guest objects themselves.
+        while (count > 0 && (collection.cacheCosts[cache]?.count ?? 0) > count)
+                || (attributes[cache]?["cacheCost"] ?? 0) > remaining {
+            guard let key = collection.cacheCosts[cache]?.first?.key else { break }
+            removeGuestCacheCost(cache,key)
+            collection.dictionaries[cache]?[key] = nil
+        }
+    }
+
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
         if kind != "UIColor", namedColors.contains(object),
            selector == "CGColor" || selector == "colorWithAlphaComponent:" || selector == "getRed:green:blue:alpha:" ||
@@ -394,6 +414,16 @@ extension UIKitGuest {
                 return "p" + String(id)
             }
             if let symbol = image.imports[id], let name = Self.changeKeys[symbol] { return "s"+name }
+            if let data = collection.data[id], objects[id] == "NSData" || objects[id] == "NSMutableData" {
+                guard data.count <= cpu.remainingTransfer else { throw Stop("データキーの上限") }
+                cpu.remainingTransfer -= data.count
+                if objects[id] == "NSMutableData", let pointer = attributes[id]?["bytes"] {
+                    var latest = data
+                    for i in latest.indices { latest[i] = UInt8(try cpu.read(pointer &+ i,1)) }
+                    return "d"+latest.base64EncodedString()
+                }
+                return "d"+data.base64EncodedString()
+            }
             if let number = try numberValue(id) { return "n" + String(number) }
             // Objects with identity semantics, in particular NSURLSessionTask,
             // must never be keyed by text(id)'s class-name fallback. Different
@@ -3801,16 +3831,46 @@ extension UIKitGuest {
             cpu.x[0] = try equal(object,arg) ? 1 : 0
         case ("NSDictionary","count"), ("NSMutableDictionary","count"):
             cpu.x[0] = collection.dictionaries[object]?.count ?? 0
+        case ("NSCache","setName:"):
+            let copy = try arg == 0 ? 0 : property(text(arg))
+            attributes[object,default:[:]]["name"] = copy
+        case ("NSCache","name"):
+            if attributes[object]?["name"] == nil {
+                let empty = try property("")
+                attributes[object,default:[:]]["name"] = empty
+            }
+            cpu.x[0] = attributes[object]?["name"] ?? 0
+        case ("NSCache","setCountLimit:"), ("NSCache","setTotalCostLimit:"):
+            guard arg >= 0 else { throw Stop("キャッシュ上限が範囲外です") }
+            attributes[object,default:[:]][selector == "setCountLimit:" ? "countLimit" : "totalCostLimit"] = arg
+            trimGuestCache(object)
+        case ("NSCache","countLimit"), ("NSCache","totalCostLimit"):
+            cpu.x[0] = attributes[object]?[selector] ?? 0
         case ("NSCache","setObject:forKey:"), ("NSCache","setObject:forKey:cost:"):
             guard arg != 0, second != 0 else { throw Stop("空のキャッシュ項目") }
             let k = try key(second)
+            let cost = selector.hasSuffix("cost:") ? cpu.x[4] : 0
+            guard cost >= 0 else { throw Stop("キャッシュのコストが範囲外です") }
             if collection.dictionaries[object]?[k] == nil { try charge(1) }
-            collection.dictionaries[object,default:[:]][k] = arg
+            removeGuestCacheCost(object,k)
+            let limit = attributes[object]?["totalCostLimit"] ?? 0
+            if limit == 0 || cost <= limit {
+                trimGuestCache(object,adding:cost)
+                collection.dictionaries[object,default:[:]][k] = arg
+                collection.cacheCosts[object,default:[:]][k] = cost
+                attributes[object,default:[:]]["cacheCost",default:0] += cost
+                trimGuestCache(object)
+            } else { collection.dictionaries[object]?[k] = nil }
         case ("NSCache","removeObjectForKey:"), ("NSMutableDictionary","removeObjectForKey:"):
             let k = try key(arg)
+            if kind == "NSCache" { removeGuestCacheCost(object,k) }
             collection.dictionaries[object]?.removeValue(forKey:k)
             originalKeys[object]?.removeValue(forKey:k)
         case ("NSCache","removeAllObjects"), ("NSMutableDictionary","removeAllObjects"):
+            if kind == "NSCache" {
+                collection.cacheCosts[object] = nil
+                attributes[object]?["cacheCost"] = nil
+            }
             collection.dictionaries[object] = [:]
             originalKeys[object] = nil
         case ("NSDictionary","mutableCopy"), ("NSMutableDictionary","mutableCopy"),

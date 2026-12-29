@@ -7,6 +7,8 @@ struct GuestCoreFoundation {
     var addresses = [String:Int]()
     var threadFunctions = [String:Int]()
     static let names:Set<String> = [
+        "CFDataCreateMutable","CFDataAppendBytes","CFDataGetBytePtr","CFDataGetMutableBytePtr",
+        "CFDataGetLength","CFDataSetLength","CFDataIncreaseLength","CFDataGetBytes",
         "CFRelease","CFRetain","CFDataCreate","CFDataCreateWithBytesNoCopy",
         "CFPropertyListCreateWithData","CFPropertyListCreateFromXMLData",
         "CFDictionaryGetValue","CFDictionaryGetValueIfPresent","CFDictionaryGetCount",
@@ -56,6 +58,55 @@ extension UIKitGuest {
             } else { throw Stop("未対応の Core Foundation 関数または定数") }
             virtualCF.addresses[name] = slot
             cpu.x[0] = slot
+        case "_CFDataCreateMutable":
+            guard x[0] == 0, (0...1048576).contains(x[1]) else {
+                throw Stop("CFMutableData の容量またはアロケータが未対応です")
+            }
+            let ref = try make("NSMutableData")
+            collection.data[ref] = Data()
+            attributes[ref,default:[:]]["dataCapacity"] = x[1]
+            cpu.x[0] = ref
+        case "_CFDataGetBytePtr","_CFDataGetLength","_CFDataGetBytes","_CFDataGetMutableBytePtr",
+             "_CFDataAppendBytes","_CFDataSetLength","_CFDataIncreaseLength":
+            let ref = x[0], kind = type(ref)
+            guard kind == "NSData" || kind == "NSMutableData", let data = collection.data[ref] else {
+                throw Stop("不明な CFData")
+            }
+            if symbol == "_CFDataGetLength" { cpu.x[0] = data.count; return }
+            if symbol == "_CFDataGetBytes" {
+                let start = x[1], count = x[2], target = x[3]
+                guard (0...data.count).contains(start), (0...(data.count-start)).contains(count),
+                      count <= cpu.remainingTransfer, count == 0 || target != 0 else {
+                    throw Stop("CFData の取得範囲が不正です")
+                }
+                cpu.remainingTransfer -= count
+                let buffer = attributes[ref]?["bytes"]
+                for i in 0..<count {
+                    let value = try buffer.map { try cpu.read($0 &+ start &+ i,1) } ?? Int(data[start+i])
+                    try cpu.write(target &+ i,value,1)
+                }
+                return
+            }
+            guard symbol == "_CFDataGetBytePtr" || kind == "NSMutableData" else { throw Stop("変更できない CFData") }
+            let selector:String
+            if symbol == "_CFDataGetBytePtr" || symbol == "_CFDataGetMutableBytePtr" {
+                selector = symbol == "_CFDataGetBytePtr" ? "bytes" : "mutableBytes"
+            } else {
+                let cap = attributes[ref]?["dataCapacity"] ?? 0
+                let maximum = cap == 0 ? 1048576 : cap
+                let append = symbol == "_CFDataAppendBytes"
+                let length = append ? x[2] : x[1]
+                let prefix = symbol == "_CFDataSetLength" ? 0 : data.count
+                guard length >= 0, length <= maximum-prefix, !append || length == 0 || x[1] != 0 else {
+                    throw Stop("CFMutableData の容量超過または不正な引数")
+                }
+                selector = append ? "appendBytes:length:" : (prefix == 0 ? "setLength:" : "increaseLengthBy:")
+            }
+            // NSMutableData uses the same bytes and invalidates borrowed
+            // pointers on resize. Only the argument registers differ.
+            defer { cpu.x[3] = x[3] }
+            cpu.x[3] = x[2]
+            guard try foundation(selector,ref,kind,x[1]) else { throw Stop("未対応の CFData 操作") }
         case "_CFDataCreate","_CFDataCreateWithBytesNoCopy":
             guard x[0] == 0, (0...1048576).contains(x[2]), x[2] <= cpu.remainingTransfer else {
                 throw Stop("CFData のサイズまたはアロケータが未対応です")

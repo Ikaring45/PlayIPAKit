@@ -14,6 +14,19 @@ final class GuestViewTreeTests: XCTestCase {
         try send(g,view,"setFrame:")
     }
 
+    func testClearingLabelBackgroundIsTransparent() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let root = try g.make("UIView"), label = try g.make("UILabel")
+        try setFrame(g,root,[0,0,320,480])
+        try setFrame(g,label,[0,0,200,32])
+        g.labels[label,default:GuestLabel()].text = "Title"
+        try send(g,root,"addSubview:",label)
+        try send(g,label,"setBackgroundColor:",g.make("blueColor"))
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.background,"blueColor")
+        try send(g,label,"setBackgroundColor:",0)
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.background,"clearColor")
+    }
+
     func testSetAndClearScrollDelegateOnBaseAndSubclasses() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let owner = try g.make("UIViewController")

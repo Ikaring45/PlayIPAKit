@@ -913,7 +913,8 @@ final class GuestCPU {
                 fp[d] = shiftLanes(fp[n],fp[m])
                 fpHigh[d] = wide ? shiftLanes(fpHigh[n],fpHigh[m]) : 0
             // CMEQ writes an all-ones mask for each equal integer lane.
-            case _ where op & 0xbf20fc00 == 0x2e208c00:
+            case _ where op & 0xbf20fc00 == 0x2e208c00 || op & 0xbf3ffc00 == 0x0e209800:
+                let againstZero = op & 0x20000000 == 0
                 let width = 8 << (op >> 22 & 3), wide = op & 0x40000000 != 0
                 guard width < 64 || wide else { throw Stop("不正な CMEQ 幅") }
                 let mask = width == 64 ? -1 : (1 << width)-1
@@ -925,8 +926,8 @@ final class GuestCPU {
                     }
                     return result
                 }
-                fp[d] = equalLanes(fp[n],fp[m])
-                fpHigh[d] = wide ? equalLanes(fpHigh[n],fpHigh[m]) : 0
+                fp[d] = equalLanes(fp[n],againstZero ? 0 : fp[m])
+                fpHigh[d] = wide ? equalLanes(fpHigh[n],againstZero ? 0 : fpHigh[m]) : 0
             // LD1R: load exactly one element, then replicate its bits across the vector.
             case _ where op & 0xbffff000 == 0x0d40c000 || op & 0xbfe0f000 == 0x0dc0c000:
                 let size = 1 << ((op >> 10) & 3)

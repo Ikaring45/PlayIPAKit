@@ -157,6 +157,26 @@ final class GuestVectorTests:XCTestCase {
         XCTAssertThrowsError(try invalid.cpu.execute(4096,call:invalid.dispatch))
     }
 
+    func testPackedEqualityAgainstZeroDoesNotReadV0() throws {
+        // CMEQ v2.8b, v1.8b, #0. Nonzero V0 must not act as the RHS.
+        let g = try example([0x0e209822]), cpu = g.cpu
+        cpu.fp[0] = -1
+        cpu.fp[1] = 0x010000ff00020000
+        cpu.fpHigh[2] = -1
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[2],0x00ffff00ff00ffff)
+        XCTAssertEqual(cpu.fpHigh[2],0)
+        // Both 64-bit lanes, including an aliased destination.
+        let h = try example([0x4ee09821])
+        h.cpu.fp[1] = Int.min
+        h.cpu.fpHigh[1] = 0
+        try h.cpu.execute(4096,call:h.dispatch)
+        XCTAssertEqual(h.cpu.fp[1],0)
+        XCTAssertEqual(h.cpu.fpHigh[1],-1)
+        let invalid = try example([0x0ee09822])
+        XCTAssertThrowsError(try invalid.cpu.execute(4096,call:invalid.dispatch))
+    }
+
     func testPackedIntegerEqualityAndUnsignedReduction() throws {
         for match in [true,false] {
             // cmeq v0.4s,v0.4s,v1.4s followed by umaxv s0,v0.4s

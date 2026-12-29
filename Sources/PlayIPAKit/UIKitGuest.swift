@@ -1876,6 +1876,13 @@ final class UIKitGuest {
                     cpu.x[0] = try loadControllerView(object)
                     return
                 }
+                // A class-method super send starts at the lexical metaclass.
+                // Guest overrides above have already had a chance to run.
+                if selector == "initialize", metaOwners[current] != nil, classes[object] != nil,
+                   image.imports[parent] == "_OBJC_METACLASS_$_NSObject" {
+                    cpu.x[0] = 0
+                    return
+                }
                 if metaOwners[current] != nil, selector == "resolveInstanceMethod:" || selector == "resolveClassMethod:" {
                     cpu.x[0] = 0
                     return

@@ -29,6 +29,7 @@ extension UIKitGuest {
             if entry == nil { entry = try method(image.load(receiver),"initialize") }
             if let entry {
                 cpu.x[0] = cls
+                if selectors[cpu.x[1]] != "initialize" { cpu.x[1] = try registerSelector("initialize") }
                 cpu.continuation = nil
                 do { try cpu.execute(entry,call:dispatch) }
                 catch { throw Stop("+[\(name) initialize] " + error.localizedDescription) }

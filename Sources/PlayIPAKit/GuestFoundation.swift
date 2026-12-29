@@ -257,6 +257,8 @@ extension UIKitGuest {
     }
 
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind == "UILabel" || kind == "NSAttributedString" || kind == "NSMutableAttributedString",
+           try attributedText(selector,object,kind,arg) { return true }
         if kind != "UIColor", namedColors.contains(object),
            selector == "CGColor" || selector == "colorWithAlphaComponent:" || selector == "getRed:green:blue:alpha:" ||
            selector == "copy" || selector == "copyWithZone:" || selector == "resolvedColorWithTraitCollection:" {

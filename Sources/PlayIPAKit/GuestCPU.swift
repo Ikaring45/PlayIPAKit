@@ -1190,6 +1190,18 @@ final class GuestCPU {
                     fp[d] = Int(truncatingIfNeeded:(minimum ? Double.minimum(lhs,rhs) : Double.maximum(lhs,rhs)).bitPattern)
                 }
                 fpHigh[d] = 0
+            // FNMUL negates the rounded product, including signed zero.
+            case _ where op & 0xffa0fc00 == 0x1e208800:
+                if op & 0x400000 == 0 {
+                    let left = Float(bitPattern:UInt32(truncatingIfNeeded:fp[n]))
+                    let right = Float(bitPattern:UInt32(truncatingIfNeeded:fp[m]))
+                    fp[d] = Int((-(left*right)).bitPattern)
+                } else {
+                    let left = Double(bitPattern:UInt64(truncatingIfNeeded:fp[n]))
+                    let right = Double(bitPattern:UInt64(truncatingIfNeeded:fp[m]))
+                    fp[d] = Int(truncatingIfNeeded:(-(left*right)).bitPattern)
+                }
+                fpHigh[d] = 0
             case _ where op & 0xffe0cc00 == 0x1e200800:
                 let lhs = Float(bitPattern:UInt32(truncatingIfNeeded:fp[n]))
                 let rhs = Float(bitPattern:UInt32(truncatingIfNeeded:fp[m]))

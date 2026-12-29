@@ -661,6 +661,30 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertTrue(Double(bitPattern:UInt64(truncatingIfNeeded:try g.cpu.read(out,8))).isNaN)
     }
 
+    func testNegatedProductUsesCorrectPrecisionAndClearsHighLanes() throws {
+        var data = Data(count:32)
+        // fnmul d5,d5,d7; fnmul s0,s1,s2; ret
+        for var word:UInt32 in [0x1e6788a5,0x1e228820,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        g.image.segments.append((4096,32,12))
+        cpu.fp[5] = Int(2.5.bitPattern)
+        cpu.fp[7] = Int(4.0.bitPattern)
+        cpu.fp[1] = Int(Float(1.5).bitPattern)
+        cpu.fp[2] = Int(Float(-2).bitPattern)
+        cpu.fpHigh[0] = -1
+        cpu.fpHigh[5] = -1
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[0],Int(Float(3).bitPattern))
+        XCTAssertEqual(cpu.fp[5],Int(truncatingIfNeeded:(-10.0).bitPattern))
+        XCTAssertEqual(cpu.fpHigh[0],0)
+        XCTAssertEqual(cpu.fpHigh[5],0)
+        cpu.fp[5] = 0
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[5],Int.min)
+    }
+
     func testAdvSIMDVectorRoundingForLayout() throws {
         var data = Data(count:32)
         // frintm v0.2s, v0.2s; frintm v1.4s, v2.4s; frintp v3.2d, v4.2d

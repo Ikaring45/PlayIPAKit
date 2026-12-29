@@ -90,12 +90,16 @@ final class GuestAttributedEnumerationTests:XCTestCase {
         XCTAssertEqual(try records(g,block),[])
     }
 
-    func testMutationInGuestCallbackIsRejectedAndGuardIsReleased() throws {
+    func testCallbackCanRestyleItsOwnSpanOnlyAndGuardIsReleased() throws {
         let (g,run,key,color,block) = try fixture()
         try send(g,run,"addAttribute:value:range:",key,color,0,1)
         try g.cpu.write(block+16,4096+44,8)
         try g.cpu.write(block+32,run,8)
-        XCTAssertThrowsError(try send(g,run,all,0,6,0,block)) { error in
+        try send(g,run,all,0,1,0,block)
+        XCTAssertEqual(try send(g,run,"attribute:atIndex:effectiveRange:",key,0,0),0)
+        XCTAssertEqual(try send(g,run,"attribute:atIndex:effectiveRange:",key,1,0),color)
+        try send(g,run,"addAttribute:value:range:",key,color,0,1)
+        XCTAssertThrowsError(try send(g,run,all,1,5,0,block)) { error in
             XCTAssertTrue(String(describing:error).contains("列挙中"))
         }
         XCTAssertEqual(try send(g,run,"attribute:atIndex:effectiveRange:",key,0,0),color)

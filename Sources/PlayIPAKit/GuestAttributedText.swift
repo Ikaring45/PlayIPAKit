@@ -74,6 +74,10 @@ extension UIKitGuest {
         guard let text = stringValues[id] else { throw Stop("属性付き文字列がありません") }
         let length = text.utf16.count
         guard first >= 0, first <= length, count >= 0, count <= length-first else { throw Stop("文字属性の範囲外") }
+        if let lower = attributes[id]?["enumeratingText"], let upper = attributes[id]?["enumeratingLimit"],
+           first < lower || first+count > upper {
+            throw Stop("列挙中の属性変更は現在の区間内に限られます")
+        }
         let remove = selector == "removeAttribute:range:", replace = selector == "setAttributes:range:"
         guard (!single || value != 0) && (arg != 0 || replace) else { throw Stop("文字属性が空です") }
         let key = try single || remove ? textAttributeKey(arg) : nil
@@ -195,11 +199,17 @@ extension UIKitGuest {
         }
         let stop = try cpu.reserve(1)
         try cpu.write(stop,0,1)
-        let prior = attributes[id]?["enumeratingText"]
-        attributes[id,default:[:]]["enumeratingText"] = 1
-        defer { attributes[id]?["enumeratingText"] = prior }
+        // The guest may restyle the current span without changing string
+        // length. Later callbacks use the original immutable run snapshot.
+        let prior = attributes[id]?["enumeratingText"], limit = attributes[id]?["enumeratingLimit"]
+        defer {
+            attributes[id]?["enumeratingText"] = prior
+            attributes[id]?["enumeratingLimit"] = limit
+        }
         for i in spans.indices {
             let span = spans[options & reverse == 0 ? i : spans.count-1-i]
+            attributes[id,default:[:]]["enumeratingText"] = max(prior ?? 0,span.start)
+            attributes[id]?["enumeratingLimit"] = min(limit ?? length,span.end)
             let value = try textStyleResult(id,span.value,key:key)
             try runBlockHelper(entry,block,value,span.start,span.end-span.start,stop)
             if try cpu.read(stop,1) != 0 { break }
@@ -235,6 +245,7 @@ extension UIKitGuest {
         }
         guard kind == "NSAttributedString" || kind == "NSMutableAttributedString" else { return false }
         if attributes[object]?["enumeratingText"] != nil,
+           !["addAttribute:value:range:","addAttributes:range:","removeAttribute:range:","setAttributes:range:"].contains(selector),
            ["init","add","remove","set","replace","append","insert","delete","mutableString"].contains(where:{ selector.hasPrefix($0) }) {
             throw Stop("列挙中の属性付き文字列の変更には未対応です")
         }

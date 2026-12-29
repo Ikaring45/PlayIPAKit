@@ -1014,15 +1014,63 @@ final class GuestCPU {
                 }
                 fp[d] = part(0)
                 fpHigh[d] = full ? part(1) : 0
-            case _ where op & 0xbffffc00 == 0x0e205800 || op & 0xbffffc00 == 0x0e31b800:
+            case _ where op & 0xbf20fc00 == 0x0e209c00:
+                // MUL (vector), retaining the low bits of each product.
+                let size = (op >> 22) & 3
+                guard size < 3 else { throw Stop("不正なベクトル乗算の要素幅") }
+                let bits = 8 << size, laneMask = (1 << bits) - 1
+                func products(_ a:Int,_ b:Int) -> Int {
+                    var result = 0
+                    for i in 0..<(64/bits) {
+                        let shift = i*bits
+                        let product = ((a >> shift) & laneMask) &* ((b >> shift) & laneMask)
+                        result |= (product & laneMask) << shift
+                    }
+                    return result
+                }
+                fp[d] = products(fp[n],fp[m])
+                fpHigh[d] = op & 0x40000000 == 0 ? 0 : products(fpHigh[n],fpHigh[m])
+            case _ where op & 0xbf3ffc00 == 0x0e31b800:
+                // ADDV narrows the vector sum to the original lane width.
+                let size = (op >> 22) & 3, full = op & 0x40000000 != 0
+                guard size < 3, full || size < 2 else { throw Stop("不正な水平加算の要素幅") }
+                let bits = 8 << size, laneMask = (1 << bits) - 1
+                var result = 0
+                for i in 0..<((full ? 128 : 64)/bits) {
+                    let word = i*bits < 64 ? fp[n] : fpHigh[n]
+                    result += (word >> ((i*bits)%64)) & laneMask
+                }
+                fp[d] = result & laneMask
+                fpHigh[d] = 0
+            case _ where op & 0x9f3fbc00 == 0x0e202800:
+                // SADDLP/UADDLP and SADALP/UADALP. Widen each pair before
+                // addition; accumulation wraps independently in the new lane.
+                let size = (op >> 22) & 3
+                guard size < 3 else { throw Stop("不正なペア加算の要素幅") }
+                let bits = 8 << size, outBits = bits*2
+                let unsigned = op & 0x20000000 != 0, accumulate = op & 0x4000 != 0
+                let mask = (1 << bits) - 1, outMask = outBits == 64 ? -1 : (1 << outBits) - 1
+                func pairSum(_ source:Int,_ prior:Int) -> Int {
+                    var result = 0
+                    for i in 0..<(64/outBits) {
+                        let shift = i*outBits
+                        let a = (source >> shift) & mask
+                        let b = (source >> (shift+bits)) & mask
+                        let sum = unsigned ? a+b : signed(a,bits)+signed(b,bits)
+                        let total = accumulate ? sum &+ (prior >> shift) : sum
+                        result |= (total & outMask) << shift
+                    }
+                    return result
+                }
+                fp[d] = pairSum(fp[n],fp[d])
+                fpHigh[d] = op & 0x40000000 == 0 ? 0 : pairSum(fpHigh[n],fpHigh[d])
+            case _ where op & 0xbffffc00 == 0x0e205800:
                 let count = op & 0x40000000 == 0 ? 8 : 16
-                let reduce = op & 0x100000 != 0
                 var low = 0, high = 0
                 for i in 0..<count {
                     let shift = (i%8)*8
                     let byte = ((i < 8 ? fp[n] : fpHigh[n]) >> shift) & 255
-                    if reduce { low = (low+byte) & 255 }
-                    else if i < 8 { low |= byte.nonzeroBitCount << shift }
+                    if i < 8 { low |= byte.nonzeroBitCount << shift }
                     else { high |= byte.nonzeroBitCount << shift }
                 }
                 fp[d] = low

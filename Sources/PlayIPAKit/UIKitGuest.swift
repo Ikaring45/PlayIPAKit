@@ -3362,6 +3362,19 @@ final class UIKitGuest {
             }
             if try routeNavigation(id,selector,arg) { return }
             switch selector {
+            case "methodForSelector:", "instanceMethodForSelector:":
+                // Expose only a guest implementation backed by executable guest text.
+                let saved = cpu.x[1]
+                defer { cpu.x[1] = saved }
+                let name = try selectorName(arg)
+                let isClass = classes[id] != nil
+                guard selector == "methodForSelector:" || isClass,
+                      let cls = isClass ? id : classIDs[kind],
+                      let entry = try inheritedMethod(cls,name,isClass:isClass && selector == "methodForSelector:"),
+                      entry & 3 == 0, image.containsInstruction(entry) else {
+                    throw Stop("未対応のゲスト実装参照 " + kind + "." + name)
+                }
+                cpu.x[0] = entry
             case "conformsToProtocol:": cpu.x[0] = try conforms(id,to:arg) ? 1 : 0
             case "instancesRespondToSelector:": cpu.x[0] = try responds(id,arg,instance:true) ? 1 : 0
             case "respondsToSelector:": cpu.x[0] = try responds(id,arg) ? 1 : 0

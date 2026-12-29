@@ -48,6 +48,7 @@ final class SwiftUIRuntime {
     var foreignCFStrings = [Int:Int]()
     var dictionarySources = [Int:Int]()
     var dictionaryLayouts = [Int:GuestDictionaryLayout]()
+    var numberProtocolTuples = [String:Int]()
     var weakTypes = [GuestWeakShape:Int]()
     var errorBoxes = [Int:(payload:Int,metadata:Int,witness:Int)]()
     var errorExistential = 0
@@ -208,6 +209,8 @@ extension UIKitGuest {
            try asyncCall(symbol) { return true }
         let x = cpu.x
         switch symbol {
+        case "_$sSo8NSNumberC10FoundationE14integerLiteralABSi_tcfC":
+            return try foundation("numberWithInteger:",0,"NSNumber",x[0])
         case "_$s7SwiftUI4FontV5titleACvgZ":
             cpu.x[0] = try make("title")
         case "_$s7SwiftUI5ColorV5greenACvgZ", "_$s7SwiftUI5ColorV6orangeACvgZ":
@@ -396,6 +399,10 @@ extension UIKitGuest {
             }
             if let shape = try? weakShape(x[0],length:x[1]) {
                 cpu.x[0] = try weakMetadata(shape)
+                return true
+            }
+            if let tuple = try numberProtocolTupleMetadata(x[0],length:x[1]) {
+                cpu.x[0] = tuple
                 return true
             }
             if x[1] == 6, (try? image.string(image.offset(x[0]),limit:6)) == "SaySSG" {

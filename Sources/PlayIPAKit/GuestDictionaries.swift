@@ -5,9 +5,10 @@ enum GuestDictionaryLayout: Equatable {
     case wordEnumWeak(key:Int,wrapper:Int,protocolName:String)
     case classProtocolArray(key:Int,protocolName:String)
     case numberProtocol(protocolName:String)
+    case numberDataBlock(protocolName:String)
     var hasWordPair:Bool {
         switch self {
-        case .wordEnumWeak, .classProtocolArray, .numberProtocol: return true
+        case .wordEnumWeak, .classProtocolArray, .numberProtocol, .numberDataBlock: return true
         default: return false
         }
     }
@@ -37,6 +38,30 @@ extension UIKitGuest {
         return candidate
     }
 
+    // Objective-C block accepting optional Data and producing an optional
+    // imported Objective-C protocol reference. Resolve the symbolic reference
+    // to Data before deciding how many words the stored value occupies.
+    func numberDataBlockShape(_ p:Int,length:Int,tuple:Bool) throws -> String? {
+        let prefix = tuple ? "So8NSNumberC_So" : "So8NSNumberCSo"
+        let suffix = tuple ? "SgXBt" : "SgXBG"
+        let firstLength = length-10
+        guard (prefix.count+6...512).contains(firstLength),
+              try image.load(p,1) == 83,
+              let head = try? image.string(image.offset(p),limit:firstLength),
+              head.utf8.count == firstLength, head.hasPrefix(prefix), head.hasSuffix("_pSg"),
+              try image.load(p &+ firstLength,1) == 2,
+              try image.string(image.offset(p &+ firstLength &+ 5),limit:5) == suffix else { return nil }
+        let offset = p &+ firstLength &+ 1
+        let relative = Int(Int32(truncatingIfNeeded:try image.load(offset,4)))
+        guard image.imports[offset &+ relative] == "_$s10Foundation4DataVMn" else { return nil }
+        let body = head.dropFirst(prefix.count).dropLast(4)
+        let digits = body.prefix { $0.isASCII && $0.isNumber }
+        let name = String(body.dropFirst(digits.count))
+        guard !name.isEmpty, digits.first != "0", Int(digits) == name.utf8.count,
+              name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { return nil }
+        return name
+    }
+
     func dictionaryLayout(_ p:Int,length:Int) throws -> GuestDictionaryLayout? {
         guard (11...512).contains(length), try image.load(p,1) == 2 else { return nil }
         func relative(_ a:Int) throws -> Int {
@@ -49,6 +74,9 @@ extension UIKitGuest {
            let value = try? weakShape(p &+ 11,length:length-12), !value.optional,
            let key = try? localDescriptor(p &+ 6), (try? isWordEnum(key)) == true {
             return .wordEnumWeak(key:key,wrapper:value.wrapper,protocolName:value.protocolName)
+        }
+        if let name = try? numberDataBlockShape(p &+ 6,length:length-6,tuple:false) {
+            return .numberDataBlock(protocolName:name)
         }
         // NSNumber and a single imported Objective-C protocol existential
         // are both one pointer wide. Exclude compositions and optional values.
@@ -235,7 +263,11 @@ extension UIKitGuest {
             guard try cpu.read(p &+ 16,8) == 0 else { throw Stop("空の Swift 辞書が不正です") }
         } else {
             let (info,count) = try checkedDictionary(p)
-            guard !info.layout.hasWordPair, info.layout != .stringArray, count <= cpu.objectLimit*8-collection.entries else {
+            let dataBlock:Bool
+            if case .numberDataBlock = info.layout { dataBlock = true } else { dataBlock = false }
+            let numeric:Bool
+            if case .numberProtocol = info.layout { numeric = true } else { numeric = dataBlock }
+            guard (!info.layout.hasWordPair || numeric), info.layout != .stringArray, count <= cpu.objectLimit*8-collection.entries else {
                 throw Stop("NSDictionary に変換できない Swift 辞書です")
             }
             for i in 0..<info.buckets {
@@ -243,7 +275,9 @@ extension UIKitGuest {
                 guard entries.count < count else { throw Stop("Swift 辞書の使用位置が不正です") }
                 let k = info.keys + i*info.layout.keyStride
                 let key:Int
-                if info.layout == .hashableBlock {
+                if numeric {
+                    key = try cpu.read(k,8)
+                } else if info.layout == .hashableBlock {
                     key = try hashableIdentity(at:k)
                 } else if info.layout == .nsStringKeyAny {
                     key = try cpu.read(k,8)
@@ -252,11 +286,20 @@ extension UIKitGuest {
                     key = try make("NSString")
                     stringValues[key] = try swiftString(cpu.read(k,8),cpu.read(k+8,8))
                 }
-                let name = try info.layout == .hashableBlock ? "p" + String(key) : "s" + text(key)
+                let name:String
+                if numeric {
+                    guard collection.floating[key] == nil, let value = try numberValue(key) else {
+                        throw Stop("Swift 辞書の整数キーが不正です")
+                    }
+                    name = "n" + String(value)
+                } else { name = try info.layout == .hashableBlock ? "p" + String(key) : "s" + text(key) }
                 guard entries[name] == nil else { throw Stop("Swift 辞書のキーが重複しています") }
                 let v = info.values + i*info.layout.valueStride
                 let object:Int
-                if info.layout == .hashableBlock {
+                if numeric {
+                    object = try cpu.read(v,8)
+                    guard dataBlock ? isStableBlock(object) : objects[object] != nil else { throw Stop("Swift 辞書のオブジェクト値が不正です") }
+                } else if info.layout == .hashableBlock {
                     object = try cpu.read(v,8)
                     guard isStableBlock(object) else { throw Stop("Swift 辞書のブロック値が不正です") }
                 } else {

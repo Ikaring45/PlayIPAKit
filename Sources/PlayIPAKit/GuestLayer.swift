@@ -6,6 +6,25 @@ extension UIKitGuest {
     private func removeLayer(_ id:Int) {
         guard let parent = attributes[id]?.removeValue(forKey:"layerParent") else { return }
         layerChildren[parent]?.removeAll(where:{ $0 == id })
+        attributes[id]?["viewsBefore"] = nil
+    }
+
+    // Each independent layer occupies a gap between view-backed layers.
+    // Layers in the same gap retain their order in layerChildren.
+    func viewsBefore(_ layer:Int) -> Int { attributes[layer]?["viewsBefore"] ?? 0 }
+
+    func mixedSublayers(_ backing:Int,_ subviews:[Int],_ extras:[Int]) throws -> [Int] {
+        guard attributes[backing]?["owner"] != nil, !subviews.isEmpty else { return extras }
+        var layers = [Int](), next = 0
+        for extra in extras {
+            let slot = viewsBefore(extra)
+            guard (next...subviews.count).contains(slot) else { throw Stop("サブレイヤーの順序が不正です") }
+            for i in next..<slot { layers.append(try backingLayer(subviews[i])) }
+            layers.append(extra)
+            next = slot
+        }
+        for i in next..<subviews.count { layers.append(try backingLayer(subviews[i])) }
+        return layers
     }
 
     // Map a real guest CGImage to the layer's bounds. Keep the full image
@@ -216,13 +235,17 @@ extension UIKitGuest {
                 current = attributes[current]?["layerParent"] ?? 0
                 if current == 0 { break }
             }
-            guard current == 0, (layerChildren[id]?.count ?? 0) < 2048 else { throw Stop("レイヤー数の上限") }
-            let count = (layerChildren[id]?.count ?? 0) - (attributes[arg]?["layerParent"] == id ? 1 : 0)
-            let index = selector == "addSublayer:" ? count : Int(UInt32(truncatingIfNeeded:cpu.x[3]))
-            guard index >= 0, index <= count else { throw Stop("サブレイヤーの挿入位置が不正です") }
+            let siblings = (layerChildren[id] ?? []).filter { $0 != arg }
+            guard current == 0, siblings.count < 2048 else { throw Stop("レイヤー数の上限") }
+            let viewCount = attributes[id]?["owner"].flatMap { children[$0]?.count } ?? 0
+            let total = siblings.count + viewCount
+            let position = selector == "addSublayer:" ? total : Int(UInt32(truncatingIfNeeded:cpu.x[3]))
+            guard position <= total else { throw Stop("サブレイヤーの挿入位置が不正です") }
+            let index = siblings.indices.first { $0 + viewsBefore(siblings[$0]) >= position } ?? siblings.count
             removeLayer(arg)
             layerChildren[id,default:[]].insert(arg,at:index)
             attributes[arg,default:[:]]["layerParent"] = id
+            attributes[arg]?["viewsBefore"] = position-index
         case "removeFromSuperlayer":
             guard attributes[id]?["owner"] == nil else { throw Stop("ビューのレイヤーは取り外せません") }
             removeLayer(id)

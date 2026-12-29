@@ -102,7 +102,8 @@ extension UIKitGuest {
 
     func appendGuestLayers(_ backing:Int,own:LayerPlacement,size:(Double,Double),descendants:LayerPlacement,
                            clip:[Double]?,opacity:Double,ownerDrewContents:Bool,
-                           to result:inout [GuestLabel],budget:inout GuestLayerBudget) throws {
+                           to result:inout [GuestLabel],budget:inout GuestLayerBudget,
+                           collectChild:((Int,[GuestLabel]) -> Void)? = nil) throws {
         guard layout == nil, opacity > 0 else { return }
         let viewport = [0.0,0.0,390.0,844.0]
         func visit(_ id:Int,_ fields:[String:Int],_ placement:LayerPlacement,_ size:(Double,Double),
@@ -140,7 +141,14 @@ extension UIKitGuest {
                 let p = try displayPlacement(local(children),layer:child,x:f[0],y:f[1],width:f[2],height:f[3])
                 let next = try displayPlacement(p,layer:child,x:0,y:0,width:f[2],height:f[3],sublayers:true)
                 let clipped = clipsChildren(child) ? GuestLabel.intersection(area,[p.x,p.y,p.sx*f[2],p.sy*f[3]]) : area
+                let start = result.count
                 try visit(child,childFields,p,(f[2],f[3]),next,clipped,alpha*childAlpha,depth+1)
+                // Keep each complete standalone subtree together when the
+                // view renderer interleaves it with view-backed siblings.
+                if depth == 0, let collectChild, start < result.count {
+                    collectChild(child,Array(result[start...]))
+                    result.removeSubrange(start...)
+                }
             }
         }
         try visit(backing,projectedLayerValues(backing),own,size,descendants,

@@ -19,6 +19,40 @@ final class GuestFontDescriptorTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testFontAttributeKeysAreImportedStringsAndSizeZeroRetainsDescriptorSize() throws {
+        let g = try guest()
+        g.image.imports[8200] = "_OBJC_CLASS_$_UIFontDescriptor"
+        let keys = ["WeightTrait","SymbolicTrait","DescriptorTraitsAttribute",
+                    "DescriptorSizeAttribute","DescriptorFamilyAttribute"]
+        for (i,suffix) in keys.enumerated() {
+            g.image.imports[8304+i*8] = "_UIFont"+suffix
+            XCTAssertEqual(g.type(8304+i*8),"NSString")
+        }
+        let traits = try g.make("NSMutableDictionary"), fields = try g.make("NSMutableDictionary")
+        func store(_ target:Int,_ key:Int,_ value:Int) throws {
+            g.cpu.x[3] = 8304+key*8
+            _ = try send(g,target,"setObject:forKey:",value)
+        }
+        let weight = try g.make("NSNumber"), bits = try g.make("NSNumber"), size = try g.make("NSNumber")
+        g.collection.floating[weight] = 0.23
+        g.collection.numbers[bits] = 1
+        g.collection.floating[size] = 13.5
+        try store(traits,0,weight)
+        try store(traits,1,bits)
+        try store(fields,2,traits)
+        try store(fields,3,size)
+        try store(fields,4,g.modelText("System"))
+        let descriptor = try send(g,8200,"fontDescriptorWithFontAttributes:",fields)
+        let font = try send(g,8192,"fontWithDescriptor:size:",descriptor)
+        XCTAssertEqual(g.attributes[font]?["size"],Int(13.5.bitPattern))
+        XCTAssertEqual(g.attributes[font]?["weight"],Int(0.23.bitPattern))
+        XCTAssertEqual(g.attributes[font]?["italic"],1)
+        XCTAssertEqual(try send(g,descriptor,"symbolicTraits"),1)
+        g.collection.floating[size] = Double.infinity
+        XCTAssertThrowsError(try send(g,8200,"fontDescriptorWithFontAttributes:",fields))
+        XCTAssertEqual(try send(g,descriptor,"symbolicTraits"),1)
+    }
+
     func testDescriptorRoundTripPreservesExactWeightAndSize() throws {
         let g = try guest()
         for weight in [-0.4, 0.0, 0.3, 0.4, 0.56] {

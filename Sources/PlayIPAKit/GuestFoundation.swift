@@ -450,7 +450,13 @@ extension UIKitGuest {
             }
             return true
         }
+        func urlKey(_ id:Int) -> String {
+            if let path = collection.filePaths[id] { return "file:" + path }
+            if let url = collection.urls[id] { return "url:" + url.absoluteString }
+            return "p" + String(id)
+        }
         func key(_ id:Int) throws -> String {
+            if objects[id] == "NSURL" { return urlKey(id) }
             // A fresh NSValue wrapping the same pointer must find the same
             // entry. The class name alone would merge unrelated objects.
             if objects[id] == "NSValue", let pointer = attributes[id]?["guestPointer"] {
@@ -591,12 +597,36 @@ extension UIKitGuest {
             }
             return collection.dictionaries[ref] ?? [:]
         }
+        // Preserve the stored object for enumeration. Object-personality
+        // maps compare keys by value, unlike pointer-personality maps.
+        func mapKey(_ candidate:Int) throws -> String {
+            let raw = String(candidate)
+            guard candidate != 0, let entries = collection.dictionaries[object],
+                  !entries.isEmpty, entries[raw] == nil,
+                  (attributes[object]?["keys"] ?? 0) & 0xff00 == 0 else { return raw }
+            guard entries.count <= 16384 else { throw Stop("NSMapTable の比較上限") }
+            let name = type(candidate)
+            let cls = classIDs[name]
+            let imp = try cls.flatMap { try inheritedMethod($0,"isEqual:",isClass:false) }
+            for key in entries.keys {
+                guard let stored = Int(key), stored != 0 else { continue }
+                if let imp, objects[candidate] != nil, type(stored) == name {
+                    if try runBlockHelper(imp,stored,registerSelector("isEqual:"),candidate) & 1 != 0 { return key }
+                } else if name == "NSValue", let pointer = attributes[candidate]?["guestPointer"] {
+                    if attributes[stored]?["guestPointer"] == pointer { return key }
+                } else if cls == nil && name != "?", try equal(stored,candidate) {
+                    return key
+                }
+            }
+            return raw
+        }
         func equal(_ a:Int,_ b:Int,_ depth:Int = 0) throws -> Bool {
             guard comparisons > 0, depth < 32 else { throw Stop("コレクションの比較上限") }
             comparisons -= 1
             if a == b { return true }
             if a == 0 || b == 0 { return false }
             let left = type(a), right = type(b)
+            if left == "NSURL", right == "NSURL" { return urlKey(a) == urlKey(b) }
             if left == "NSString" || left == "NSMutableString", right == "NSString" || right == "NSMutableString" {
                 return try text(a) == text(b)
             }
@@ -862,6 +892,25 @@ extension UIKitGuest {
         case ("NSIndexSet","containsIndex:"), ("NSMutableIndexSet","containsIndex:"):
             cpu.x[0] = collection.indexSets[object]?.contains(arg) == true ? 1 : 0
         case ("NSIndexSet","count"), ("NSMutableIndexSet","count"): cpu.x[0] = collection.indexSets[object]?.count ?? 0
+        case ("NSIndexSet","indexGreaterThanIndex:"), ("NSMutableIndexSet","indexGreaterThanIndex:"),
+             ("NSIndexSet","indexGreaterThanOrEqualToIndex:"), ("NSMutableIndexSet","indexGreaterThanOrEqualToIndex:"),
+             ("NSIndexSet","indexLessThanIndex:"), ("NSMutableIndexSet","indexLessThanIndex:"),
+             ("NSIndexSet","indexLessThanOrEqualToIndex:"), ("NSMutableIndexSet","indexLessThanOrEqualToIndex:"):
+            let indexes = collection.indexSets[object] ?? IndexSet()
+            let inclusive = selector.contains("OrEqual")
+            if arg < 0 { cpu.x[0] = NSNotFound }
+            else if selector.hasPrefix("indexGreater") {
+                if arg == NSNotFound { cpu.x[0] = NSNotFound }
+                else {
+                    let lower = inclusive ? arg : arg+1
+                    let range = indexes.rangeView.first { $0.upperBound > lower }
+                    cpu.x[0] = range.map { max(lower,$0.lowerBound) } ?? NSNotFound
+                }
+            } else {
+                let upper = inclusive ? arg : arg-1
+                let range = indexes.rangeView.last { $0.lowerBound <= upper }
+                cpu.x[0] = range.map { min(upper,$0.upperBound-1) } ?? NSNotFound
+            }
         case ("NSIndexSet","firstIndex"), ("NSMutableIndexSet","firstIndex"): cpu.x[0] = collection.indexSets[object]?.first ?? NSNotFound
         case ("NSIndexSet","lastIndex"), ("NSMutableIndexSet","lastIndex"): cpu.x[0] = collection.indexSets[object]?.last ?? NSNotFound
         case ("NSIndexSet","copy"), ("NSMutableIndexSet","copy"), ("NSIndexSet","copyWithZone:"), ("NSMutableIndexSet","copyWithZone:"),
@@ -1146,6 +1195,9 @@ extension UIKitGuest {
                 collection.urls[ref] = url.absoluteURL
                 cpu.x[0] = ref
             }
+        case ("NSURL","isEqual:"):
+            cpu.x[0] = objects[arg] == "NSURL" && urlKey(object) == urlKey(arg) ? 1 : 0
+        case ("NSURL","hash"): cpu.x[0] = urlKey(object).hashValue
         case ("NSURL","copy"), ("NSURL","copyWithZone:"), ("NSURL","absoluteURL"): cpu.x[0] = object
         case ("NSURL","absoluteString"), ("NSURL","description"), ("NSURL","scheme"), ("NSURL","host"), ("NSURL","query"),
              ("NSURL","fragment"), ("NSURL","port"):
@@ -1369,12 +1421,15 @@ extension UIKitGuest {
             collection.dictionaries[object] = [:]
             cpu.x[0] = object
         case ("NSMapTable","setObject:forKey:"):
-            try charge(1)
-            collection.dictionaries[object,default:[:]][String(second)] = arg
+            let k = try mapKey(second)
+            if collection.dictionaries[object]?[k] == nil { try charge(1) }
+            collection.dictionaries[object,default:[:]][k] = arg
         case ("NSMapTable","objectForKey:"):
-            cpu.x[0] = collection.dictionaries[object]?[String(arg)] ?? 0
+            let k = try mapKey(arg)
+            cpu.x[0] = collection.dictionaries[object]?[k] ?? 0
         case ("NSMapTable","removeObjectForKey:"):
-            collection.dictionaries[object]?.removeValue(forKey:String(arg))
+            let k = try mapKey(arg)
+            collection.dictionaries[object]?.removeValue(forKey:k)
         case ("NSMapTable","removeAllObjects"): collection.dictionaries[object] = [:]
         case ("NSMapTable","dictionaryRepresentation"):
             let dict = try make("NSDictionary")
@@ -2477,7 +2532,7 @@ extension UIKitGuest {
             }
             try charge(subviews.count+extras.count)
             let list = try make("NSArray")
-            collection.arrays[list] = try subviews.map { try backingLayer($0) } + extras
+            collection.arrays[list] = try mixedSublayers(object,subviews,extras)
             cpu.x[0] = list
         case ("CALayer","frame"), ("CALayer","bounds"):
             readViewFrame(attributes[object]?["owner"] ?? object,bounds:selector == "bounds")

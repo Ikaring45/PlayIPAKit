@@ -951,11 +951,27 @@ final class UIKitGuest {
     ]
 
     static func typographyConstant(_ symbol:String) -> String? {
+        if symbol.hasPrefix("_UIFontTextStyle") {
+            let style = String(symbol.dropFirst("_UIFontTextStyle".count))
+            switch style {
+            case "LargeTitle","Title1","Title2","Title3","Headline","Subheadline",
+                 "Body","Callout","Footnote","Caption1","Caption2":
+                return "UICTFontTextStyle" + style
+            default: return nil
+            }
+        }
         if symbol.hasPrefix("_UIContentSizeCategory"),
            let suffix = contentSizes[String(symbol.dropFirst("_UIContentSizeCategory".count))] {
             return "UICTContentSizeCategory"+suffix
         }
         switch symbol {
+        case "_UIFontWeightTrait": return "NSCTFontWeightTrait"
+        case "_UIFontSymbolicTrait": return "NSCTFontSymbolicTrait"
+        case "_UIFontDescriptorFamilyAttribute": return "NSFontFamilyAttribute"
+        case "_UIFontDescriptorSizeAttribute": return "NSFontSizeAttribute"
+        case "_UIFontDescriptorTraitsAttribute": return "NSFontTraitsAttribute"
+        case "_UIFontDescriptorNameAttribute": return "NSFontNameAttribute"
+        case "_kCTFontVariationAttribute": return "NSCTFontVariationAttribute"
         case "_NSFontAttributeName": return "NSFont"
         case "_NSForegroundColorAttributeName": return "NSColor"
         case "_NSBackgroundColorAttributeName": return "NSBackgroundColor"

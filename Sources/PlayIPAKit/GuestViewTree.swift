@@ -361,9 +361,19 @@ extension UIKitGuest {
         if adding { gestures[view,default:[]].append(gesture) }
     }
 
+    private func removeViewSlot(_ child:Int,from parent:Int) {
+        guard let index = children[parent]?.firstIndex(of:child) else { return }
+        children[parent]?.remove(at:index)
+        guard let backing = attributes[parent]?["layer"] else { return }
+        for layer in layerChildren[backing] ?? [] where viewsBefore(layer) > index {
+            let count = viewsBefore(layer)
+            attributes[layer]?["viewsBefore"] = count-1
+        }
+    }
+
     func detachView(_ child:Int) {
         guard let parent = attributes[child]?.removeValue(forKey:"superview") else { return }
-        children[parent]?.removeAll(where:{ $0 == child })
+        removeViewSlot(child,from:parent)
         if let group = constraints.groups[parent] {
             constraints.groups[parent] = group.filter { id in
                 guard let rule = constraints.rules[id], rule.first == child || rule.second == child else { return true }
@@ -385,11 +395,14 @@ extension UIKitGuest {
             return
         }
         let remaining = current.filter { $0 != child }
-        let index:Int
+        let extras = attributes[parent]?["layer"].flatMap { layerChildren[$0] } ?? []
+        var index:Int
         switch selector {
         case "insertSubview:atIndex:":
-            guard (0...current.count).contains(relative) else { throw Stop("サブビューの挿入位置が不正です") }
-            index = min(relative,remaining.count)
+            guard (0...(current.count+extras.count)).contains(relative) else {
+                throw Stop("サブビューの挿入位置が不正です")
+            }
+            index = min(relative,remaining.count+extras.count)
         case "insertSubview:belowSubview:","insertSubview:aboveSubview:":
             guard let position = remaining.firstIndex(of:relative) else {
                 throw Stop("指定された兄弟ビューがありません")
@@ -400,6 +413,18 @@ extension UIKitGuest {
             index = selector == "sendSubviewToBack:" ? 0 : remaining.count
         }
         try attachView(child,to:parent)
+        if selector == "bringSubviewToFront:" { return }
+        // attachView first removes any previous slot, then appends above
+        // every layer. Count only the preceding views for the final index.
+        for (offset,layer) in extras.enumerated() {
+            let count = viewsBefore(layer)
+            if selector == "insertSubview:atIndex:" {
+                if offset + count < relative { index -= 1; continue }
+            } else if count < index || (count == index && selector == "insertSubview:belowSubview:") {
+                continue
+            }
+            attributes[layer]?["viewsBefore"] = count+1
+        }
         children[parent]?.removeLast()
         children[parent]?.insert(child,at:index)
     }
@@ -418,7 +443,7 @@ extension UIKitGuest {
         }
         // Re-adding an existing subview moves it to the front of the paint order.
         if attributes[child]?["superview"] == parent {
-            children[parent]?.removeAll { $0 == child }
+            removeViewSlot(child,from:parent)
         } else {
             detachView(child)
         }
@@ -529,12 +554,16 @@ extension UIKitGuest {
                 result.append(label)
             }
             let descendants = try displayPlacement(own,layer:backing,x:0,y:0,width:width,height:height,sublayers:true)
+            let extras = backing.flatMap { layerChildren[$0] } ?? []
+            var layerRows = [Int:[GuestLabel]]()
             if !isHidden, let backing {
-                if contents != nil || attributes[backing]?["path"] != nil || layerChildren[backing]?.isEmpty == false {
+                if contents != nil || attributes[backing]?["path"] != nil || !extras.isEmpty {
                     try appendGuestLayers(backing,own:own,size:(width,height),descendants:descendants,clip:inherited,
-                                          opacity:opacity * alpha,ownerDrewContents:ownerDrewContents,to:&result,budget:&budget)
+                                          opacity:opacity * alpha,ownerDrewContents:ownerDrewContents,to:&result,budget:&budget) {
+                        layerRows[$0] = $1
+                    }
                 }
-                for layer in [backing] + (layerChildren[backing] ?? []) {
+                for layer in [backing] + extras {
                     guard attributes[layer]?["player"] != nil, attributes[layer]?["setHidden:"] != 1,
                           let video = try videoForLayer(layer) else { continue }
                     guard layout == nil else { throw Stop("動画レイヤーの制約レイアウトは未対応です") }
@@ -559,7 +588,8 @@ extension UIKitGuest {
                     videoCount += 1
                     surface.video = video
                     surface.accessibilityHidden = true
-                    result.append(surface)
+                    if layer == backing { result.append(surface) }
+                    else { layerRows[layer,default:[]].append(surface) }
                 }
             }
             let siblings = children[id] ?? []
@@ -567,7 +597,14 @@ extension UIKitGuest {
                 attributes[child]?["setAccessibilityViewIsModal:"] == 1 && attributes[child]?["setHidden:"] != 1 &&
                     (attributes[child]?["alpha"] ?? Int(1.0.bitPattern)) != 0
             }
-            for child in siblings {
+            var next = 0
+            for slot in 0...siblings.count {
+                while next < extras.count, viewsBefore(extras[next]) <= slot {
+                    if let rows = layerRows[extras[next]] { result.append(contentsOf:rows) }
+                    next += 1
+                }
+                guard slot < siblings.count else { break }
+                let child = siblings[slot]
                 let hiddenFromReader = accessibilityHidden || (modal != nil && modal != child)
                 try visit(child,descendants,depth+1,isHidden,canInteract,inherited,opacity * alpha,hiddenFromReader)
             }

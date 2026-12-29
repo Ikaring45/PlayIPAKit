@@ -176,22 +176,7 @@ extension UIKitGuest {
         case "bringSubviewToFront:","sendSubviewToBack:","insertSubview:atIndex:",
              "insertSubview:aboveSubview:","insertSubview:belowSubview:":
             guard !layer else { return false }
-            var items = children[id] ?? []
-            if !selector.hasPrefix("insert"), !items.contains(arg) { return true }
-            items.removeAll { $0 == arg }
-            let index:Int
-            switch selector {
-            case "bringSubviewToFront:": index = items.count
-            case "sendSubviewToBack:": index = 0
-            case "insertSubview:atIndex:": index = cpu.x[3]
-            default:
-                guard let sibling = items.firstIndex(of:cpu.x[3]) else { throw Stop("兄弟ビューがありません") }
-                index = sibling + (selector == "insertSubview:aboveSubview:" ? 1 : 0)
-            }
-            guard (0...items.count).contains(index) else { throw Stop("ビューの位置が不正です") }
-            try attachView(arg,to:id)
-            items.insert(arg,at:index)
-            children[id] = items
+            try reorderView(selector,parent:id,child:arg,relative:cpu.x[3])
         default: return false
         }
         return true

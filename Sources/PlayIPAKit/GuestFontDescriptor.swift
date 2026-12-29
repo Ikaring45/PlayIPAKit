@@ -36,6 +36,34 @@ extension UIKitGuest {
             cpu.x[0] = try create("UIFont",requestedSize(17),weight,italic)
             return true
         }
+        if kind == "UIFontDescriptor", selector == "fontDescriptorWithFontAttributes:" {
+            guard type(arg) == "NSDictionary" || type(arg) == "NSMutableDictionary" else {
+                throw Stop("フォント属性の辞書が必要です")
+            }
+            let fields = collection.dictionaries[arg] ?? [:]
+            func scalar(_ ref:Int?,_ fallback:Double) throws -> Double {
+                guard let ref else { return fallback }
+                if let value = collection.floating[ref] { return value }
+                guard let n = try numberValue(ref) else { throw Stop("フォント属性の数値が不正です") }
+                return Double(n)
+            }
+            var traits = [String:Int]()
+            if let ref = fields["sNSFontTraitsAttribute"] {
+                guard type(ref) == "NSDictionary" || type(ref) == "NSMutableDictionary" else {
+                    throw Stop("フォント特性の辞書が必要です")
+                }
+                traits = collection.dictionaries[ref] ?? [:]
+            }
+            let size = try scalar(fields["sNSFontSizeAttribute"],17)
+            let symbolic = try numberValue(traits["sNSCTFontSymbolicTrait"] ?? 0) ?? 0
+            let weight = try scalar(traits["sNSCTFontWeightTrait"],symbolic & 2 == 0 ? 0 : 0.4)
+            // Use system metrics if the requested family is unavailable.
+            // A zero size passed later to fontWithDescriptor:size: retains this size.
+            let result = try create("UIFontDescriptor",size == 0 ? 17 : size,weight,symbolic & 1 != 0)
+            if let ref = fields["sNSFontFamilyAttribute"] { attributes[result]?["family"] = ref }
+            cpu.x[0] = result
+            return true
+        }
         let source:Int
         switch (kind,selector) {
         case ("UIFont","fontDescriptor"):

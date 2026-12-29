@@ -1156,6 +1156,25 @@ final class GuestCPU {
             case _ where op & 0xbffffc00 == 0x2e205800:
                 fp[d] = ~fp[n]
                 fpHigh[d] = op & 0x40000000 != 0 ? ~fpHigh[n] : 0
+            // USHR / SSHR immediate. immh == 0 belongs to the modified
+            // immediate family (e.g. MOVI), not a shift by a zero width.
+            case _ where op & 0x9f80fc00 == 0x0f000400 && op & 0x780000 != 0:
+                let imm = (op >> 16) & 127, wide = op & 0x40000000 != 0
+                let width = imm < 16 ? 8 : (imm < 32 ? 16 : (imm < 64 ? 32 : 64))
+                guard width < 64 || wide else { throw Stop("不正な USHR/SSHR 幅") }
+                let mask = width == 64 ? -1 : (1 << width)-1
+                let shift = 2*width - imm, logical = op & 0x20000000 != 0
+                func shiftRight(_ source:Int) -> Int {
+                    var result = 0
+                    for offset in stride(from:0,to:64,by:width) {
+                        let lane = (source >> offset) & mask
+                        let value = logical ? Int(bitPattern:UInt(bitPattern:lane) >> shift) : signed(lane,width) >> shift
+                        result |= (value & mask) << offset
+                    }
+                    return result
+                }
+                fp[d] = shiftRight(fp[n])
+                fpHigh[d] = wide ? shiftRight(fpHigh[n]) : 0
             case _ where op & 0x9f80fc00 == 0x0f00a400:
                 // SSHLL/USHLL including the zero-shift aliases. Read the
                 // selected half before writing a potentially aliased result.

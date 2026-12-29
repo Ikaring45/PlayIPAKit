@@ -14,6 +14,18 @@ final class GuestCFArrayTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testDefaultAllocatorHasStableGuestContext() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let a = try call(g,"_CFAllocatorGetDefault")
+        XCTAssertNotEqual(a,0)
+        XCTAssertEqual(try call(g,"_CFAllocatorGetDefault",1234),a)
+        let context = try g.cpu.reserve(72)
+        try call(g,"_CFAllocatorGetContext",a,context)
+        XCTAssertEqual(g.image.imports[try g.cpu.read(context+40,8)],"_malloc")
+        let list = try call(g,"_CFArrayCreate",a)
+        XCTAssertEqual(try call(g,"_CFGetAllocator",list),a)
+    }
+
     func testCountedArrayInitializerOwnsTheInputSlots() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let buffer = try g.cpu.reserve(8), value = try g.make("NSObject")

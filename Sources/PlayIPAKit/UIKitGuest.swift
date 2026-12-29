@@ -1610,6 +1610,7 @@ final class UIKitGuest {
              "_CGContextGetCTM", "_CGContextTranslateCTM", "_CGContextScaleCTM", "_CGContextClipToMask", "_CGContextClipToRect", "_CGContextGetClipBoundingBox",
              "_CGContextDrawImage", "_CGImageGetWidth", "_CGImageGetHeight",
              "_CGContextSetRGBFillColor", "_CGContextSetGrayFillColor",
+             "_CGContextSetFillColorSpace", "_CGContextSetFillColor",
              "_CGContextSetRGBStrokeColor", "_CGContextSetGrayStrokeColor", "_CGContextSetStrokeColorWithColor",
              "_UIGraphicsGetImageFromCurrentImageContext", "_UIGraphicsEndImageContext",
              "_UIRectFillUsingBlendMode", "_CGContextSetBlendMode",
@@ -2291,7 +2292,7 @@ final class UIKitGuest {
         case "_CFStringGetLength": cpu.x[0] = try text(id).utf16.count
         case "playipa.arrayRetain": cpu.x[0] = cpu.x[1]
         case "playipa.arrayRelease": break
-        case "_CFAllocatorGetContext", "_CFAllocatorCreate", "_CFGetAllocator", "_CFArrayCreate":
+        case "_CFAllocatorGetDefault", "_CFAllocatorGetContext", "_CFAllocatorCreate", "_CFGetAllocator", "_CFArrayCreate":
             try guestCFArray(symbol)
         case "_CFRelease", "_CFRetain": break
         case _ where symbol.hasPrefix("__ZNSt3__119__shared_weak_count"):

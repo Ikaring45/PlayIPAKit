@@ -197,6 +197,28 @@ final class GuestVectorTests:XCTestCase {
         XCTAssertThrowsError(try invalid.cpu.execute(4096,call:invalid.dispatch))
     }
 
+    func testImmediateLaneShiftRightPreservesUnsignedHighBytes() throws {
+        let g = try example([0x2f280421]), cpu = g.cpu
+        cpu.fp[1] = Int(bitPattern:0xf0abcdef81123456)
+        cpu.fpHigh[1] = -1
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[1],0x000000f000000081)
+        XCTAssertEqual(cpu.fpHigh[1],0)
+    }
+
+    func testShiftByFullWidthUsesSignOrZero() throws {
+        let g = try example([0x4f100422,0x6f400423]), cpu = g.cpu
+        cpu.fp[1] = 0x12348000ffff0000
+        cpu.fpHigh[1] = -1
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[2],0x0000ffffffff0000)
+        XCTAssertEqual(cpu.fpHigh[2],-1)
+        XCTAssertEqual(cpu.fp[3],0)
+        XCTAssertEqual(cpu.fpHigh[3],0)
+        let invalid = try example([0x2f400423])
+        XCTAssertThrowsError(try invalid.cpu.execute(4096,call:invalid.dispatch))
+    }
+
     func testPackedFloatingComparisonAgainstZero() throws {
         // FCMLE v3.2d, v3.2d, #0.0 followed by FCMLE v4.2d, v2.2d, #0.0.
         let g = try example([0x6ee0d863,0x6ee0d844]), cpu = g.cpu

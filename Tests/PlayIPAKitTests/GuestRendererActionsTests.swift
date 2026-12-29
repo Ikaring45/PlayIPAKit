@@ -103,6 +103,42 @@ final class GuestRendererActionsTests:XCTestCase {
         XCTAssertEqual(g.artwork.formats[g.cpu.x[0]]?.scale,2)
     }
 
+    func testFillComponentsFollowSavedColorSpace() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        floats(g,[2,1])
+        try g.dispatch("_UIGraphicsBeginImageContext")
+        let canvas = try XCTUnwrap(g.artwork.active.last)
+        let p = try cpu.reserve(32)
+        func call(_ name:String,_ value:Int = 0) throws {
+            cpu.x[0] = canvas.context
+            cpu.x[1] = value
+            try g.dispatch("_CGContext"+name)
+        }
+        for (i,value) in [0.5,0.25,1.0,1.0].enumerated() {
+            try cpu.write(p+i*8,Int(truncatingIfNeeded:value.bitPattern),8)
+        }
+        try g.dispatch("_CGColorSpaceCreateDeviceRGB")
+        try call("SetFillColorSpace",cpu.x[0])
+        try call("SetFillColor",p)
+        XCTAssertEqual(canvas.state.fill,[128,64,255,255])
+        try call("SaveGState")
+        try g.dispatch("_CGColorSpaceCreateDeviceGray")
+        try call("SetFillColorSpace",cpu.x[0])
+        XCTAssertEqual(canvas.state.fill,[0,0,0,255])
+        try call("SetFillColor",p)
+        XCTAssertEqual(canvas.state.fill,[128,128,128,64])
+        try call("RestoreGState")
+        try call("SetFillColor",p)
+        floats(g,[0,0,2,1])
+        try call("FillRect")
+        XCTAssertEqual(canvas.image.pixels,[128,64,255,255,128,64,255,255])
+        try cpu.write(p+24,Int(truncatingIfNeeded:Double.nan.bitPattern),8)
+        XCTAssertThrowsError(try call("SetFillColor",p))
+        XCTAssertThrowsError(try call("SetFillColorSpace",0))
+        XCTAssertThrowsError(try call("SetFillColor",0))
+        try g.dispatch("_UIGraphicsEndImageContext")
+    }
+
     func testClipBoundingBoxUsesCurrentTransformAndPixelScale() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         floats(g,[12,8,2])

@@ -41,7 +41,7 @@ extension UIKitGuest {
         }
         #endif
         var refs = [Int](), total = 0
-        for span in spans {
+        for (ordinal,span) in spans.enumerated() {
             let n = span.indices.count
             guard n <= 65536-total, span.positions.count == 2*n, span.advances.count == 2*n,
                   span.glyphs.isEmpty || span.glyphs.count == n, span.start >= start, span.start <= start+count,
@@ -53,7 +53,7 @@ extension UIKitGuest {
                 style = try make("NSDictionary")
                 collection.dictionaries[style] = [:]
             }
-            var fields = ["start":span.start,"length":span.length,"status":span.status,"count":n,"style":style,"line":line]
+            var fields = ["start":span.start,"length":span.length,"status":span.status,"count":n,"style":style,"line":line,"ordinal":ordinal]
             for name in ["ascent","descent","leading"] { fields[name] = params[name] }
             attributes[run] = fields
             var record = span.indices
@@ -79,13 +79,41 @@ extension UIKitGuest {
             cpu.x[0] = symbol == "_CTLineGetGlyphRuns" ? array : (attributes[id]?["glyphCount"] ?? 0)
             return true
         }
-        guard symbol.hasPrefix("_CTRunGet"), type(id) == "CTRun", let fields = attributes[id],
+        guard symbol.hasPrefix("_CTRunGet") || symbol == "_CTRunDraw", type(id) == "CTRun", let fields = attributes[id],
               let n = fields["count"], let data = collection.arrays[id] else { return false }
         func interval() throws -> Range<Int> {
             guard first >= 0, first <= n, count >= 0, count <= n-first else { throw Stop("グリフの範囲外") }
             return first..<(count == 0 ? n : first+count)
         }
         switch symbol {
+        case "_CTRunGetTextMatrix":
+            // Guest lines currently use horizontal fonts without an
+            // individual font transform. This six-double result is indirect.
+            let destination = cpu.x[8]
+            guard destination != 0 else { throw Stop("文字変換の出力先がありません") }
+            for (i,v) in [1.0,0,0,1,0,0].enumerated() {
+                try cpu.write(destination &+ i*8,Int(truncatingIfNeeded:v.bitPattern),8)
+            }
+        case "_CTRunDraw":
+            // x1 is the context here. CFRange is in x2 and x3 and uses
+            // glyph indices, not UTF-16 positions.
+            guard count >= 0, count <= n, pointer >= 0, pointer <= n-count,
+                  let line = fields["line"], let ordinal = fields["ordinal"],
+                  let start = fields["start"], let length = fields["length"],
+                  let style = fields["style"], data.count >= 5*n else { throw Stop("グリフの範囲外") }
+            let end = pointer == 0 ? n : count+pointer
+            if count == end { return true }
+            var draw = GuestRunDraw(ordinal:ordinal,glyphs:count..<end,style:style,first:start,length:length)
+            #if !canImport(CoreText)
+            // The portable typesetter records one glyph per cluster.
+            draw.first = data[count]
+            let limit = end == n ? start+length : data[end]
+            guard draw.first >= start, draw.first <= limit, limit <= start+length else { throw Stop("文字範囲が不正です") }
+            draw.length = limit-draw.first
+            draw.x = Double(bitPattern:UInt64(truncatingIfNeeded:data[n+2*count]))
+            draw.y = Double(bitPattern:UInt64(truncatingIfNeeded:data[n+2*count+1]))
+            #endif
+            try drawGuestText(line,first,frame:false,run:draw)
         case "_CTRunGetAttributes": cpu.x[0] = fields["style"] ?? 0
         case "_CTRunGetStatus": cpu.x[0] = fields["status"] ?? 0
         case "_CTRunGetGlyphCount": cpu.x[0] = n

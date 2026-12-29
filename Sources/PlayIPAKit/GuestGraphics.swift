@@ -16,6 +16,7 @@ struct GuestArtwork {
     final class Canvas {
         struct State {
             var alpha = 1.0
+            var fillChannels = 1
             var fill:[UInt8] = [0,0,0,255]
             var stroke:[UInt8] = [0,0,0,255]
             var blend = 0
@@ -297,6 +298,21 @@ extension UIKitGuest {
             guard let source = GuestRaster(png:picture.bytes) else { throw Stop("未対応の描画マスクです") }
             try drawRaster(source,in:canvas,rect:(0..<4).map(graphicsValue),alpha:1,quartz:true,
                            clip:symbol == "_CGContextClipToMask")
+        case "_CGContextSetFillColorSpace":
+            let space = cpu.x[1]
+            guard type(space) == "CGColorSpace", let channels = attributes[space]?["colorChannels"],
+                  channels == 1 || channels == 3 else { throw Stop("不明な塗りつぶし色空間") }
+            canvas.state.fillChannels = channels
+            canvas.state.fill = [0,0,0,255]
+        case "_CGContextSetFillColor":
+            let p = cpu.x[1], count = canvas.state.fillChannels
+            guard p != 0 else { throw Stop("塗りつぶし色の成分がありません") }
+            let bytes = try (0...count).map { i -> UInt8 in
+                let value = Double(bitPattern:UInt64(truncatingIfNeeded:try cpu.read(p &+ i*8,8)))
+                guard value.isFinite else { throw Stop("塗りつぶし色が不正です") }
+                return UInt8((min(1,max(0,value))*255).rounded())
+            }
+            canvas.state.fill = count == 1 ? [bytes[0],bytes[0],bytes[0],bytes[1]] : bytes
         case "_CGContextSetRGBFillColor","_CGContextSetGrayFillColor",
              "_CGContextSetRGBStrokeColor","_CGContextSetGrayStrokeColor":
             let indices = symbol.contains("RGB") ? [0,1,2,3] : [0,0,0,1]
@@ -304,7 +320,10 @@ extension UIKitGuest {
             guard values.allSatisfy({$0.isFinite}) else { throw Stop("塗りつぶし色が不正です") }
             let bytes = values.map { UInt8((min(1,max(0,$0))*255).rounded()) }
             if symbol.contains("Stroke") { canvas.state.stroke = bytes }
-            else { canvas.state.fill = bytes }
+            else {
+                canvas.state.fillChannels = symbol.contains("RGB") ? 3 : 1
+                canvas.state.fill = bytes
+            }
         case "_CGContextSaveGState":
             guard canvas.stack.count < 64 else { throw Stop("描画状態の保存上限") }
             canvas.stack.append(canvas.state)
@@ -315,7 +334,10 @@ extension UIKitGuest {
             let value = graphicsValue(0)
             guard value.isFinite else { throw Stop("描画の不透明度が不正です") }
             canvas.state.alpha = min(1,max(0,value))
-        case "_CGContextSetFillColorWithColor": canvas.state.fill = try rgbaBytes(cpu.x[1])
+        case "_CGContextSetFillColorWithColor":
+            canvas.state.fill = try rgbaBytes(cpu.x[1])
+            let space = attributes[cpu.x[1]]?["colorSpace"] ?? 0
+            canvas.state.fillChannels = attributes[space]?["colorChannels"] == 1 ? 1 : 3
         case "_CGContextSetStrokeColorWithColor": canvas.state.stroke = try rgbaBytes(cpu.x[1])
         case "_CGContextSetBlendMode": canvas.state.blend = cpu.x[1] & 0xffffffff
         case "_UIRectFillUsingBlendMode":
@@ -391,7 +413,10 @@ extension UIKitGuest {
         }
         if ["setFill","setStroke","set"].contains(selector), let canvas = artwork.active.last {
             let bytes = try rgbaBytes(id)
-            if selector != "setStroke" { canvas.state.fill = bytes }
+            if selector != "setStroke" {
+                canvas.state.fillChannels = 3
+                canvas.state.fill = bytes
+            }
             if selector != "setFill" { canvas.state.stroke = bytes }
             return true
         }

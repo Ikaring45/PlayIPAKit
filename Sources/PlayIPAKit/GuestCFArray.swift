@@ -35,6 +35,15 @@ extension UIKitGuest {
 
     func guestCFArray(_ symbol:String) throws {
         let allocator = cpu.x[0], pointer = cpu.x[1]
+        if symbol == "_CFAllocatorGetDefault" {
+            let key = "allocator.default"
+            if let existing = virtualCF.addresses[key] { cpu.x[0] = existing; return }
+            let value = try make("CFAllocator")
+            attributes[value,default:[:]]["defaultAllocatorCopy"] = 1
+            virtualCF.addresses[key] = value
+            cpu.x[0] = value
+            return
+        }
         if symbol == "_CFGetAllocator" {
             cpu.x[0] = attributes[allocator]?["cfAllocator"] ?? 0
             return

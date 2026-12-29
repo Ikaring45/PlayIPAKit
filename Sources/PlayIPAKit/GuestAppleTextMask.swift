@@ -7,7 +7,7 @@ extension UIKitGuest {
     // Render the native line into a separate 8-bit coverage bitmap. The guest
     // renderer applies its own color, alpha, clip mask and blend mode once.
     func appleLineMask(_ text:Int,_ start:Int,_ length:Int,_ canvas:GuestArtwork.Canvas,
-                       _ x:Double,_ y:Double) throws -> [UInt8] {
+                       _ x:Double,_ y:Double,run:GuestRunDraw? = nil) throws -> [UInt8] {
         let w = canvas.image.width, h = canvas.image.height
         let state = canvas.state, scale = canvas.renderer.format.scale, matrix = canvas.textMatrix
         guard (1...4000).contains(w), (1...4000).contains(h), w*h <= 4_194_304,
@@ -37,7 +37,18 @@ extension UIKitGuest {
                                                    c:CGFloat(matrix[2]),d:CGFloat(matrix[3]),
                                                    tx:CGFloat(matrix[4]),ty:CGFloat(matrix[5]))
             context.textPosition = CGPoint(x:CGFloat(x),y:CGFloat(y))
-            CTLineDraw(line,context)
+            if let run {
+                // Keep native shaping and visual order, including ligatures
+                // and RTL. A CTRun retains its offset within the original line.
+                let runs = CTLineGetGlyphRuns(line)
+                guard run.ordinal >= 0, run.ordinal < CFArrayGetCount(runs),
+                      let ref = CFArrayGetValueAtIndex(runs,run.ordinal) else { throw Stop("グリフ区間がありません") }
+                let native = Unmanaged<CTRun>.fromOpaque(ref).takeUnretainedValue()
+                guard run.glyphs.upperBound <= CTRunGetGlyphCount(native) else { throw Stop("グリフの範囲外") }
+                CTRunDraw(native,context,CFRange(location:run.glyphs.lowerBound,length:run.glyphs.count))
+            } else {
+                CTLineDraw(line,context)
+            }
             context.flush()
         }
         return mask

@@ -194,6 +194,23 @@ final class GuestCoreTextTests:XCTestCase {
         XCTAssertThrowsError(try call(g,"_CTRunGetAdvances",[run,0,1,0]))
     }
 
+    func testRunTextMatrixWritesExactlySixDoublesThroughX8() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let line = try call(g,"_CTLineCreateWithAttributedString",[input(g,"AB")])
+        let runs = try call(g,"_CTLineGetGlyphRuns",[line])
+        let run = try call(g,"_CFArrayGetValueAtIndex",[runs,0])
+        let buffer = try g.cpu.reserve(64)
+        for i in 0..<8 { try g.cpu.write(buffer+i*8,123,8) }
+        g.cpu.x[8] = buffer+8
+        try call(g,"_CTRunGetTextMatrix",[run])
+        let values = try (0..<6).map { number(try g.cpu.read(buffer+8+$0*8,8)) }
+        XCTAssertEqual(values,[1,0,0,1,0,0])
+        XCTAssertEqual(try g.cpu.read(buffer,8),123)
+        XCTAssertEqual(try g.cpu.read(buffer+56,8),123)
+        g.cpu.x[8] = 0
+        XCTAssertThrowsError(try call(g,"_CTRunGetTextMatrix",[run]))
+    }
+
     func testWhitespacePenOffsetAndTextMatrixRoundTrip() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let line = try call(g,"_CTLineCreateWithAttributedString",[input(g,"Test    ")])
@@ -218,6 +235,47 @@ final class GuestCoreTextTests:XCTestCase {
     }
 
     #if canImport(CoreText) || os(Windows)
+    func testRunDrawSelectsSecondRunAndRespectsGlyphRange() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let text = try input(g,"MMMMHHH")
+        let font = try call(g,"_objc_msgSend$systemFontOfSize:",[g.make("UIFont"),0],[22])
+        try call(g,"_objc_msgSend$addAttribute:value:range:",[text,0,g.modelText("NSFont"),font,4,3])
+        try call(g,"_objc_msgSend$addAttribute:value:range:",[text,0,g.modelText("NSColor"),g.make("redColor"),4,3])
+        let line = try call(g,"_CTLineCreateWithAttributedString",[text])
+        let runs = try call(g,"_CTLineGetGlyphRuns",[line])
+        XCTAssertEqual(try call(g,"_CFArrayGetCount",[runs]),2)
+        let run = try call(g,"_CFArrayGetValueAtIndex",[runs,1])
+        XCTAssertEqual(try call(g,"_CTRunGetStringRange",[run]),4)
+        XCTAssertEqual(try call(g,"_CTRunGetGlyphCount",[run]),3)
+        let point = try g.cpu.reserve(16)
+        try call(g,"_CTRunGetPositions",[run,1,1,point])
+        let startX = 8 + number(try g.cpu.read(point,8))
+        func draw(_ count:Int) throws -> [Int] {
+            try call(g,"_UIGraphicsBeginImageContextWithOptions",[0],[192,72,1])
+            let context = try call(g,"_UIGraphicsGetCurrentContext",[])
+            let canvas = try XCTUnwrap(g.artwork.active.last)
+            try call(g,"_CGContextTranslateCTM",[context],[0,72])
+            try call(g,"_CGContextScaleCTM",[context],[1,-1])
+            try call(g,"_CGContextSetTextPosition",[context],[8,32])
+            for (first,length) in [(-1,1),(3,1),(1,-1),(1,Int.max)] {
+                XCTAssertThrowsError(try call(g,"_CTRunDraw",[run,context,first,length]))
+            }
+            XCTAssertTrue(canvas.image.pixels.allSatisfy { $0 == 0 })
+            try call(g,"_CTRunDraw",[run,context,1,count])
+            let pixels = canvas.image.pixels
+            let ink = stride(from:0,to:pixels.count,by:4).filter { pixels[$0+3] > 0 }
+            XCTAssertGreaterThan(ink.count,12)
+            XCTAssertTrue(ink.allSatisfy { pixels[$0] == 255 && pixels[$0+1] == 0 && pixels[$0+2] == 0 })
+            let xs = ink.map { ($0/4) % canvas.image.width }
+            XCTAssertTrue(xs.allSatisfy { Double($0) >= startX-2 })
+            try call(g,"_UIGraphicsEndImageContext",[])
+            return xs
+        }
+        let single = try draw(1), remainder = try draw(0)
+        XCTAssertGreaterThan(remainder.count,single.count)
+        XCTAssertGreaterThan(try XCTUnwrap(remainder.max()),try XCTUnwrap(single.max()))
+    }
+
     func testLineDrawRequiresGuestCallAndRespectsContextAndFlip() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let line = try call(g,"_CTLineCreateWithAttributedString",[input(g,"Guest")])

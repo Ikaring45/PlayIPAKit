@@ -661,6 +661,45 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertTrue(Double(bitPattern:UInt64(truncatingIfNeeded:try g.cpu.read(out,8))).isNaN)
     }
 
+    func testAdvSIMDScalarIntegerToFloat() throws {
+        var data = Data(count:32)
+        // ucvtf d0,d11; scvtf d1,d11; ucvtf s2,s12; scvtf s3,s12; ret
+        for var word:UInt32 in [0x7e61d960,0x5e61d961,0x7e21d982,0x5e21d983,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
+        g.image.segments.append((4096,32,20))
+        func check(_ d:Int,_ s:Int,_ unsignedD:Double,_ signedD:Double,
+                   _ unsignedS:Float,_ signedS:Float) throws {
+            cpu.fp[11] = d
+            cpu.fp[12] = s | (0x12345678 << 32)
+            cpu.fpHigh[11] = -7
+            cpu.fpHigh[12] = -8
+            cpu.x[11] = 77
+            cpu.x[12] = 88
+            for i in 0..<4 {
+                cpu.fp[i] = -1
+                cpu.fpHigh[i] = -1
+                cpu.x[i] = i+10
+            }
+            try cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(cpu.fp[0],Int(truncatingIfNeeded:unsignedD.bitPattern))
+            XCTAssertEqual(cpu.fp[1],Int(truncatingIfNeeded:signedD.bitPattern))
+            XCTAssertEqual(cpu.fp[2],Int(unsignedS.bitPattern))
+            XCTAssertEqual(cpu.fp[3],Int(signedS.bitPattern))
+            XCTAssertEqual(Array(cpu.fpHigh.prefix(4)),[0,0,0,0])
+            XCTAssertEqual(Array(cpu.x.prefix(4)),[10,11,12,13])
+            XCTAssertEqual(cpu.fp[11],d)
+            XCTAssertEqual(cpu.fp[12],s | (0x12345678 << 32))
+            XCTAssertEqual(Array(cpu.fpHigh[11...12]),[-7,-8])
+        }
+        try check(Int.min,0x80000000,0x1p63,-0x1p63,0x1p31,-0x1p31)
+        try check(-1,0xffffffff,0x1p64,-1,0x1p32,-1)
+        try check(0,0,0,0,0,0)
+        // Halfway between representable values, round to the even significand.
+        try check((1 << 53)+3,(1 << 24)+3,0x1p53+4,0x1p53+4,0x1p24+4,0x1p24+4)
+    }
+
     func testAdvSIMDScalarFCVTZ() throws {
         var data = Data(count:32)
         for var word:UInt32 in [0x5ee1b920,0x7ee1b921,0x5ea1b942,0x7ea1b943,0xd65f03c0] {

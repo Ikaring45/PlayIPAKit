@@ -2128,6 +2128,17 @@ extension UIKitGuest {
              ("UIButton","setShowsTouchWhenHighlighted:"):
             let key = selector.dropFirst(3).prefix(1).lowercased() + selector.dropFirst(4).dropLast()
             attributes[object,default:[:]][key] = arg & 1
+        case ("UIButton","setImageEdgeInsets:"), ("UIButton","setTitleEdgeInsets:"):
+            let key = selector == "setImageEdgeInsets:" ? "imageEdgeInsets" : "titleEdgeInsets"
+            let values = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+            guard values.allSatisfy({ $0.isFinite && abs($0) < 100000 }) else { throw Stop("ボタン余白の値が不正です") }
+            for i in 0..<4 { attributes[object,default:[:]][key+String(i)] = cpu.fp[i] }
+            attributes[object,default:[:]]["layoutDirty"] = 1
+        case ("UIButton","imageEdgeInsets"), ("UIButton","titleEdgeInsets"):
+            for i in 0..<4 {
+                cpu.fp[i] = attributes[object]?[selector+String(i)] ?? 0
+                cpu.fpHigh[i] = 0
+            }
         case ("UIButton","setContentEdgeInsets:"):
             let values = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
             guard values.allSatisfy({ $0.isFinite && abs($0) < 100000 }) else { throw Stop("ボタン余白の値が不正です") }

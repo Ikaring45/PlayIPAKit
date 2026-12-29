@@ -14,6 +14,59 @@ final class GuestViewTreeTests: XCTestCase {
         try send(g,view,"setFrame:")
     }
 
+    func testTitleAndImageInsetsStayIndependent() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let button = try g.make("UIButton")
+        let bits = [-2.0,8,5,0].map { Int(truncatingIfNeeded:$0.bitPattern) }
+        for i in bits.indices { g.cpu.fp[i] = bits[i] }
+        try send(g,button,"setImageEdgeInsets:")
+        try send(g,button,"titleEdgeInsets")
+        XCTAssertEqual(Array(g.cpu.fp.prefix(4)),[0,0,0,0])
+        g.cpu.fp[0] = Int(4.0.bitPattern)
+        try send(g,button,"setTitleEdgeInsets:")
+        try send(g,button,"imageEdgeInsets")
+        XCTAssertEqual(Array(g.cpu.fp.prefix(4)),bits)
+        try send(g,button,"titleEdgeInsets")
+        XCTAssertEqual(Array(g.cpu.fp.prefix(4)),[Int(4.0.bitPattern),0,0,0])
+    }
+
+    func testScrollRateLoadsFromGuestConstantsAndUsesFPRegisters() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), view = try g.make("UIScrollView")
+        g.image.imports[4096] = "_UIScrollViewDecelerationRateFast"
+        g.image.imports[4104] = "_UIScrollViewDecelerationRateNormal"
+        try g.bindLaunchConstants(role:0,bundleKeys:[:])
+        let fast = try g.cpu.read(g.cpu.read(4096,8),8)
+        try send(g,view,"decelerationRate")
+        XCTAssertEqual(g.cpu.fp[0],try g.cpu.read(g.cpu.read(4104,8),8))
+        g.cpu.fp[0] = fast
+        try send(g,view,"setDecelerationRate:")
+        g.cpu.fp[0] = Int(Double.nan.bitPattern)
+        XCTAssertThrowsError(try send(g,view,"setDecelerationRate:"))
+        try send(g,view,"decelerationRate")
+        XCTAssertEqual(g.cpu.fp[0],Int(0.99.bitPattern))
+        try send(g,view,"setDirectionalLockEnabled:",1)
+        try send(g,view,"isDirectionalLockEnabled")
+        XCTAssertEqual(g.cpu.x[0],1)
+        g.cpu.fp[0] = Int(30.0.bitPattern)
+        g.cpu.fp[1] = Int(8.0.bitPattern)
+        try send(g,view,"setContentOffset:animated:",1)
+        g.cpu.fp[0] = 0
+        try send(g,view,"contentOffset")
+        XCTAssertEqual(g.cpu.fp[0],Int(30.0.bitPattern))
+    }
+
+    func testMeasurementFrameIncludesBoundaryAndRejectsOverflow() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let view = try g.make("UIView")
+        let frame:[Double] = [0,0,100000,48]
+        try setFrame(g,view,frame)
+        XCTAssertEqual(g.viewFrames[view],frame)
+        for width in [Double(100000).nextUp,Double.infinity,Double.nan] {
+            XCTAssertThrowsError(try setFrame(g,view,[0,0,width,48]))
+            XCTAssertEqual(g.viewFrames[view],frame)
+        }
+    }
+
     func testDynamicColorInvokesGuestProvider() throws {
         var image = Data(count:32)
         // The guest closure returns a captured color.

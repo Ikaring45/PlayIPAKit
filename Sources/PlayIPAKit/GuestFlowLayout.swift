@@ -61,6 +61,9 @@ extension UIKitGuest {
     }
 
     func scrollMessage(_ selector:String,_ view:Int,_ arg:Int) throws -> Bool {
+        if selector == "setContentOffset:animated:" {
+            return try scrollMessage("setContentOffset:",view,arg)
+        }
         if selector == "panGestureRecognizer" {
             if let pan = attributes[view]?[selector] { cpu.x[0] = pan; return true }
             let pan = try make("UIPanGestureRecognizer")
@@ -77,11 +80,24 @@ extension UIKitGuest {
             guard !setting else { return false }
             cpu.x[0] = 0
             return true
+        case "decelerationRate":
+            if setting {
+                let rate = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+                guard rate.isFinite, (0...1).contains(rate) else { throw Stop("スクロール減速率が不正です") }
+                attributes[view,default:[:]][field] = cpu.fp[0]
+            } else {
+                cpu.fp[0] = attributes[view]?[field] ?? Int(0.998.bitPattern)
+                cpu.fpHigh[0] = 0
+            }
+            return true
+        case "isDirectionalLockEnabled":
+            cpu.x[0] = attributes[view]?["directionalLockEnabled"] ?? 0
+            return true
         case "isScrollEnabled": cpu.x[0] = attributes[view]?["scrollEnabled"] ?? 1; return true
         case "isPagingEnabled": cpu.x[0] = attributes[view]?["pagingEnabled"] ?? 0; return true
         case "scrollEnabled","bounces","showsHorizontalScrollIndicator","showsVerticalScrollIndicator",
              "scrollsToTop","canCancelContentTouches","delaysContentTouches": initial = 1
-        case "pagingEnabled","alwaysBounceHorizontal","alwaysBounceVertical",
+        case "pagingEnabled","directionalLockEnabled","alwaysBounceHorizontal","alwaysBounceVertical",
              "contentInsetAdjustmentBehavior","keyboardDismissMode","indicatorStyle": initial = 0
         case "contentInset","scrollIndicatorInsets","verticalScrollIndicatorInsets","horizontalScrollIndicatorInsets",
              "contentOffset","contentSize":

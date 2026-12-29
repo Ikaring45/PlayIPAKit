@@ -3415,6 +3415,11 @@ final class UIKitGuest {
                 }
                 constants[symbol] = address
             }
+            if (symbol == "_UIScrollViewDecelerationRateFast" || symbol == "_UIScrollViewDecelerationRateNormal"),
+               constants[symbol] == nil {
+                let rate = symbol.hasSuffix("Fast") ? 0.99 : 0.998
+                constants[symbol] = try storage(Int(rate.bitPattern))
+            }
             if symbol == "_UIWindowSceneSessionRoleApplication", constants[symbol] == nil {
                 constants[symbol] = try storage(role)
             }

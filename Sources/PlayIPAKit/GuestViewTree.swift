@@ -53,7 +53,8 @@ extension UIKitGuest {
     func applyFrame(_ id:Int,_ kind:String,_ rect:[Double],_ depth:Int,_ remaining:inout Int) throws {
         guard depth <= 64, remaining > 0 else { throw Stop("自動サイズ変更の上限") }
         remaining -= 1
-        guard rect.allSatisfy({ $0.isFinite && abs($0) < 100000 }) else { throw Stop("不正なフレーム") }
+        // Match the inclusive coordinate limit used by storyboard frames.
+        guard rect.allSatisfy({ $0.isFinite && abs($0) <= 100000 }) else { throw Stop("不正なフレーム") }
         let previous = viewFrames[id] ?? labels[id]?.rect
         if previous?[2] != rect[2] || previous?[3] != rect[3] { attributes[id,default:[:]]["layoutDirty"] = 1 }
         viewFrames[id] = rect

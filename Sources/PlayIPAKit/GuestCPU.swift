@@ -1124,6 +1124,18 @@ final class GuestCPU {
                 else { value = Double(UInt(bitPattern:a & mask)) }
                 fp[d] = Int(truncatingIfNeeded:value.bitPattern)
                 fpHigh[d] = 0
+            // AdvSIMD scalar SCVTF / UCVTF use the low integer lane of Vn.
+            case _ where op & 0xdfbffc00 == 0x5e21d800:
+                let unsigned = op & 0x20000000 != 0
+                if op & 0x400000 != 0 {
+                    let result = unsigned ? Double(UInt(bitPattern:fp[n])) : Double(fp[n])
+                    fp[d] = Int(truncatingIfNeeded:result.bitPattern)
+                } else {
+                    let bits = UInt32(truncatingIfNeeded:fp[n])
+                    let result = unsigned ? Float(bits) : Float(Int32(bitPattern:bits))
+                    fp[d] = Int(result.bitPattern)
+                }
+                fpHigh[d] = 0
             // AdvSIMD scalar FCVTZS / FCVTZU write S or D, not W or X.
             case _ where op & 0xdfbffc00 == 0x5ea1b800:
                 let doubles = op & 0x400000 != 0

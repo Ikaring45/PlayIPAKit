@@ -153,11 +153,15 @@ final class GuestCPU {
     init(_ image: MachImage) {
         self.image = image
         let large = image.bytes.count >= 32<<20
+        // Object slots and guest malloc share an append-only arena. A large
+        // executable can retain several generations of parsed collections.
+        // This is a ceiling only. Data grows as guest allocations are made.
+        let extended = image.bytes.count >= 128<<20
         executionLimit = large ? 112_000_000 : 500_000
         objectLimit = large ? 49152 : 8192
-        handleLimit = large ? 98304 : 8192
+        handleLimit = extended ? 196608 : (large ? 98304 : 8192)
         allocationLimit = large ? 262144 : 65536
-        heapLimit = large ? 64<<20 : 16<<20
+        heapLimit = extended ? 128<<20 : (large ? 64<<20 : 16<<20)
         x[31] = low + stack.count - 256
     }
     var reservation:(address:Int,size:Int)?

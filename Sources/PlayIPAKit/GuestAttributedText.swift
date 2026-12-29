@@ -293,6 +293,19 @@ extension UIKitGuest {
             throw Stop("列挙中の属性付き文字列の変更には未対応です")
         }
         switch selector {
+        case "beginEditing","endEditing":
+            guard kind == "NSMutableAttributedString" else { throw Stop("変更できない属性付き文字列") }
+            // Attributes remain readable inside a batch. This bridge stores
+            // runs eagerly, so there is no deferred text storage to flush.
+            let depth = attributes[object]?["textEditingDepth"] ?? 0
+            if selector == "beginEditing" {
+                guard depth < 128 else { throw Stop("属性付き文字列の編集の深さ上限") }
+                attributes[object,default:[:]]["textEditingDepth"] = depth+1
+            } else {
+                guard depth > 0 else { throw Stop("属性付き文字列の編集が開始されていません") }
+                attributes[object]?["textEditingDepth"] = depth == 1 ? nil : depth-1
+            }
+            cpu.x[0] = 0
         case "enumerateAttribute:inRange:options:usingBlock:":
             try enumerateTextStyles(object,cpu.x[3],cpu.x[4],cpu.x[5],cpu.x[6],key:textAttributeKey(arg))
             cpu.x[0] = 0

@@ -36,6 +36,44 @@ final class GuestEventBudgetTests: XCTestCase {
         try g.dispatch("_dispatch_async")
     }
 
+    func testDispatchResumesAtFrameBoundaryBeforeReleasingItsSerialQueue() throws {
+        // Increment the captured counter twice. The first frame ends after
+        // the first store. A second block records when it receives the lane.
+        let g = try guest([
+            0xf9401008,0xf9400109,0x91000529,0xf9000109,
+            0x91000529,0xf9000109,0xd65f03c0,
+            0xf9401008,0xf9400109,0xf9000509,0xd65f03c0
+        ])
+        let cpu = g.cpu, counter = try cpu.reserve(16)
+        g.appMain = true
+        g.visible = try g.make("UIWindow")
+        g.navigation.current = try g.make("UIViewController")
+        cpu.x[0] = 0
+        cpu.x[1] = 0
+        try g.dispatch("_dispatch_queue_create")
+        let lane = cpu.x[0]
+        for offset in [0,28] {
+            cpu.x[0] = lane
+            cpu.x[1] = try block(g,entry+offset,[counter])
+            try g.dispatch("_dispatch_async")
+        }
+        cpu.steps = cpu.executionLimit/2 - 4
+        try g.drainBlocks()
+        XCTAssertTrue(g.shouldPresentEvent)
+        XCTAssertEqual(try cpu.read(counter,8),1)
+        XCTAssertEqual(try cpu.read(counter+8,8),0)
+        XCTAssertEqual(g.scheduler.workers.values.first?.registers.pc,entry+16)
+        XCTAssertEqual(g.pendingWorkCount,1)
+        XCTAssertTrue(g.hasTimedWork)
+        try cpu.beginUIEvent()
+        try g.drainBlocks()
+        XCTAssertEqual(try cpu.read(counter,8),2)
+        XCTAssertEqual(try cpu.read(counter+8,8),2)
+        XCTAssertTrue(g.scheduler.workers.isEmpty)
+        XCTAssertEqual(g.scheduler.stackBytes,0)
+        XCTAssertEqual(g.pendingWorkCount,0)
+    }
+
     func testHostEventRenewsTheBudgetWithoutResettingLifetimeSteps() throws {
         let g = try guest([0xd65f03c0]) // ret
         let cpu = g.cpu

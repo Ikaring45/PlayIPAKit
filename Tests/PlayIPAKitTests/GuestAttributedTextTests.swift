@@ -15,6 +15,23 @@ final class GuestAttributedTextTests:XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testNestedEditingKeepsAttributesVisibleAndRequiresBalancedCalls() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let text = try g.make("NSMutableAttributedString")
+        try send(g,text,"initWithString:",g.modelText("abc"))
+        let key = try g.modelText("Highlight"), value = try g.modelText("Active")
+        try send(g,text,"beginEditing")
+        try send(g,text,"beginEditing")
+        try send(g,text,"addAttribute:value:range:",key,value,1,1)
+        try send(g,text,"endEditing")
+        XCTAssertEqual(try send(g,text,"attribute:atIndex:effectiveRange:",key,1),value)
+        try send(g,text,"endEditing")
+        XCTAssertEqual(try send(g,text,"length"),3)
+        XCTAssertThrowsError(try send(g,text,"endEditing"))
+        let immutable = try send(g,text,"copy")
+        XCTAssertThrowsError(try send(g,immutable,"beginEditing"))
+    }
+
     func testTextSubclassesInheritAndExecuteGuestCategoryMethods() throws {
         let base = 4096
         var image = Data(count:32+128)

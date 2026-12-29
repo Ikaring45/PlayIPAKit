@@ -623,16 +623,23 @@ final class UIKitGuest {
             pendingBlocks.append(contentsOf:waiting)
         }
     }
+    var frameDeadline:Int? {
+        guard appMain, visible != 0, navigation.current != 0 || launchUI.last != nil else { return nil }
+        return max(cpu.eventStart,cpu.startupSteps) + min(1_000_000,cpu.executionLimit/2)
+    }
     var shouldPresentEvent:Bool {
-        guard appMain, visible != 0, navigation.current != 0 || launchUI.last != nil else { return false }
-        return cpu.steps - max(cpu.eventStart,cpu.startupSteps) >= min(1_000_000,cpu.executionLimit/2)
+        guard let deadline = frameDeadline else { return false }
+        return cpu.steps >= deadline
     }
 
     func drainBlocks(beforeDisplay:Bool = false,interactive:Bool = false) throws {
         try flushTransactionCompletions()
         if beforeDisplay && pendingWindowTransition { return }
         if shouldPresentEvent { return }
-        for _ in 0..<scheduler.order.count { if try !runWorker() { break } }
+        for _ in 0..<scheduler.order.count {
+            if try !runWorker() { break }
+            if shouldPresentEvent { return }
+        }
         if !delayed.isEmpty || !timerSources.isEmpty { try dueWork(now:scheduler.now) }
         resumeDeniedTasks()
         // Sample pressure against the guest heap quota, not the host process.

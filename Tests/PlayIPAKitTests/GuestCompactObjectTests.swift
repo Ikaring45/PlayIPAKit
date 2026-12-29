@@ -104,6 +104,20 @@ final class GuestCompactObjectTests:XCTestCase {
         XCTAssertEqual(g.objects.count,8192)
     }
 
+    func testExtendedHeapGrowsOnDemandWithIndependentExecutionAndTransferLimits() throws {
+        let cpu = try GuestCPU(MachImage(Data(count:128<<20)))
+        XCTAssertTrue(cpu.heap.isEmpty)
+        XCTAssertEqual(cpu.heapLimit,128<<20)
+        XCTAssertEqual(cpu.handleLimit,196608)
+        XCTAssertEqual(cpu.executionLimit,112_000_000)
+        XCTAssertEqual(cpu.allocationLimit,262144)
+        XCTAssertEqual(cpu.remainingTransfer,32<<20)
+        let first = try cpu.allocate(256)
+        XCTAssertEqual(cpu.heap.count,256)
+        XCTAssertEqual(cpu.allocationSize(first),256)
+        XCTAssertThrowsError(try cpu.reserve((4<<20)+1))
+    }
+
     func testRealizedGuestRecordsAreAlignedAndKeptSeparate() throws {
         let cases = [(0,512),(16,256),(136,256),(264,272),(520,528)]
         var bytes = Data(count:32+128*cases.count)

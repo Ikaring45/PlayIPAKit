@@ -187,9 +187,17 @@ extension UIKitGuest {
             currentQueue = thread.dispatchBlock?.queue ?? 0
             currentQueueLabel = thread.dispatchBlock?.label ?? "guest.pthread"
             inBackgroundBlock = true
-            // Ordinary pthreads run in quanta. A dispatch callback keeps its
-            // turn until it returns, parks or explicitly yields.
-            cpu.nextThreadTick = thread.dispatchBlock == nil ? cpu.steps+2048 : Int.max
+            // Once there is a visible frame, pause long background callbacks
+            // at the next frame boundary. A synchronous wait or a main-thread
+            // tick must still make progress even after the boundary. The
+            // worker retains its queue and stack until the actual return.
+            if thread.dispatchBlock == nil {
+                cpu.nextThreadTick = cpu.steps + 2048
+            } else if let deadline = frameDeadline {
+                cpu.nextThreadTick = cpu.interpreterDepth == 0 && deadline > cpu.steps ? deadline : cpu.steps + 2048
+            } else {
+                cpu.nextThreadTick = Int.max
+            }
             thread.slices += 1
             var failure:Error?
             do {

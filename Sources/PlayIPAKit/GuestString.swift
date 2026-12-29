@@ -85,8 +85,14 @@ extension UIKitGuest {
         let owner = try ending ? cpu.read(sentry &+ 8,8) : stream
         let primary = try cpu.read(owner,8)
         let delta = try cpu.read(primary &- 24,8)
-        guard delta == 112 else { throw Stop("未対応の C++ 出力ストリーム形式") }
         let ios = owner &+ delta
+        if delta == 216 {
+            // This stream has a larger inline buffer, with both in/out bits
+            // set. Only the sentry examines ios_base. Do not reinterpret the
+            // buffer as a stringbuf or open a host stream.
+            guard try cpu.read(ios &+ 40,8) == owner &+ 8,
+                  try cpu.read(owner &+ 104,4) == 24 else { throw Stop("未対応の C++ 入出力バッファ") }
+        } else if delta != 112 { throw Stop("未対応の C++ 出力ストリーム形式") }
         let good = try cpu.read(ios &+ 32,4) == 0
         if ending {
             if good, try cpu.read(ios &+ 40,8) != 0, try cpu.read(ios &+ 8,4) & 0x2000 != 0 {

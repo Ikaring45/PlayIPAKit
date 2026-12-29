@@ -385,6 +385,29 @@ final class GuestStringBytesTests: XCTestCase {
         XCTAssertThrowsError(try g.guestOutput(owner,byte:nil))
     }
 
+    func testSentryRecognizesOnlyTheLargerInlineBidirectionalBuffer() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let table = try cpu.reserve(32), owner = try cpu.reserve(384), sentry = try cpu.reserve(16)
+        let ios = owner+216
+        try cpu.write(table,216,8)
+        try cpu.write(owner,table+24,8)
+        try cpu.write(owner+104,24,4)
+        try g.initializeGuestStream(ios,owner+8)
+        try g.streamSentry(sentry,owner,ending:false)
+        XCTAssertEqual(try cpu.read(sentry,1),1)
+        XCTAssertEqual(try cpu.read(sentry+8,8),owner)
+        try g.streamSentry(sentry,0,ending:true)
+        try cpu.write(ios+32,1,4)
+        try g.streamSentry(sentry,owner,ending:false)
+        XCTAssertEqual(try cpu.read(sentry,1),0)
+        try cpu.write(ios+32,0,4)
+        try cpu.write(owner+104,16,4)
+        XCTAssertThrowsError(try g.streamSentry(sentry,owner,ending:false))
+        try cpu.write(owner+104,24,4)
+        try cpu.write(ios+40,owner+16,8)
+        XCTAssertThrowsError(try g.streamSentry(sentry,owner,ending:false))
+    }
+
     func testOutputStreamBufferSelfAppendAndGrowth() throws {
         let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
         let buffer = try cpu.reserve(104), string = buffer+64

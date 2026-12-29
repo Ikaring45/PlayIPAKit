@@ -66,12 +66,23 @@ extension UIKitGuest {
     }
 
     func stoppedLaunchFrame(_ error:Stop) -> Frame? {
-        guard let last = launchUI.last, visible == last.window,
-              attributes[visible]?["setHidden:"] != 1,
-              attributes[visible]?["setRootViewController:"] == last.root,
+        guard let last = launchUI.last else { return nil }
+        // A non-key window may have been shown just before a failing callback.
+        // Until its root view is installed it has not presented any content.
+        // Preserve only the already committed frame of the still-shown key window.
+        if visible != last.window {
+            guard visible != 0, guestKeyWindow == last.window,
+                  shownGuestWindows.contains(last.window), shownGuestWindows.contains(visible),
+                  let overlay = attributes[visible]?["setRootViewController:"],
+                  (attributes[overlay]?["view"] ?? 0) == 0,
+                  (children[visible] ?? []).isEmpty,
+                  navigation.current == 0 || navigation.current == overlay || navigation.current == last.root
+            else { return nil }
+        } else if navigation.current != 0 && navigation.current != last.root { return nil }
+        guard attributes[last.window]?["setHidden:"] != 1,
+              attributes[last.window]?["setRootViewController:"] == last.root,
               attributes[last.root]?["view"] == last.view,
-              navigation.modals[last.root] == nil, navigation.stacks[last.root] == nil,
-              navigation.current == 0 || navigation.current == last.root else { return nil }
+              navigation.modals[last.root] == nil, navigation.stacks[last.root] == nil else { return nil }
         return last.frame.frozen(after:error.localizedDescription)
     }
 }

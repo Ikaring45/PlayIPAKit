@@ -106,6 +106,25 @@ final class GuestLaunchPresentationTests: XCTestCase {
         XCTAssertNil(g.stoppedLaunchFrame(error))
     }
 
+    func testUnloadedOverlayCannotEraseTheLastCommittedKeyWindowFrame() throws {
+        let (g,window,_,_,_,_) = try fixture()
+        try g.showGuestWindow(window,makeKey:true)
+        try g.presentLaunchTurn()
+        let panel = try g.make("UIWindow"), owner = try g.make("UIViewController")
+        g.attributes[panel] = ["setRootViewController:":owner]
+        try g.showGuestWindow(panel,makeKey:false)
+        let error = Stop("before overlay presentation")
+        XCTAssertEqual(g.visible,panel)
+        XCTAssertEqual(g.stoppedLaunchFrame(error)?.screen?.labels.first?.text,"Received")
+        g.attributes[owner] = ["view":try g.make("UIView")]
+        XCTAssertNil(g.stoppedLaunchFrame(error))
+        g.attributes[owner] = nil
+        try g.showGuestWindow(panel,makeKey:true)
+        XCTAssertNil(g.stoppedLaunchFrame(error))
+        try g.setGuestHidden(window,1)
+        XCTAssertNil(g.stoppedLaunchFrame(error))
+    }
+
     func testStoppedFramePreservesLastPresentationAndDropsRunnableState() throws {
         let (g,_,_,_,_,label) = try fixture()
         g.cpu.steps = 123

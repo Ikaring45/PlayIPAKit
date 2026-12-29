@@ -191,6 +191,13 @@ private struct NetworkGrant: View {
                     Text(item.bundle).foregroundStyle(.secondary)
                 }
                 Section {
+                    if item.bundle == "com.google.ios.youtube" {
+                        Button("YouTubeの通信先を入力") {
+                            input = "www.youtube.com, youtubei.googleapis.com, i.ytimg.com"
+                        }
+                        Text("ホームの受信には「POSTも許可」が必要です。画面にはIPA自身が生成した内容だけを表示します。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     TextField("example.com",text:$input,axis:.vertical)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                         .keyboardType(.URL).lineLimit(2...6)

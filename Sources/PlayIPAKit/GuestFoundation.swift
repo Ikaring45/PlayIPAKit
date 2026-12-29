@@ -201,7 +201,35 @@ extension UIKitGuest {
               id <= section.address + section.size - 24, (id-section.address)%24 == 0 else { return nil }
         return try image.load(id+16)
     }
+    // Named UIKit colors keep their name for SwiftUI display. Materialize
+    // components for graphics calls without replacing the original object.
+    private func colorComponents(_ ref:Int) -> [Double]? {
+        if let rgba = collection.rgba[ref] { return rgba }
+        guard namedColors.contains(ref) else { return nil }
+        switch type(ref) {
+        case "clearColor": return [0,0,0,0]
+        case "blackColor": return [0,0,0,1]
+        case "whiteColor": return [1,1,1,1]
+        case "blueColor": return [0,0,1,1]
+        case "redColor": return [1,0,0,1]
+        case "greenColor": return [0,1,0,1]
+        case "cyanColor": return [0,1,1,1]
+        case "magentaColor": return [1,0,1,1]
+        case "yellowColor": return [1,1,0,1]
+        case "grayColor": return [0.5,0.5,0.5,1]
+        case "darkGrayColor": return [1.0/3,1.0/3,1.0/3,1]
+        case "lightGrayColor": return [2.0/3,2.0/3,2.0/3,1]
+        case "orangeColor": return [1,0.5,0,1]
+        case "purpleColor": return [0.5,0,0.5,1]
+        default: return nil
+        }
+    }
     func foundation(_ selector:String, _ object:Int, _ kind:String, _ arg:Int) throws -> Bool {
+        if kind != "UIColor", namedColors.contains(object),
+           selector == "CGColor" || selector == "colorWithAlphaComponent:" || selector == "getRed:green:blue:alpha:" ||
+           selector == "copy" || selector == "copyWithZone:" || selector == "resolvedColorWithTraitCollection:" {
+            return try foundation(selector,object,"UIColor",arg)
+        }
         if kind == "NSNumberFormatter" {
             return try numberFormatterCall(selector,object,arg)
         }
@@ -2018,7 +2046,7 @@ extension UIKitGuest {
             let components:[Double]
             if selector.contains("White:") { components = [fp[0],fp[0],fp[0],fp[1]] }
             else if selector == "colorWithAlphaComponent:" {
-                guard var original = collection.rgba[try resolvedColor(object)] else { throw Stop("未対応のカラー形式です") }
+                guard var original = colorComponents(try resolvedColor(object)) else { throw Stop("未対応のカラー形式です") }
                 original[3] = fp[0]
                 components = original
             } else { components = fp }
@@ -2027,14 +2055,14 @@ extension UIKitGuest {
             collection.rgba[ref] = components
             cpu.x[0] = ref
         case ("UIColor","getRed:green:blue:alpha:"):
-            guard let values = collection.rgba[try resolvedColor(object)] else { cpu.x[0] = 0; return true }
+            guard let values = colorComponents(try resolvedColor(object)) else { cpu.x[0] = 0; return true }
             for i in 0..<4 where cpu.x[2+i] != 0 {
                 try cpu.write(cpu.x[2+i],Int(truncatingIfNeeded:values[i].bitPattern),8)
             }
             cpu.x[0] = 1
         case ("UIColor","CGColor"):
             let color = try resolvedColor(object)
-            guard let rgba = collection.rgba[color] else { throw Stop("未対応の CGColor 形式") }
+            guard let rgba = colorComponents(color) else { throw Stop("未対応の CGColor 形式") }
             if attributes[color]?["CGColor"] == nil {
                 let ref = try make("CGColor")
                 collection.rgba[ref] = rgba

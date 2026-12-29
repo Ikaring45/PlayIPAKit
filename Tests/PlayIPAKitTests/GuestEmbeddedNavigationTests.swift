@@ -143,6 +143,21 @@ final class GuestEmbeddedNavigationTests: XCTestCase {
         XCTAssertEqual(g.attributes[content]?["layoutDirty"],1)
     }
 
+    func testNamedColorExposesStableCGColorWithoutChangingDisplayName() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let blue = try g.make("blueColor")
+        g.namedColors.insert(blue)
+        let ref = try send(g,blue,"CGColor")
+        XCTAssertEqual(g.type(ref),"CGColor")
+        XCTAssertEqual(g.collection.rgba[ref],[0,0,1,1])
+        XCTAssertEqual(try send(g,blue,"CGColor"),ref)
+        XCTAssertEqual(try g.displayColor(blue),"blueColor")
+        g.cpu.fp[0] = Int(Double(0.25).bitPattern)
+        let faded = try send(g,blue,"colorWithAlphaComponent:")
+        XCTAssertEqual(g.collection.rgba[faded],[0,0,1,0.25])
+        XCTAssertEqual(g.collection.rgba[ref],[0,0,1,1])
+    }
+
     func testViewColorsCompareComponentsAndNamesWithoutRunningProviders() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let first = try g.make("UIColor"), second = try g.make("UIColor")

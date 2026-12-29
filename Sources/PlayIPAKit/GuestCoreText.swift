@@ -24,13 +24,23 @@ extension UIKitGuest {
         var result = [GuestTypesetLine](), offset = start, first = start, index = 0
         var advance = 0.0, points = 0.0, used = 0.0
         var trailing = 0.0
+        var cursor = text.startIndex
+        var split:(cursor:String.Index, offset:Int, index:Int, advance:Double, points:Double, trailing:Double)?
+        var alignment = 4, breakMode = 0
         func emit() throws -> Bool {
             let box = ceil(points*1.28)
-            guard used+box <= h else { return false }
+            // Leading separates baselines. A final line still fits when its
+            // ascent and descent fit but there is no room for extra leading.
+            guard used+points*1.2 <= h else { return false }
             guard result.count < 256 else { throw Stop("文字組みの行数上限") }
             result.append(GuestTypesetLine(start:first,length:offset-first,width:advance,
                                            ascent:points*0.96,descent:points*0.24,leading:box-points*1.2))
             result[result.count-1].trailingWidth = trailing
+            if alignment == 1 || alignment == 2 {
+                let remaining = max(0,w-(advance-trailing))
+                result[result.count-1].originX = alignment == 1 ? remaining/2 : remaining
+            }
+            split = nil
             trailing = 0
             used += box
             first = offset
@@ -38,20 +48,40 @@ extension UIKitGuest {
             advance = 0
             return true
         }
-        for c in text {
+        while cursor < text.endIndex {
+            let c = text[cursor]
             while index+1 < runs.count && runs[index+1].start <= offset { index += 1 }
+            if offset == first {
+                let style = collection.dictionaries[runs[index].style]?["sNSParagraphStyle"] ?? 0
+                alignment = attributes[style]?["alignment"] ?? 4
+                breakMode = attributes[style]?["lineBreakMode"] ?? 0
+            }
             let font = collection.dictionaries[runs[index].style]?["sNSFont"] ?? 0
             let size = Double(bitPattern:UInt64(truncatingIfNeeded:attributes[font]?["size"] ?? Int(17.0.bitPattern)))
             let weight = Double(bitPattern:UInt64(truncatingIfNeeded:attributes[font]?["weight"] ?? 0))
             guard size > 0, size <= 4096 else { throw Stop("文字組みのフォントサイズが不正です") }
             let unit = c.isWhitespace ? 0.33 : (c.isASCII ? (weight >= 0.35 ? 0.6 : 0.55) : 1.0)
             let dx = c.isNewline ? 0.0 : unit * size
-            if advance > 0 && advance+dx > w { if try !emit() { return result } }
+            if advance > 0 && advance+dx > w {
+                // Resume after the last breakable space so a word that fits
+                // a fresh line stays intact. Oversized words still advance by
+                // at least one grapheme per line.
+                if breakMode != 1, !c.isWhitespace, let word = split {
+                    (cursor,offset,index,advance,points,trailing) = word
+                }
+                if try !emit() { return result }
+                continue
+            }
+            cursor = text.index(after:cursor)
             trailing = c.isWhitespace ? trailing+dx : 0
             advance += dx
             points = max(points,size)
             offset += c.utf16.count
-            if c.isNewline { if try !emit() { return result } }
+            if c.isNewline {
+                if try !emit() { return result }
+            } else if c == " " || c == "\t" {
+                split = (cursor,offset,index,advance,points,trailing)
+            }
         }
         if offset > first { _ = try emit() }
         return result

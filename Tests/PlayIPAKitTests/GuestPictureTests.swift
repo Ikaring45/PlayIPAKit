@@ -20,6 +20,31 @@ final class GuestPictureTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testImageEqualityDistinguishesScaleFlagsAndLayout() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let a = try g.make("UIImage"), b = try g.make("UIImage")
+        func send(_ receiver:Int,_ name:String,_ arg:Int = 0) throws -> Int {
+            g.cpu.x[0] = receiver
+            g.cpu.x[2] = arg
+            try g.dispatch("_objc_msgSend$"+name)
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try send(a,"isEqual:",a),1)
+        XCTAssertEqual(try send(a,"isEqual:",0),0)
+        XCTAssertEqual(try send(a,"isEqual:",b),0)
+        g.pictures[a] = try XCTUnwrap(GuestPicture(png,scale:1))
+        g.pictures[b] = try XCTUnwrap(GuestPicture(png,scale:2))
+        XCTAssertEqual(try send(a,"isEqual:",b),0)
+        g.pictures[b] = try XCTUnwrap(GuestPicture(png,scale:1))
+        XCTAssertEqual(try send(a,"isEqual:",b),1)
+        XCTAssertEqual(try send(a,"hash"),try send(b,"hash"))
+        g.attributes[b,default:[:]]["renderingMode"] = 2
+        XCTAssertEqual(try send(a,"isEqual:",b),0)
+        g.attributes[b]?["renderingMode"] = nil
+        g.pictureLayouts[b] = UIKitGuest.PictureLayout(resizingMode:1)
+        XCTAssertEqual(try send(a,"isEqual:",b),0)
+    }
+
     func testNamedImageUsesBundleScaleAndPointSize() throws {
         #if canImport(ImageIO)
         let source = CGImageSourceCreateWithData(png as CFData,nil)

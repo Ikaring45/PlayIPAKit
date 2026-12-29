@@ -27,6 +27,59 @@ final class GuestCoreTextTests:XCTestCase {
         return try call(g,"_CTFramesetterCreateFrame",[setter,start,count,path,0])
     }
 
+    func testDiscontinuousAttributeConstantsAreDistinctGuestKeys() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let names = ["_kCTSuperscriptAttributeName","_kCTRunDelegateAttributeName",
+                     "_kCTRubyAnnotationAttributeName","_kCTGlyphInfoAttributeName",
+                     "_NSAttachmentAttributeName","_NSLinkAttributeName","_NSVerticalGlyphFormAttributeName"]
+        var keys = Set<String>()
+        for (i,name) in names.enumerated() {
+            let address = 8192+i*8
+            g.image.imports[address] = name
+            keys.insert(try g.text(address))
+        }
+        XCTAssertEqual(keys.count,names.count)
+        XCTAssertTrue(keys.contains("NSAttachment"))
+        XCTAssertEqual(UIKitGuest.typographyConstant("_kCTFontAttributeName"),"NSFont")
+        XCTAssertEqual(UIKitGuest.typographyConstant("_kCTForegroundColorAttributeName"),"NSColor")
+    }
+
+    func testPortableWordBreakPreservesUTF16AndParagraphAlignment() throws {
+        #if !canImport(CoreText)
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let string = try input(g,"AB CDXY")
+        let style = try g.make("NSMutableParagraphStyle")
+        try call(g,"_objc_msgSend$setAlignment:",[style,0,1])
+        try call(g,"_objc_msgSend$addAttribute:value:range:",[string,0,g.modelText("NSParagraphStyle"),style,0,7])
+        let setter = try call(g,"_CTFramesetterCreateWithAttributedString",[string])
+        let path = try call(g,"_CGPathCreateWithRect",[0],[0,0,45,100])
+        let f = try call(g,"_CTFramesetterCreateFrame",[setter,0,0,path,0])
+        let lines = try call(g,"_CTFrameGetLines",[f])
+        XCTAssertEqual(try call(g,"_CFArrayGetCount",[lines]),2)
+        let line = try call(g,"_CFArrayGetValueAtIndex",[lines,1])
+        XCTAssertEqual(try call(g,"_CTLineGetStringRange",[line]),3)
+        XCTAssertEqual(g.cpu.x[1],4)
+        let origin = try g.cpu.reserve(16)
+        try call(g,"_CTFrameGetLineOrigins",[f,1,1,origin])
+        XCTAssertEqual(number(try g.cpu.read(origin,8)),(45-4*17*0.55)/2,accuracy:0.01)
+        #endif
+    }
+
+    func testLastLineNeedsRoomForDescentButNotExtraLeading() throws {
+        #if !canImport(CoreText)
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let run = try input(g,"Word")
+        let font = try call(g,"_objc_msgSend$systemFontOfSize:",[g.make("UIFont"),0],[16])
+        try call(g,"_objc_msgSend$addAttribute:value:range:",[run,0,g.modelText("NSFont"),font,0,4])
+        let setter = try call(g,"_CTFramesetterCreateWithAttributedString",[run])
+        for (height,expected) in [(20.0,1),(19.0,0)] {
+            let f = try frame(g,setter,0,0,height)
+            let lines = try call(g,"_CTFrameGetLines",[f])
+            XCTAssertEqual(try call(g,"_CFArrayGetCount",[lines]),expected)
+        }
+        #endif
+    }
+
     func testFramesetterSnapshotsMutableStylesAndReturnsUTF16Fit() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let run = try input(g,"A🚃B"), key = try g.modelText("NSFont"), fit = try g.cpu.reserve(24)

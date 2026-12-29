@@ -972,11 +972,34 @@ final class UIKitGuest {
         case "_UIFontDescriptorTraitsAttribute": return "NSFontTraitsAttribute"
         case "_UIFontDescriptorNameAttribute": return "NSFontNameAttribute"
         case "_kCTFontVariationAttribute": return "NSCTFontVariationAttribute"
-        case "_NSFontAttributeName": return "NSFont"
-        case "_NSForegroundColorAttributeName": return "NSColor"
-        case "_NSBackgroundColorAttributeName": return "NSBackgroundColor"
-        case "_NSKernAttributeName": return "NSKern"
-        case "_NSParagraphStyleAttributeName": return "NSParagraphStyle"
+        // Core Text and Foundation share several attributed-string keys.
+        // Other keys must retain distinct identities when a range is copied
+        // or a discontinuous attribute is removed during truncation.
+        case "_kCTSuperscriptAttributeName": return "NSSuperscript"
+        case "_kCTGlyphInfoAttributeName": return "NSGlyphInfo"
+        case "_kCTRunDelegateAttributeName": return "CTRunDelegate"
+        case "_kCTRubyAnnotationAttributeName": return "CTRubyAnnotation"
+        case "_kCTBaselineClassAttributeName": return "CTBaselineClass"
+        case "_kCTBaselineInfoAttributeName": return "CTBaselineInfo"
+        case "_kCTBaselineReferenceInfoAttributeName": return "CTBaselineReferenceInfo"
+        case "_kCTCharacterShapeAttributeName": return "CTCharacterShape"
+        case "_kCTForegroundColorFromContextAttributeName": return "CTForegroundColorFromContext"
+        case "_kCTLanguageAttributeName","_NSLanguageIdentifierAttributeName": return "NSLanguage"
+        case "_NSAttachmentAttributeName","_NSAdaptiveImageGlyphAttributeName","_NSLinkAttributeName",
+             "_NSVerticalGlyphFormAttributeName","_NSExpansionAttributeName","_NSObliquenessAttributeName",
+             "_NSTextEffectAttributeName","_NSStrikethroughColorAttributeName","_NSStrikethroughStyleAttributeName":
+            return String(symbol.dropFirst().dropLast("AttributeName".count))
+        case "_NSLigatureAttributeName","_kCTLigatureAttributeName": return "NSLigature"
+        case "_NSWritingDirectionAttributeName","_kCTWritingDirectionAttributeName": return "NSWritingDirection"
+        case "_NSUnderlineStyleAttributeName","_kCTUnderlineStyleAttributeName": return "NSUnderline"
+        case "_NSUnderlineColorAttributeName","_kCTUnderlineColorAttributeName": return "NSUnderlineColor"
+        case "_NSStrokeColorAttributeName","_kCTStrokeColorAttributeName": return "NSStrokeColor"
+        case "_NSStrokeWidthAttributeName","_kCTStrokeWidthAttributeName": return "NSStrokeWidth"
+        case "_NSFontAttributeName","_kCTFontAttributeName": return "NSFont"
+        case "_NSForegroundColorAttributeName","_kCTForegroundColorAttributeName": return "NSColor"
+        case "_NSBackgroundColorAttributeName","_kCTBackgroundColorAttributeName": return "NSBackgroundColor"
+        case "_NSKernAttributeName","_kCTKernAttributeName": return "NSKern"
+        case "_NSParagraphStyleAttributeName","_kCTParagraphStyleAttributeName": return "NSParagraphStyle"
         case "_NSBaselineOffsetAttributeName": return "NSBaselineOffset"
         case "_NSShadowAttributeName": return "NSShadow"
         default: return nil
@@ -1964,6 +1987,10 @@ final class UIKitGuest {
                 if ["initWithFrame:","setFrame:"].contains(selector), ["UIView","UIWindow","UILabel","UIButton","UIControl",
                         "UIImageView","UIScrollView","UICollectionView","UITableView","UICollectionReusableView","UICollectionViewCell"].contains(type(parent)) {
                     try storeViewFrame(object,kind:type(parent))
+                    return
+                }
+                if selector == "bounds" || selector == "frame", Self.externalParents[type(parent)] == "UIView" || type(parent) == "UIView" {
+                    readViewFrame(object,bounds:selector == "bounds")
                     return
                 }
                 if selector == "center" || selector == "setCenter:", Self.externalParents[type(parent)] == "UIView" || type(parent) == "UIView" {
@@ -3551,7 +3578,12 @@ final class UIKitGuest {
                 if let cls = classIDs[kind], let entry = try inheritedMethod(cls,selector,isClass:false) {
                     cpu.continuation = entry
                 } else { try viewCenter(id,kind:kind,setting:selector == "setCenter:") }
-            case "bounds", "frame": readViewFrame(id,bounds:selector == "bounds")
+            case "bounds", "frame":
+                // A guest layout node may own a backing layer but no view
+                // frame of its own. Its getter determines the drawing extent.
+                if let cls = classIDs[kind], let entry = try inheritedMethod(cls,selector,isClass:false) {
+                    cpu.continuation = entry
+                } else { readViewFrame(id,bounds:selector == "bounds") }
             case "initWithFrame:", "setFrame:":
                 var base = kind
                 if let cls = classIDs[kind] {

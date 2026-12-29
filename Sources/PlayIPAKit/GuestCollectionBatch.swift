@@ -86,9 +86,10 @@ extension UIKitGuest {
             return
         }
         let before = attributes[view] ?? [:], sections = before["sections"] ?? 0
+        let layoutOnly = batch && arg == 0
         guard before["reloading"] == nil, (0...64).contains(sections),
-              (0..<sections).allSatisfy({ (before["items\($0)"] ?? 0) == 0 }),
-              !(children[view] ?? []).contains(where:{ attributes[$0]?["cellPath"] != nil }) else {
+              layoutOnly || ((0..<sections).allSatisfy({ (before["items\($0)"] ?? 0) == 0 }) &&
+                  !(children[view] ?? []).contains(where:{ attributes[$0]?["cellPath"] != nil })) else {
             throw Stop("空のコレクションへの初回挿入のみ対応しています")
         }
         guard let source = before["dataSource"], classIDs[type(source)] != nil,
@@ -109,8 +110,12 @@ extension UIKitGuest {
             attributes[view]?["reloading"] = nil
             for key in attributes[view]?.keys.filter({ $0.hasPrefix("batch:") }) ?? [] { attributes[view]?[key] = nil }
         }
-        if batch {
-            if arg != 0 { try runBlockHelper(cpu.read(arg &+ 16,8),arg,0) }
+        if layoutOnly {
+            // A nil updates block can request layout after a cell changes size.
+            // Keep the live cells and their committed counts for the next pass.
+            requestViewLayout(view)
+        } else if batch {
+            try runBlockHelper(cpu.read(arg &+ 16,8),arg,0)
         } else {
             try recordCollectionInsert(selector,view,arg)
         }

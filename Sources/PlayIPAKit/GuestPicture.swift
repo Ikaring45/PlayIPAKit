@@ -1,6 +1,6 @@
 import Foundation
 
-struct GuestPicture {
+struct GuestPicture:Equatable {
     let bytes:Data
     let width:Int, height:Int
     let scale:Double
@@ -28,7 +28,7 @@ struct GuestPicture {
 }
 
 extension UIKitGuest {
-    struct PictureLayout {
+    struct PictureLayout:Equatable {
         var cap = [Int](repeating:0,count:4)
         var alignment = [Int](repeating:0,count:4)
         var resizingMode = 0
@@ -117,6 +117,19 @@ extension UIKitGuest {
 
     func pictureCall(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
         switch (kind,selector) {
+        case ("UIImage","isEqual:"):
+            if id == arg { cpu.x[0] = 1; return true }
+            guard type(arg) == "UIImage", let lhs = pictures[id], let rhs = pictures[arg] else {
+                cpu.x[0] = 0
+                return true
+            }
+            let sameLayout = (pictureLayouts[id] ?? PictureLayout()) == (pictureLayouts[arg] ?? PictureLayout())
+            let sameFlags = ["renderingMode","flipsRTL"].allSatisfy {
+                (attributes[id]?[$0] ?? 0) == (attributes[arg]?[$0] ?? 0)
+            }
+            cpu.x[0] = sameLayout && sameFlags && lhs == rhs ? 1 : 0
+        case ("UIImage","hash"):
+            cpu.x[0] = pictures[id]?.bytes.hashValue ?? id
         case ("UIImage","imageFlippedForRightToLeftLayoutDirection"):
             // The current guest trait environment is left-to-right. Preserve
             // the pixels and mark the derived image for automatic mirroring.

@@ -6,10 +6,10 @@ final class GuestCollectionBatchTests:XCTestCase {
     private struct Fixture {
         let g:UIKitGuest, view:Int, source:Int, updates:Int, completion:Int
 
-        func perform() throws {
+        func perform(layoutOnly:Bool = false,notify:Bool = true) throws {
             g.cpu.x[0] = view
-            g.cpu.x[2] = updates
-            g.cpu.x[3] = completion
+            g.cpu.x[2] = layoutOnly ? 0 : updates
+            g.cpu.x[3] = notify ? completion : 0
             try g.dispatch("_objc_msgSend$performBatchUpdates:completion:")
         }
     }
@@ -38,6 +38,8 @@ final class GuestCollectionBatchTests:XCTestCase {
         // Publish the model *after* the inserts, before returning from the block.
         code += [0xf9400e69,0xd2800048,0xf9000d28,0xaa1403fe,0xd65f03c0]
         let complete = start + 4*code.count
+        // Count completion invocations separately from the finished flag.
+        code += [0xf9401c08,0x91000508,0xf9001c08] // completion+56
         code += [0xf9001001,0xaa1e03f4,0xaa0003f3,0xf9401660]
         send("visibleCells")
         send("count")
@@ -91,6 +93,45 @@ final class GuestCollectionBatchTests:XCTestCase {
         let cells = try XCTUnwrap(g.children[f.view])
         XCTAssertEqual(cells.compactMap { g.viewFrames[$0] },[[0,0,50,50],[60,0,50,50]])
         XCTAssertThrowsError(try f.perform()) // Nonempty edits aren't implemented.
+    }
+
+    func testNilUpdatesRequestLayoutWithoutRebuildingPopulatedCells() throws {
+        let f = try fixture(), g = f.g
+        try f.perform(notify:false)
+        try g.performLayout(f.view)
+        let cells = try XCTUnwrap(g.children[f.view])
+        XCTAssertEqual(cells.count,2)
+        let paths = cells.compactMap { g.attributes[$0]?["cellPath"] }
+        XCTAssertEqual(paths.count,2)
+        let queries = try g.cpu.read(f.source+16,8)
+        try f.perform(layoutOnly:true)
+        XCTAssertEqual(g.attributes[f.view]?["layoutDirty"],1)
+        XCTAssertNil(g.attributes[f.view]?["reloading"])
+        XCTAssertNil(g.attributes[f.view]?["batch:phase"])
+        XCTAssertEqual(try g.cpu.read(f.completion+32,8),1)
+        XCTAssertEqual(try g.cpu.read(f.completion+48,8),2)
+        try g.performLayout(f.view)
+        XCTAssertEqual(g.children[f.view],cells)
+        XCTAssertEqual(cells.compactMap { g.attributes[$0]?["cellPath"] },paths)
+        XCTAssertEqual(g.attributes[f.view]?["sections"],1)
+        XCTAssertEqual(g.attributes[f.view]?["items0"],2)
+        XCTAssertEqual(try g.cpu.read(f.source+16,8),queries)
+        XCTAssertThrowsError(try f.perform())
+        try f.perform(layoutOnly:true,notify:false)
+        XCTAssertEqual(try g.cpu.read(f.completion+56,8),1)
+    }
+
+    func testNilUpdatesRejectBatchAndReloadReentryWithoutCompletion() throws {
+        let f = try fixture(), g = f.g
+        try f.perform(notify:false)
+        for (key,value) in [("batch:phase",1),("batch:phase",2),("reloading",1)] {
+            g.attributes[f.view]?[key] = value
+            XCTAssertThrowsError(try f.perform(layoutOnly:true))
+            XCTAssertEqual(g.attributes[f.view]?[key],value)
+            g.attributes[f.view]?[key] = nil
+        }
+        XCTAssertEqual(try g.cpu.read(f.completion+56,8),0)
+        XCTAssertEqual(g.children[f.view]?.count,2)
     }
 
     func testDetachedBatchDefersCellsAndKeepsCommittedCounts() throws {

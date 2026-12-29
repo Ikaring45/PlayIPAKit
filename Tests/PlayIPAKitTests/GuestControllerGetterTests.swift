@@ -73,6 +73,57 @@ final class GuestControllerGetterTests: XCTestCase {
         XCTAssertEqual(g.visible,0)
     }
 
+    func testInheritedNodeBoundsAndFrameTakePrecedenceOverViewport() throws {
+        let base = 4096, subclass = base+256
+        var bytes = Data(count:32+384)
+        func put(_ offset:Int,_ value:Int,_ size:Int = 8) {
+            for i in 0..<size { bytes[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        put(8,8192)
+        put(32,base+64)
+        put(96,base+128)
+        put(128,24,4)
+        put(132,2,4)
+        for (i,name) in ["bounds","frame"].enumerated() {
+            let record = 136+24*i, text = 192+8*i, imp = 216+8*i
+            put(record,base+text)
+            put(record+16,base+imp)
+            for (j,byte) in name.utf8.enumerated() { put(text+j,Int(byte),1) }
+            put(imp,0xfd400802+(i<<10),4) // ldr d2, [x0, #16 or #24]
+            put(imp+4,0xd65f03c0,4)
+        }
+        put(264,base)
+        put(288,base+320)
+        put(328,32,4)
+        let g = try UIKitGuest(MachImage(bytes)), cpu = g.cpu
+        g.image.segments.append((base,32,384))
+        g.image.imports[8192] = "_OBJC_CLASS_$_UIView"
+        g.image.imports[8200] = "_objc_msgSend"
+        for (address,name) in [(base,"LayoutNode"),(subclass,"TextNode")] {
+            g.classes[address] = name
+            g.classIDs[name] = address
+            g.initializedClasses.insert(address)
+        }
+        let node = try g.make("TextNode")
+        for (i,name) in ["bounds","frame"].enumerated() {
+            let bits = Int(Double(250+i).bitPattern)
+            try cpu.write(node+16+i*8,bits,8)
+            cpu.x[0] = node
+            cpu.x[1] = try g.registerSelector(name)
+            try cpu.execute(8200,call:g.dispatch)
+            XCTAssertEqual(cpu.fp[2],bits)
+            let pair = try cpu.reserve(16)
+            try cpu.write(pair,node,8)
+            try cpu.write(pair+8,base,8)
+            g.viewFrames[node] = [1,2,100,40]
+            cpu.x[0] = pair
+            cpu.x[1] = try g.registerSelector(name)
+            try g.dispatch("_objc_msgSendSuper2")
+            XCTAssertEqual(cpu.fp[2],Int(100.0.bitPattern))
+            XCTAssertEqual(cpu.fp[0],Int(Double(i).bitPattern))
+        }
+    }
+
     func testInheritedViewInitSendsZeroFrameOnlyToViewSubclasses() throws {
         let base = 4096
         var bytes = Data(count:32+256)

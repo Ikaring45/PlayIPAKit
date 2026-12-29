@@ -313,6 +313,34 @@ extension UIKitGuest {
                 let bits = attributes[id]?[field] ?? Int(initial.bitPattern)
                 cpu.x[0] = try boxedScalar(Double(bitPattern:UInt64(truncatingIfNeeded:bits)))
                 return true
+            case "opacity","shadowOpacity":
+                // CALayer exposes Float here, even for a double-valued NSNumber.
+                if write {
+                    guard let value = try animationNumber(arg), Float(value).isFinite else { throw Stop("レイヤーの不透明度が不正です") }
+                    cpu.fp[0] = Int(Float(value).bitPattern)
+                    return try layerCall(key == "opacity" ? "setOpacity:" : "setShadowOpacity:",id,type(id),0)
+                }
+                guard try layerCall(key,id,type(id),0) else { return false }
+                cpu.x[0] = try boxedScalar(Double(Float(bitPattern:UInt32(truncatingIfNeeded:cpu.fp[0]))))
+                return true
+            case "position.x","position.y":
+                let axis = key.last == "x" ? 0 : 1
+                try layerGeometry("position",id)
+                if write {
+                    guard let value = try animationNumber(arg), value.isFinite else { throw Stop("レイヤーの座標が不正です") }
+                    cpu.fp[axis] = Int(truncatingIfNeeded:value.bitPattern)
+                    try layerGeometry("setPosition:",id)
+                } else {
+                    cpu.x[0] = try boxedScalar(Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[axis])))
+                }
+                return true
+            case "transform.translation.x","transform.translation.y","transform.translation.z":
+                let axis = key.last == "x" ? 12 : (key.last == "y" ? 13 : 14)
+                if write {
+                    guard let value = try animationNumber(arg), abs(value) < 100000 else { throw Stop("レイヤーの移動量が不正です") }
+                    attributes[id,default:[:]]["layerMatrix"+String(axis)] = Int(truncatingIfNeeded:value.bitPattern)
+                } else { cpu.x[0] = try boxedScalar(storedMatrix(id,"layerMatrix")[axis]) }
+                return true
             case "transform.rotation","transform.rotation.z":
                 let matrix = storedMatrix(id,"layerMatrix")
                 let old = atan2(matrix[1],matrix[0])

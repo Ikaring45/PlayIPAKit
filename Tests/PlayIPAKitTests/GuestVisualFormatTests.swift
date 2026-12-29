@@ -49,6 +49,31 @@ final class GuestVisualFormatTests: XCTestCase {
         XCTAssertEqual(g.viewFrames[tile],[12.5,4.25,231.5,126.75])
     }
 
+    func testPreferredWidthReflowsMultilineLabelsAndCanBeReset() throws {
+        let g = try guest(), label = try g.make("UILabel")
+        try send(g,label,"setText:",g.modelText("abcdefghij"))
+        try send(g,label,"setNumberOfLines:",0)
+        func width(_ n:Double) throws {
+            g.cpu.fp[0] = Int(truncatingIfNeeded:n.bitPattern)
+            try send(g,label,"setPreferredMaxLayoutWidth:")
+        }
+        let initial = try g.guestIntrinsicSize(label,kind:"UILabel")
+        try width(24)
+        try send(g,label,"preferredMaxLayoutWidth")
+        XCTAssertEqual(g.cpu.fp[0],Int(24.0.bitPattern))
+        let wrapped = try g.guestIntrinsicSize(label,kind:"UILabel")
+        XCTAssertLessThanOrEqual(wrapped.width,24)
+        XCTAssertGreaterThan(wrapped.height,initial.height)
+        XCTAssertEqual(try g.guestIntrinsicSize(label,kind:"UILabel",limit:400).height,initial.height)
+        try send(g,label,"setNumberOfLines:",1)
+        XCTAssertEqual(try g.guestIntrinsicSize(label,kind:"UILabel").width,initial.width)
+        try send(g,label,"setNumberOfLines:",0)
+        try width(0)
+        XCTAssertEqual(try g.guestIntrinsicSize(label,kind:"UILabel").width,initial.width)
+        XCTAssertThrowsError(try width(.nan))
+        XCTAssertThrowsError(try width(-1))
+    }
+
     func testCollapsedOverlayRecalculatesInsetsOnlyWhenSized() throws {
         let g = try guest(), overlay = try g.make("UIView"), content = try g.make("UIView")
         g.viewFrames[overlay] = [0,0,0,0]

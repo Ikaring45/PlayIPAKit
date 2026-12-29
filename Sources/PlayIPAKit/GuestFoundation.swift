@@ -2379,6 +2379,17 @@ extension UIKitGuest {
                 attributes[object,default:[:]]["titleLabel"] = label
             }
             cpu.x[0] = attributes[object]?["titleLabel"] ?? 0
+        case ("UILabel","preferredMaxLayoutWidth"):
+            cpu.fp[0] = attributes[object]?["preferredMaxLayoutWidth"] ?? 0
+            cpu.fpHigh[0] = 0
+        case ("UILabel","setPreferredMaxLayoutWidth:"):
+            let width = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0]))
+            guard width.isFinite, width >= 0 else { throw Stop("ラベルの幅が不正です") }
+            if (attributes[object]?["preferredMaxLayoutWidth"] ?? 0) != cpu.fp[0] {
+                attributes[object,default:[:]]["preferredMaxLayoutWidth"] = cpu.fp[0]
+                requestViewLayout(object)
+                if let parent = attributes[object]?["superview"] { requestViewLayout(parent) }
+            }
         case ("UILabel","setLineBreakMode:"), ("UILabel","setNumberOfLines:"),
              ("UILabel","setAdjustsFontSizeToFitWidth:"), ("UILabel","setMinimumScaleFactor:"),
              ("UILabel","lineBreakMode"), ("UILabel","numberOfLines"),
@@ -2622,6 +2633,20 @@ extension UIKitGuest {
             cpu.x[0] = collection.websiteStore
         case ("WKWebsiteDataStore","nonPersistentDataStore"):
             cpu.x[0] = try make(kind)
+        case ("WKWebsiteDataStore","httpCookieStore"):
+            if let store = attributes[object]?[selector] { cpu.x[0] = store }
+            else {
+                let store = try make("WKHTTPCookieStore")
+                attributes[object,default:[:]][selector] = store
+                cpu.x[0] = store
+            }
+        case ("WKHTTPCookieStore","getAllCookies:"):
+            let empty = try make("NSArray")
+            collection.arrays[empty] = []
+            try enqueueMainCompletion(arg,argument:empty)
+        case ("WKHTTPCookieStore","addObserver:"), ("WKHTTPCookieStore","removeObserver:"):
+            // This read-only guest store can never change or notify an observer.
+            cpu.x[0] = 0
         case ("WKWebsiteDataStore","allWebsiteDataTypes"):
             let set = try make("NSSet")
             collection.arrays[set] = []

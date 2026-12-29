@@ -33,6 +33,25 @@ final class GuestTransactionCompletionTests:XCTestCase {
         XCTAssertEqual(g.cpu.x[0],value)
     }
 
+    func testLayerKeyPathsUpdateBackingViewAndKeepTranslationSeparate() throws {
+        let (g,_) = try guest(), view = try g.make("UIView")
+        g.viewFrames[view] = [10,20,100,60]
+        let layer = try g.backingLayer(view)
+        for (path,amount) in [("opacity",0.72),("shadowOpacity",0.3),("position.y",70.0),
+                              ("transform.translation.x",2.0),("transform.translation.y",-4.5)] {
+            let key = try g.modelText(path)
+            g.cpu.x[3] = key
+            let number = try g.boxedScalar(amount)
+            XCTAssertTrue(try g.layerCall("setValue:forKeyPath:",layer,"CALayer",number))
+            XCTAssertTrue(try g.layerCall("valueForKeyPath:",layer,"CALayer",key))
+            XCTAssertEqual(try XCTUnwrap(g.animationNumber(g.cpu.x[0])),amount,accuracy:1e-6)
+        }
+        XCTAssertEqual(g.viewFrames[view],[10,40,100,60])
+        let alpha = try XCTUnwrap(g.attributes[view]?["alpha"])
+        XCTAssertEqual(Double(bitPattern:UInt64(truncatingIfNeeded:alpha)),0.72,accuracy:1e-6)
+        XCTAssertEqual(Array(g.storedMatrix(layer,"layerMatrix")[12...14]),[2,-4.5,0])
+    }
+
     func testLayerKeyPathsApplyToModelGeometry() throws {
         let (g,_) = try guest()
         let layer = try g.make("CAShapeLayer"), key = try g.make("NSString")

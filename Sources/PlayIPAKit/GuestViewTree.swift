@@ -212,7 +212,9 @@ extension UIKitGuest {
         guard label.text.utf8.count <= 65536, label.fontSize.isFinite,
               (1...160).contains(label.fontSize) else { throw Stop("ラベルの計測上限") }
         if let limit, limit.isNaN { throw Stop("ラベルの幅が不正です") }
-        let available = max(0,limit ?? .infinity) / label.fontSize
+        let preferred = Double(bitPattern:UInt64(truncatingIfNeeded:attributes[id]?["preferredMaxLayoutWidth"] ?? 0))
+        let naturalLimit = label.lines != 1 && preferred > 0 ? preferred : Double.infinity
+        let available = max(0,limit ?? naturalLimit) / label.fontSize
         var width = 0.0, line = 0.0, rows = 1
         for c in label.text {
             if c.isNewline {

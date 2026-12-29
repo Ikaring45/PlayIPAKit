@@ -1638,6 +1638,30 @@ final class UIKitGuest {
         cpu.continuation = collection.arrayMessageEntry
     }
 
+    // Fast forwarding follows ordinary method lookup and dynamic resolution.
+    // The forwarding hook returns a new receiver, never the message result.
+    private func forwardGuestMessage(_ id:Int,_ cls:Int,_ selector:String,_ symbol:String) throws -> Bool {
+        let hook = "forwardingTargetForSelector:"
+        guard selector != hook else { return false }
+        let original = cpu.x[1]
+        cpu.x[1] = 0
+        let entry = try inheritedMethod(cls,hook,isClass:false)
+        let command = cpu.x[1]
+        cpu.x[1] = original
+        guard let entry else { return false }
+        let key = "forward:" + String(id) + ":" + selector
+        guard resolving.count < 12, resolving.insert(key).inserted else { throw Stop("メッセージ転送の循環または深さ上限") }
+        defer { resolving.remove(key) }
+        let sel = try symbol == "_objc_msgSend" ? original : registerSelector(selector)
+        let hookSEL = try command == 0 ? registerSelector(hook) : command
+        let target = try runBlockHelper(entry,id,hookSEL,sel)
+        guard target != 0, target != id else { return false }
+        cpu.x[0] = target
+        cpu.x[1] = sel
+        try dispatch("_objc_msgSend")
+        return true
+    }
+
     func dispatch(_ symbol: String) throws {
         if symbol.hasPrefix("_CFRunLoop"), try sourceCall(symbol) { return }
         if symbol.hasPrefix("_CFSet"), try cfSetCall(symbol) { return }
@@ -3887,6 +3911,7 @@ final class UIKitGuest {
                     cpu.continuation = imp
                     return
                 }
+                if !isClass, let cls = classIDs[kind], try forwardGuestMessage(id,cls,selector,symbol) { return }
                 if kind == "UIColor" && selector.hasSuffix("Color") {
                     cpu.x[0] = try make(selector)
                     namedColors.insert(cpu.x[0])

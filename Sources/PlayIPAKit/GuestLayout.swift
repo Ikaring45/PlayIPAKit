@@ -125,6 +125,7 @@ extension UIKitGuest {
                 attributes[id]?["constraintsDirty"] = 0
                 try callback(id,"updateConstraints")
             }
+            if !isLayer && !constraintsOnly { try layoutEmbeddedNavigation(id) }
             if !constraintsOnly && attributes[id]?["layoutDirty"] == 1 {
                 attributes[id]?["layoutDirty"] = 0
                 if !isLayer { try solveGuestConstraints(id) }

@@ -17,6 +17,11 @@ final class GuestThread {
     var wait:Poll?
     var deadline = -1
     var slices = 0
+    struct MessageBatch {
+        let items:ArraySlice<Int>, selector:Int, argument:Int, link:Int
+    }
+    var messageBatches = [MessageBatch]()
+    var dispatchBlock:UIKitGuest.WorkItem?
 
     init(_ handle:Int,_ number:Int,_ size:Int,_ detached:Bool) {
         self.handle = handle
@@ -72,6 +77,43 @@ extension UIKitGuest {
         cpu.nextThreadTick = cpu.steps
     }
 
+    private func hasWorkerCapacity(_ stack:Int) -> Bool {
+        scheduler.stackBytes <= (48<<20)-stack &&
+        scheduler.workers.count < 128 && scheduler.order.count + (scheduler.active == nil ? 0 : 1) < 32 &&
+        scheduler.serial < 4096
+    }
+
+    private func allocateWorker(_ entry:Int,_ argument:Int,stack:Int,detached:Bool) throws -> GuestThread {
+        let handle = try cpu.reserve(256)
+        try cpu.write(handle,0x54485244,8)
+        scheduler.serial += 1
+        let thread = GuestThread(handle,scheduler.serial,stack,detached)
+        thread.registers.pc = entry
+        thread.registers.x[0] = argument
+        cpu.newStack(thread.base,size:thread.size)
+        scheduler.stackBytes += thread.size
+        scheduler.workers[handle] = thread
+        return thread
+    }
+
+    // Run the selected block immediately. A wait leaves its stack, queue and
+    // return PC on the detached worker until a later scheduler turn.
+    func startDispatchWorker(_ block:WorkItem) throws {
+        let stack = 512<<10
+        guard scheduler.active == nil, block.dispatchBlock, !block.main, block.entry != 0,
+              image.containsInstruction(block.entry) || image.imports[block.entry] != nil else {
+            throw Stop("非同期ブロックを開始できません")
+        }
+        guard hasWorkerCapacity(stack) else { throw Stop("非同期スレッドの上限") }
+        let thread = try allocateWorker(block.entry,block.context,stack:stack,detached:true)
+        thread.dispatchBlock = block
+        if let argument = block.argument { thread.registers.x[1] = argument }
+        if let pair = block.additional { thread.registers.x[2] = pair.0; thread.registers.x[3] = pair.1 }
+        scheduler.order.insert(thread.handle,at:0)
+        scheduleWorker()
+        try runWorker()
+    }
+
     private func createWorker() throws {
         let x = cpu.x
         guard x[0] != 0, image.containsInstruction(x[2]) else {
@@ -80,25 +122,15 @@ extension UIKitGuest {
         }
         guard let options = try? guestThreadAttributes(x[1]) else { cpu.x[0] = 22; return }
         guard (16384...8<<20).contains(options.stack), (0...8<<20).contains(options.guardSize),
-              scheduler.stackBytes <= (48<<20)-options.stack,
-              scheduler.workers.count < 128, scheduler.order.count + (scheduler.active == nil ? 0 : 1) < 32,
-              scheduler.serial < 4096 else {
+              hasWorkerCapacity(options.stack) else {
             cpu.x[0] = 35
             return
         }
         // Validate the output location before publishing any runnable work.
         try cpu.write(x[0],cpu.read(x[0],8),8)
-        let handle = try cpu.reserve(256)
-        try cpu.write(handle,0x54485244,8)
-        scheduler.serial += 1
-        let thread = GuestThread(handle,scheduler.serial,options.stack,options.detached)
-        thread.registers.pc = x[2]
-        thread.registers.x[0] = x[3]
-        cpu.newStack(thread.base,size:thread.size)
-        scheduler.stackBytes += thread.size
-        scheduler.workers[handle] = thread
-        scheduler.order.append(handle)
-        try cpu.write(x[0],handle,8)
+        let thread = try allocateWorker(x[2],x[3],stack:options.stack,detached:options.detached)
+        scheduler.order.append(thread.handle)
+        try cpu.write(x[0],thread.handle,8)
         cpu.x[0] = 0
         scheduleWorker()
     }
@@ -152,16 +184,19 @@ extension UIKitGuest {
             try exchangeWorker(thread)
             scheduler.active = thread
             swiftTasks.active = nil
-            currentQueue = 0
-            currentQueueLabel = "guest.pthread"
+            currentQueue = thread.dispatchBlock?.queue ?? 0
+            currentQueueLabel = thread.dispatchBlock?.label ?? "guest.pthread"
             inBackgroundBlock = true
-            cpu.nextThreadTick = cpu.steps+2048
+            // Ordinary pthreads run in quanta. A dispatch callback keeps its
+            // turn until it returns, parks or explicitly yields.
+            cpu.nextThreadTick = thread.dispatchBlock == nil ? cpu.steps+2048 : Int.max
             thread.slices += 1
             var failure:Error?
             do {
                 try cpu.resume(worker:true,call:dispatch)
                 if cpu.pc == 0 && thread.wait == nil {
                     thread.result = cpu.x[0]
+                    if let block = thread.dispatchBlock { try dispatchCompleted(block) }
                     try finishThreadKeys()
                 }
             } catch { failure = error }

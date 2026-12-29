@@ -18,10 +18,12 @@ extension UIKitGuest {
         var arrays = [Int:[Int]]()
         var multiplicity = [Int:[String:Int]]()
         var arrayMessageEntry = 0
+        var nextArrayMessage = 0
         var weakPointerArrays = [Int:[Int]]()
         var dictionaries = [Int:[String:Int]]()
         var center = 0
         var pendingNotifications = [String:Int]()
+        var deliveredNotifications = [String:Int]()
         var observers = [(target:Int,action:Int,name:String?,sender:Int)]()
         var data = [Int:Data]()
         var files = [String:Data]()
@@ -1796,6 +1798,18 @@ extension UIKitGuest {
              ("NSConditionLock","tryLock"), ("NSConditionLock","tryLockWhenCondition:"),
              ("NSConditionLock","lockBeforeDate:"), ("NSConditionLock","lockWhenCondition:beforeDate:"):
             let expected = selector.contains("WhenCondition")
+            // A worker must yield its own stack instead of executing a main
+            // queue callback with its thread identity and actor context.
+            if scheduler.active != nil, selector == "lock" || selector == "lockWhenCondition:",
+               attributes[object]?["held"] == 1 || (expected && (attributes[object]?["condition"] ?? 0) != arg) {
+                try parkWorker { guest in
+                    guard guest.attributes[object]?["held"] != 1,
+                          !expected || (guest.attributes[object]?["condition"] ?? 0) == arg else { return nil }
+                    guest.attributes[object,default:[:]]["held"] = 1
+                    return 1
+                }
+                break
+            }
             if selector == "lockWhenCondition:", attributes[object]?["held"] != 1,
                (attributes[object]?["condition"] ?? 0) != arg {
                 try cooperateUntilSignalled(object,condition:arg)
@@ -1815,6 +1829,7 @@ extension UIKitGuest {
             guard attributes[object]?["held"] == 1 else { throw Stop("未取得の NSConditionLock") }
             if selector == "unlockWithCondition:" { attributes[object]?["condition"] = arg }
             attributes[object]?["held"] = 0
+            scheduler.needsPoll = true
         case ("NSCondition","wait"), ("NSCondition","signal"), ("NSCondition","broadcast"):
             try foundationCondition(object,selector)
         case ("NSCondition","setName:"), ("NSConditionLock","setName:"), ("NSLock","setName:"), ("NSRecursiveLock","setName:"):
@@ -1908,25 +1923,33 @@ extension UIKitGuest {
         case ("UNUserNotificationCenter","currentNotificationCenter"):
             if notificationCenter == 0 { notificationCenter = try make(kind) }
             cpu.x[0] = notificationCenter
-        case ("UNUserNotificationCenter","removeAllPendingNotificationRequests"),
+        case ("UNUserNotificationCenter","removeAllDeliveredNotifications"),
+             ("UNUserNotificationCenter","removeDeliveredNotificationsWithIdentifiers:"),
+             ("UNUserNotificationCenter","getDeliveredNotificationsWithCompletionHandler:"),
+             ("UNUserNotificationCenter","removeAllPendingNotificationRequests"),
              ("UNUserNotificationCenter","removePendingNotificationRequestsWithIdentifiers:"),
              ("UNUserNotificationCenter","getPendingNotificationRequestsWithCompletionHandler:"):
-            // Only the guest's pending requests. This does not remove delivered
-            // notifications, the delegate, or pending BGTaskScheduler requests.
+            // Snapshot the guest's selected store at the time of the call.
             guard object != 0, object == notificationCenter else { throw Stop("通知センターが不正です") }
-            if selector == "removeAllPendingNotificationRequests" {
-                collection.pendingNotifications.removeAll()
-            } else if selector == "removePendingNotificationRequestsWithIdentifiers:" {
+            let delivered = selector.contains("Delivered")
+            var store = delivered ? collection.deliveredNotifications : collection.pendingNotifications
+            if selector.hasPrefix("removeAll") {
+                store.removeAll()
+            } else if selector.hasPrefix("remove") {
                 guard let ids = collection.arrays[arg], ids.count <= 4096 else {
                     throw Stop("通知の識別子リストが不正です")
                 }
                 let names = try ids.map { try text($0) }
-                for name in names { collection.pendingNotifications[name] = nil }
+                for name in names { store[name] = nil }
             } else {
                 let snapshot = try make("NSArray")
-                collection.arrays[snapshot] = collection.pendingNotifications.sorted { $0.key < $1.key }.map { $0.value }
+                collection.arrays[snapshot] = store.sorted { $0.key < $1.key }.map { $0.value }
                 try enqueueCallback(arg,argument:snapshot)
+                return true
             }
+            if delivered { collection.deliveredNotifications = store }
+            else { collection.pendingNotifications = store }
+            cpu.x[0] = 0
         case ("UILargeContentViewerInteraction","initWithDelegate:"):
             attributes[object,default:[:]]["delegate"] = arg
             cpu.x[0] = object
@@ -2268,7 +2291,7 @@ extension UIKitGuest {
              ("UITabBarController","initWithNibName:bundle:"), ("UICollectionViewController","initWithNibName:bundle:"),
              ("UITableViewController","initWithNibName:bundle:"):
             guard arg == 0 else { throw Stop("名前付きの NIB ファイルは未対応です") }
-            if kind == "UINavigationController" { navigation.stacks[object] = [] }
+            if kind == "UINavigationController" { navigation.stacks[object] = []; invalidateEmbeddedNavigation(object) }
             if second != 0 { attributes[object,default:[:]]["nibBundle"] = second }
             cpu.x[0] = object
         case ("UIApplication","connectedScenes"), ("UIApplication","openSessions"):
@@ -2315,6 +2338,31 @@ extension UIKitGuest {
         case ("UIApplication","statusBarOrientation"), ("UIWindowScene","interfaceOrientation"):
             // The guest renders on a fixed 390 x 844 portrait canvas.
             cpu.x[0] = 1
+        case ("UIApplication","scheduledLocalNotifications"), ("UIApplication","setScheduledLocalNotifications:"),
+             ("UIApplication","scheduleLocalNotification:"), ("UIApplication","cancelLocalNotification:"),
+             ("UIApplication","cancelAllLocalNotifications"):
+            // Session-local pending requests only. Never schedule, deliver
+            // or cancel notifications belonging to the hosting application.
+            var requests = background.localNotifications
+            switch selector {
+            case "scheduledLocalNotifications":
+                let snapshot = try make("NSArray")
+                collection.arrays[snapshot] = requests
+                cpu.x[0] = snapshot
+                return true
+            case "cancelAllLocalNotifications": requests.removeAll()
+            case "cancelLocalNotification:": requests.removeAll { $0 == arg }
+            case "scheduleLocalNotification:": requests.append(arg)
+            default:
+                if arg == 0 { requests.removeAll() }
+                else if let items = collection.arrays[arg] { requests = items }
+                else { throw Stop("ローカル通知の配列が不正です") }
+            }
+            guard requests.count <= 64, requests.allSatisfy({ type($0) == "UILocalNotification" }) else {
+                throw Stop("ローカル通知の形式または件数が未対応です")
+            }
+            background.localNotifications = requests
+            cpu.x[0] = 0
         case ("UIApplication","keyWindow"): cpu.x[0] = visible
         case ("UIApplication","sharedApplication"): cpu.x[0] = application
         case ("UISceneSession","role"): cpu.x[0] = sceneRole
@@ -3358,6 +3406,18 @@ extension UIKitGuest {
                 collection.arrayMessageEntry = entry
             }
             let entry = collection.arrayMessageEntry
+            if let worker = scheduler.active, cpu.atWorkerRoot, !receivers.isEmpty {
+                guard worker.messageBatches.count < 16 else { throw Stop("配列の呼び出し階層上限") }
+                if collection.nextArrayMessage == 0 {
+                    let resume = try cpu.reserve(8)
+                    image.imports[resume] = "playipa.nextArrayMessage"
+                    collection.nextArrayMessage = resume
+                }
+                worker.messageBatches.append(.init(items:receivers[...],selector:arg,
+                                                   argument:hasArgument ? second : 0,link:cpu.x[30]))
+                try resumeArrayMessage()
+                return true
+            }
             for receiver in receivers {
                 try runBlockHelper(entry,receiver,arg,hasArgument ? second : 0)
             }

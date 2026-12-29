@@ -508,6 +508,29 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(g.cpu.x[0],owner)
     }
 
+    func testDeliveredNotificationQueryReturnsAnIndependentSnapshot() throws {
+        let (g,block,result) = try guestRecordingCallback()
+        let kind = "UNUserNotificationCenter"
+        XCTAssertTrue(try g.foundation("currentNotificationCenter",0,kind,0))
+        let center = g.cpu.x[0]
+        let first = try g.make("UNNotification"), second = try g.make("UNNotification")
+        g.collection.deliveredNotifications = ["a":first,"b":second]
+        let pending = try g.make("UNNotificationRequest")
+        g.collection.pendingNotifications = ["a":pending]
+        XCTAssertTrue(try g.foundation("getDeliveredNotificationsWithCompletionHandler:",center,kind,block))
+        let ids = try g.make("NSArray"), name = try g.make("NSString")
+        g.stringValues[name] = "a"
+        g.collection.arrays[ids] = [name]
+        XCTAssertTrue(try g.foundation("removeDeliveredNotificationsWithIdentifiers:",center,kind,ids))
+        XCTAssertEqual(g.collection.deliveredNotifications,["b":second])
+        XCTAssertTrue(try g.foundation("removeAllDeliveredNotifications",center,kind,0))
+        XCTAssertEqual(try g.cpu.read(result,8),0)
+        try g.drainBlocks()
+        XCTAssertEqual(g.collection.arrays[try g.cpu.read(result,8)],[first,second])
+        XCTAssertTrue(g.collection.deliveredNotifications.isEmpty)
+        XCTAssertEqual(g.collection.pendingNotifications,["a":pending])
+    }
+
     func testWeakPointerSlotsSurviveUntilCompaction() throws {
         let g = try guest(), cpu = g.cpu, kind = "NSPointerArray"
         XCTAssertTrue(try g.foundation("weakObjectsPointerArray",0,kind,0))

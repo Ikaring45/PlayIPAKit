@@ -1,6 +1,12 @@
 import Foundation
 
 struct GuestNavigation {
+    static let routedSelectors:Set<String> = [
+        "initWithRootViewController:", "navigationController", "topViewController", "visibleViewController",
+        "pushViewController:animated:", "popViewControllerAnimated:",
+        "presentViewController:animated:completion:", "dismissViewControllerAnimated:completion:",
+        "isBeingPresented", "isBeingDismissed", "presentedViewController", "presentingViewController"
+    ]
     var barProxies = [String:Int]()
     var stacks = [Int:[Int]]()
     var parents = [Int:Int]()
@@ -72,6 +78,17 @@ struct GuestNavigation {
 }
 
 extension UIKitGuest {
+    func routeNavigation(_ id:Int,_ selector:String,_ arg:Int) throws -> Bool {
+        guard let value = try navigation.route(id,selector,arg) else { return false }
+        switch selector {
+        case "initWithRootViewController:", "pushViewController:animated:", "popViewControllerAnimated:":
+            invalidateEmbeddedNavigation(id)
+        default: break
+        }
+        cpu.x[0] = value
+        return true
+    }
+
     // A controller's first view access may occur before it is in a window.
     // Preserve the active guest stack while running the overridden methods.
     func inheritsSuffix(_ kind:String,_ suffix:String) throws -> Bool {
@@ -120,6 +137,7 @@ extension UIKitGuest {
         }
         guard let view = attributes[id]?["view"] else { throw Stop("viewDidLoad の後にビューがありません") }
         navigation.loaded.insert(id)
+        invalidateEmbeddedNavigation(id)
         return view
     }
 
@@ -135,11 +153,16 @@ extension UIKitGuest {
                 navigation.presenting.subtract(arriving)
                 navigation.dismissing.subtract(leaving)
             }
-            if previous == next { return }
+            if previous == next {
+                try loadEmbeddedTops(in:next)
+                if try navigation.front(root) == next { return }
+                continue
+            }
             if previous != 0 { try invoke(previous,"viewWillDisappear:",1,optional:true) }
             _ = try loadControllerView(next)
             navigation.current = next
             try invoke(next,"viewWillAppear:",1,optional:true)
+            try loadEmbeddedTops(in:next)
             if previous != 0 { try invoke(previous,"viewDidDisappear:",1,optional:true) }
             try invoke(next,"viewDidAppear:",1,optional:true)
         }
@@ -155,6 +178,7 @@ extension UIKitGuest {
             switch selector {
             case "initWithNavigationBarClass:toolbarClass:":
                 navigation.stacks[id] = []
+                invalidateEmbeddedNavigation(id)
                 attributes[id,default:[:]]["navigationBarClass"] = arg
                 attributes[id,default:[:]]["toolbarClass"] = cpu.x[3]
                 cpu.x[0] = id
@@ -188,6 +212,7 @@ extension UIKitGuest {
                 for previous in navigation.stacks[id] ?? [] { navigation.parents[previous] = nil }
                 for ref in items { navigation.parents[ref] = id }
                 navigation.stacks[id] = items
+                invalidateEmbeddedNavigation(id)
             default: return try controllerMessage(selector,id,kind,arg)
             }
             return true
@@ -300,7 +325,24 @@ extension UIKitGuest {
     }
 
     private func controllerMessage(_ selector:String,_ id:Int,_ kind:String,_ arg:Int) throws -> Bool {
-        if kind.hasSuffix("Controller"), try containment(selector,id,arg) { return true }
+        if kind.hasSuffix("Controller") {
+            if try containment(selector,id,arg) { return true }
+            switch selector {
+            case "setNeedsStatusBarAppearanceUpdate", "setNeedsUpdateOfHomeIndicatorAutoHidden",
+                 "setNeedsUpdateOfScreenEdgesDeferringSystemGestures":
+                // System chrome stays outside the guest canvas. Invalidate
+                // the loaded controller's layout without changing host UI.
+                if let view = attributes[id]?["view"] { attributes[view,default:[:]]["layoutDirty"] = 1 }
+                cpu.x[0] = 0
+                return true
+            case "prefersStatusBarHidden","prefersHomeIndicatorAutoHidden","preferredStatusBarStyle",
+                 "preferredStatusBarUpdateAnimation","preferredScreenEdgesDeferringSystemGestures",
+                 "childViewControllerForStatusBarStyle","childViewControllerForStatusBarHidden":
+                cpu.x[0] = 0
+                return true
+            default: break
+            }
+        }
         let item = kind == "UINavigationItem", bar = kind == "UIBarButtonItem"
         func navigationItem() throws -> Int {
             if let current = attributes[id]?["navigationItem"] { return current }
@@ -321,6 +363,7 @@ extension UIKitGuest {
         case "isViewLoaded": cpu.x[0] = (attributes[id]?["view"] ?? 0) == 0 ? 0 : 1
         case "setView:":
             attributes[id,default:[:]]["view"] = arg == 0 ? nil : arg
+            invalidateEmbeddedNavigation(id)
             if arg == 0 { navigation.loaded.remove(id) }
             else { try fitRootView(id) }
         case "setEdgesForExtendedLayout:": attributes[id,default:[:]]["edgesForExtendedLayout"] = arg & 15

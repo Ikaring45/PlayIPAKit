@@ -16,6 +16,7 @@ extension UIKitGuest {
         // They neither schedule work nor extend the host process's runtime.
         // Requested interval only. The guest cannot wake its host.
         var minimumFetchInterval = Double.greatestFiniteMagnitude
+        var localNotifications = [Int]()
         var nextAssertion = 1
         var assertions = [Int:Int]()
         var scheduler = 0

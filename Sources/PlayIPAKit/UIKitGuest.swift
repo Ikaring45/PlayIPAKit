@@ -304,12 +304,14 @@ final class UIKitGuest {
         blockCounts[copy] = 1
         return (entry,copy)
     }
-    private struct WorkItem {
+    struct WorkItem {
+        let dispatchBlock:Bool
         let entry:Int, context:Int, main:Bool, label:String
         let group:Int?, argument:Int?, queue:Int, releaseAfterCall:Bool
         let additional:(Int,Int)?
         init(_ entry:Int,_ context:Int,_ main:Bool,_ label:String,_ group:Int?,_ argument:Int?,_ queue:Int,
-             releaseAfterCall:Bool = false, additional:(Int,Int)? = nil) {
+             releaseAfterCall:Bool = false, additional:(Int,Int)? = nil, dispatchBlock:Bool = false) {
+            self.dispatchBlock = dispatchBlock
             self.additional = additional
             self.entry = entry; self.context = context; self.main = main; self.label = label
             self.group = group; self.argument = argument; self.queue = queue
@@ -328,6 +330,46 @@ final class UIKitGuest {
         pendingBlocks.append(.init(0,job.handle,main,label,nil,nil,queue))
     }
     private var pendingBlocks = [WorkItem]()
+    // A suspended asynchronous block still occupies each serial queue on
+    // its target chain. Work on unrelated queues can continue normally.
+    private var occupiedDispatchQueues = Set<Int>()
+    private func dispatchPath(_ queue:Int) -> [Int]? {
+        var path = [Int](), ref = queue
+        while ref != 0 {
+            guard path.count < 32, !path.contains(ref) else { return nil }
+            path.append(ref)
+            ref = attributes[ref]?["target"] ?? 0
+        }
+        return path
+    }
+    private func availableDispatch(_ item:WorkItem) -> Bool {
+        if occupiedDispatchQueues.isEmpty { return true }
+        guard let path = dispatchPath(item.queue) else { return false }
+        return !path.contains(where:occupiedDispatchQueues.contains)
+    }
+    private var hasRunnableBlocks:Bool {
+        !pendingBlocks.isEmpty && (occupiedDispatchQueues.isEmpty || pendingBlocks.contains(where:availableDispatch))
+    }
+    private func startBackgroundBlock(_ block:WorkItem) throws -> Bool {
+        guard block.dispatchBlock, !block.main, launchUI.active, scheduler.active == nil else { return false }
+        guard let path = dispatchPath(block.queue) else { throw Stop("キュー参照の循環または深さ上限") }
+        if path.contains(where:{ image.imports[$0] == "__dispatch_main_q" }) { return false }
+        let lanes = path.filter { !queueIsConcurrent($0) }
+        occupiedDispatchQueues.formUnion(lanes)
+        do { try startDispatchWorker(block) }
+        catch {
+            occupiedDispatchQueues.subtract(lanes)
+            throw error
+        }
+        return true
+    }
+    func dispatchCompleted(_ block:WorkItem) throws {
+        if block.releaseAfterCall { try releaseCopiedBlock(block.context) }
+        if let group = block.group { try leaveGroup(group) }
+        if let path = dispatchPath(block.queue) {
+            occupiedDispatchQueues.subtract(path.filter { !queueIsConcurrent($0) })
+        }
+    }
     var animationsEnabled = true
     var animationDuration = 0.0
     func enqueueAnimationCompletion(_ handler:Int) throws {
@@ -355,12 +397,12 @@ final class UIKitGuest {
               let deadline = state["deadline"] else { return false }
         return deadline <= tick
     }
-    private var needsNextFrame:Bool { !pendingBlocks.isEmpty || hasTimedWork }
+    private var needsNextFrame:Bool { hasRunnableBlocks || hasTimedWork }
     var hasTimedWork:Bool { !deniedTasks.isEmpty || workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
     func workIsDue(now:Double) -> Bool {
         let tick = scheduler.now
         if !deniedTasks.isEmpty && (tick >= denialDeadline || deniedTasks.contains { attributes[$0.context]?["state"] == 2 }) { return true }
-        return !pendingBlocks.isEmpty || workerDue(by:tick) || delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
+        return hasRunnableBlocks || workerDue(by:tick) || delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
             timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] && $0.deadline <= now }
     }
     func dueWork(now:Int) throws {
@@ -488,13 +530,19 @@ final class UIKitGuest {
         defer { cpu.x = registers; cpu.fp = fp; cpu.fpHigh = high }
         var index = 0, allowTask = true
         while !pendingBlocks.isEmpty {
-            guard index < 256 else { throw Stop("非同期処理の上限") }
+            // An active scene can resume the queue after an appearance or a
+            // frame. Do not starve those events when blocks submit more work.
+            if index >= 256 {
+                if launchUI.active || (appMain && visible != 0) { break }
+                throw Stop("非同期処理の上限")
+            }
             // Offer a generic Swift executor a turn between dispatch callbacks.
             // Jobs for MainActor stay in FIFO order with the main queue.
             let position = allowTask ? pendingBlocks.firstIndex {
-                !$0.main && $0.entry == 0 && swiftTasks.jobs[$0.context] != nil
+                !$0.main && $0.entry == 0 && swiftTasks.jobs[$0.context] != nil && availableDispatch($0)
             } : nil
-            let block = pendingBlocks.remove(at:position ?? 0)
+            guard let selected = position ?? pendingBlocks.firstIndex(where:availableDispatch) else { break }
+            let block = pendingBlocks.remove(at:selected)
             allowTask = block.entry != 0 || swiftTasks.jobs[block.context] == nil
             index += 1
             if let monitor = pathUpdates.removeValue(forKey:block.context),
@@ -513,6 +561,7 @@ final class UIKitGuest {
                 cpu.x[2] = attributes[block.context]?["reachInfo"] ?? 0
             }
             do {
+                if try startBackgroundBlock(block) { continue }
                 if block.entry == 0 && swiftTasks.jobs[block.context] != nil {
                     try runSwiftJob(block.context)
                 } else if block.entry == 0 && type(block.context) == "NSURLSessionDataTask" {
@@ -573,6 +622,7 @@ final class UIKitGuest {
             (cpu.zero,cpu.negative,cpu.carry,cpu.overflow) = flags
         }
         func runnable(_ item:WorkItem) -> Bool {
+            guard availableDispatch(item) else { return false }
             if item.main { return !waitingOnMain }
             if item.queue == 0 { return !waitingQueues.contains(-2) }
             var queue = item.queue
@@ -612,6 +662,7 @@ final class UIKitGuest {
                 cpu.x[2] = attributes[item.context]?["reachInfo"] ?? 0
             }
             do {
+                if try startBackgroundBlock(item) { continue }
                 if item.entry == 0 && swiftTasks.jobs[item.context] != nil {
                     try runSwiftJob(item.context)
                 } else if item.entry == 0 && type(item.context) == "NSURLSessionDataTask" {
@@ -965,7 +1016,10 @@ final class UIKitGuest {
         if try externalCategory(base,selector,isClass:classMessage) != nil { return true }
         if !classMessage {
             if base == "UNNotificationSettings", Self.guestNotificationSettings[selector] != nil { return true }
-            if base == "UNUserNotificationCenter", selector == "getNotificationSettingsWithCompletionHandler:" { return true }
+            if base == "UNUserNotificationCenter", ["getNotificationSettingsWithCompletionHandler:",
+                "getDeliveredNotificationsWithCompletionHandler:", "getPendingNotificationRequestsWithCompletionHandler:",
+                "removeAllDeliveredNotifications", "removeAllPendingNotificationRequests",
+                "removeDeliveredNotificationsWithIdentifiers:", "removePendingNotificationRequestsWithIdentifiers:"].contains(selector) { return true }
             if ["NSDictionary","NSMutableDictionary"].contains(base), selector == "keysSortedByValueUsingSelector:" { return true }
         }
         if type(id) == "NSNumber", instance || image.imports[id] == nil {
@@ -1389,7 +1443,31 @@ final class UIKitGuest {
 
     static let swiftQueueAsync = "_$sSo17OS_dispatch_queueC8DispatchE5async5group3qos5flags7executeySo0a1_b1_F0CSg_AC0D3QoSVAC0D13WorkItemFlagsVyyXBtF"
 
+    // Use a guest return address between receivers. A group wait in an
+    // element method can then park its worker without suspending a Swift loop.
+    func resumeArrayMessage() throws {
+        guard cpu.atWorkerRoot, let worker = scheduler.active,
+              let batch = worker.messageBatches.popLast(), let receiver = batch.items.first
+        else { throw Stop("配列の再開位置が不正です") }
+        cpu.x[0] = receiver
+        cpu.x[1] = batch.selector
+        cpu.x[2] = batch.argument
+        if batch.items.count == 1 {
+            cpu.x[30] = batch.link
+        } else {
+            worker.messageBatches.append(.init(items:batch.items.dropFirst(),selector:batch.selector,
+                                               argument:batch.argument,link:batch.link))
+            cpu.x[30] = collection.nextArrayMessage
+        }
+        cpu.continuation = collection.arrayMessageEntry
+    }
+
     func dispatch(_ symbol: String) throws {
+        if symbol == "playipa.nextArrayMessage" {
+            guard cpu.pc == collection.nextArrayMessage else { throw Stop("配列の戻り先が不正です") }
+            try resumeArrayMessage()
+            return
+        }
         if symbol.hasPrefix("_CATransform3D"), try transform3DCall(symbol) { return }
         if symbol.hasPrefix("_sqlite3_") {
             try sql.call(String(symbol.dropFirst(9)),cpu)
@@ -1803,6 +1881,8 @@ final class UIKitGuest {
                     cpu.x[0] = 0
                     return
                 }
+                if type(parent) == "UINavigationController" || type(parent) == "UIViewController",
+                   try routeNavigation(object,selector,arg) { return }
                 if parent != 0, try foundation(selector,object,type(parent),arg) { return }
                 if type(parent) == "NSObject", classes[current] != nil,
                    selector == "copy" || selector == "mutableCopy" {
@@ -2411,7 +2491,7 @@ final class UIKitGuest {
             queues[queue] = label
             cpu.x[0] = queue
         case "_dispatch_set_target_queue":
-            guard queues[id] != nil, id != cpu.x[1] else { throw Stop("キュー参照不正") }
+            guard queues[id] != nil, id != cpu.x[1], !occupiedDispatchQueues.contains(id) else { throw Stop("キュー参照不正") }
             attributes[id,default:[:]]["target"] = cpu.x[1]
         case "_dispatch_source_create":
             let timer = image.imports[id] == "__dispatch_source_type_timer"
@@ -2504,7 +2584,7 @@ final class UIKitGuest {
             let member = symbol == "_dispatch_group_async" || (swift && grouped)
             let item = WorkItem(entry,copy,image.imports[queue] == "__dispatch_main_q",
                                  queues[queue] ?? "com.apple.main-thread",member ? id : nil,nil,queue,
-                                 releaseAfterCall:swift)
+                                 releaseAfterCall:swift,dispatchBlock:!swift)
             if member { groups[id,default:0] += 1 }
             if symbol == "_dispatch_group_notify", groups[id] != 0 {
                 notifications[id,default:[]].append(item)
@@ -3231,9 +3311,11 @@ final class UIKitGuest {
                     return
                 }
             }
-            // An app delegate may create the window lazily. Give a custom
-            // getter or setter its normal dispatch before the UIKit fallback.
-            if selector == "window" || selector == "view" || selector == "setWindow:",
+            // App delegates and coordinators often implement navigation
+            // accessors even when the receiver is not a UIKit controller.
+            if selector == "window" || selector == "view" || selector == "setWindow:" ||
+               selector == "rootViewController" || selector == "setRootViewController:" ||
+               GuestNavigation.routedSelectors.contains(selector),
                classes[id] == nil, let cls = classIDs[kind],
                let entry = try inheritedMethod(cls,selector,isClass:false) {
                 cpu.continuation = entry
@@ -3248,7 +3330,7 @@ final class UIKitGuest {
                 }
                 if try foundation(selector,id,"CALayer",arg) { return }
             }
-            if let value = try navigation.route(id,selector,arg) { cpu.x[0] = value; return }
+            if try routeNavigation(id,selector,arg) { return }
             switch selector {
             case "conformsToProtocol:": cpu.x[0] = try conforms(id,to:arg) ? 1 : 0
             case "instancesRespondToSelector:": cpu.x[0] = try responds(id,arg,instance:true) ? 1 : 0

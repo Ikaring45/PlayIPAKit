@@ -17,6 +17,29 @@ final class GuestPathTests: XCTestCase {
         g.cpu.fp.prefix(count).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
     }
 
+    func testRoundedCornerMaskUsesGeneralAndFloatingRegisters() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let cls = try g.make("UIBezierPath")
+        let name = "bezierPathWithRoundedRect:byRoundingCorners:cornerRadii:"
+        for mask in Array(0...15) + [-1] {
+            let path = try call(g,name,cls,mask,[10,20,80,60,8,4])
+            let items = try XCTUnwrap(g.paths.elements[path])
+            let ends = items.compactMap { element -> CGPoint? in
+                if case let .cubic(_,_,p) = element { return p }
+                return nil
+            }
+            var expected:[CGPoint] = []
+            if mask & 8 != 0 { expected.append(CGPoint(x:82,y:80)) }
+            if mask & 4 != 0 { expected.append(CGPoint(x:10,y:76)) }
+            if mask & 1 != 0 { expected.append(CGPoint(x:18,y:20)) }
+            if mask & 2 != 0 { expected.append(CGPoint(x:90,y:24)) }
+            XCTAssertEqual(ends,expected)
+            try call(g,"bounds",path)
+            XCTAssertEqual(output(g,4),[10,20,80,60])
+        }
+        XCTAssertThrowsError(try call(g,name,cls,1,[0,0,16,16,-1,5]))
+    }
+
     func testCurveArgumentOrderBoundsAndStableCGPath() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let b = try call(g,"bezierPath",g.make("UIBezierPath"))

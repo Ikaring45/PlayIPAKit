@@ -118,7 +118,7 @@ extension UIKitGuest {
         try pathEdit(id,[.close])
     }
 
-    private func pathBox(_ rounded:Bool,_ oval:Bool = false) throws -> [GuestPathElement] {
+    private func pathBox(_ rounded:Bool,_ oval:Bool = false,corners:Int = 15) throws -> [GuestPathElement] {
         let x = pathNumber(0), y = pathNumber(1), w = pathNumber(2), h = pathNumber(3)
         let rx = oval ? w/2 : rounded ? pathNumber(4) : 0
         let ry = oval ? h/2 : rounded ? pathNumber(5) : 0
@@ -126,20 +126,23 @@ extension UIKitGuest {
               w >= 0, h >= 0, rx >= 0, ry >= 0 else { throw Stop("パスの矩形が不正です") }
         let a = min(rx,w/2), b = min(ry,h/2)
         func p(_ x:Double,_ y:Double) -> CGPoint { CGPoint(x:x,y:y) }
-        if a == 0 || b == 0 {
+        if a == 0 || b == 0 || corners & 15 == 0 {
             return [.move(p(x,y)),.line(p(x+w,y)),.line(p(x+w,y+h)),.line(p(x,y+h)),.close]
         }
         // Cubic approximation of a quarter ellipse.
         let dx = a*0.5522847498307936, dy = b*0.5522847498307936
-        var result:[GuestPathElement] = [.move(p(x+w,y+b))]
-        if h > 2*b { result.append(.line(p(x+w,y+h-b))) }
-        result.append(.cubic(p(x+w,y+h-b+dy),p(x+w-a+dx,y+h),p(x+w-a,y+h)))
-        if w > 2*a { result.append(.line(p(x+a,y+h))) }
-        result.append(.cubic(p(x+a-dx,y+h),p(x,y+h-b+dy),p(x,y+h-b)))
-        if h > 2*b { result.append(.line(p(x,y+b))) }
-        result.append(.cubic(p(x,y+b-dy),p(x+a-dx,y),p(x+a,y)))
-        if w > 2*a { result.append(.line(p(x+w-a,y))) }
-        result.append(.cubic(p(x+w-a+dx,y),p(x+w,y+b-dy),p(x+w,y+b)))
+        // UIRectCorner order is top-left, top-right, bottom-left, bottom-right.
+        let tl = corners & 1 != 0, tr = corners & 2 != 0
+        let bl = corners & 4 != 0, br = corners & 8 != 0
+        var result:[GuestPathElement] = [.move(p(x+w,y+(tr ? b : 0)))]
+        if !tr || !br || h > 2*b { result.append(.line(p(x+w,y+h-(br ? b : 0)))) }
+        if br { result.append(.cubic(p(x+w,y+h-b+dy),p(x+w-a+dx,y+h),p(x+w-a,y+h))) }
+        if !br || !bl || w > 2*a { result.append(.line(p(x+(bl ? a : 0),y+h))) }
+        if bl { result.append(.cubic(p(x+a-dx,y+h),p(x,y+h-b+dy),p(x,y+h-b))) }
+        if !bl || !tl || h > 2*b { result.append(.line(p(x,y+(tl ? b : 0)))) }
+        if tl { result.append(.cubic(p(x,y+b-dy),p(x+a-dx,y),p(x+a,y))) }
+        if !tl || !tr || w > 2*a { result.append(.line(p(x+w-(tr ? a : 0),y))) }
+        if tr { result.append(.cubic(p(x+w-a+dx,y),p(x+w,y+b-dy),p(x+w,y+b))) }
         result.append(.close)
         return result
     }
@@ -278,6 +281,8 @@ extension UIKitGuest {
     func bezierCall(_ selector:String,_ id:Int,_ arg:Int) throws -> Bool {
         switch selector {
         case "bezierPath": cpu.x[0] = try newPath("UIBezierPath",[])
+        case "bezierPathWithRoundedRect:byRoundingCorners:cornerRadii:":
+            cpu.x[0] = try newPath("UIBezierPath",pathBox(true,corners:arg))
         case "bezierPathWithRect:","bezierPathWithOvalInRect:","bezierPathWithRoundedRect:cornerRadius:":
             if selector.contains("Rounded") { cpu.fp[5] = cpu.fp[4] }
             cpu.x[0] = try newPath("UIBezierPath",pathBox(selector.contains("Rounded"),selector.contains("Oval")))

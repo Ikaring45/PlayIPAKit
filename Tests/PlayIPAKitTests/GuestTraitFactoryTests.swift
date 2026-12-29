@@ -35,6 +35,25 @@ final class GuestTraitFactoryTests:XCTestCase {
         XCTAssertEqual(try send(g,last,"verticalSizeClass"),2)
         XCTAssertEqual(try send(g,combined,"horizontalSizeClass"),2)
     }
+    func testForceTouchLevelAndWeightUseIndependentDefaultsAndMergeOrder() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let cls = try g.make("UITraitCollection")
+        let current = try send(g,cls,"currentTraitCollection")
+        XCTAssertEqual(try send(g,current,"forceTouchCapability"),1)
+        let force = try send(g,cls,"traitCollectionWithForceTouchCapability:",2)
+        let level = try send(g,cls,"traitCollectionWithUserInterfaceLevel:",1)
+        let weight = try send(g,cls,"traitCollectionWithLegibilityWeight:",1)
+        XCTAssertEqual(try send(g,level,"forceTouchCapability"),0)
+        XCTAssertEqual(try send(g,force,"legibilityWeight"),-1)
+        let list = try g.make("NSArray")
+        g.collection.arrays[list] = [current,force,level,weight]
+        let merged = try send(g,cls,"traitCollectionWithTraitsFromCollections:",list)
+        XCTAssertEqual(try send(g,merged,"forceTouchCapability"),2)
+        XCTAssertEqual(try send(g,merged,"userInterfaceLevel"),1)
+        XCTAssertEqual(try send(g,merged,"legibilityWeight"),1)
+        XCTAssertThrowsError(try send(g,cls,"traitCollectionWithForceTouchCapability:",3))
+    }
+
     func testRejectsInvalidSizeClassesAndMixedLists() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let factory = try g.make("UITraitCollection"), list = try g.make("NSArray")

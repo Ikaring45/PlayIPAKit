@@ -228,10 +228,12 @@ extension UIKitGuest {
     private static let screenTraits = [
         "horizontalSizeClass":1, "verticalSizeClass":2, "userInterfaceIdiom":1,
         "userInterfaceStyle":1, "layoutDirection":0, "accessibilityContrast":0,
-        "displayGamut":1, "displayScale":Int(Double(3).bitPattern)
+        "displayGamut":1, "displayScale":Int(Double(3).bitPattern),
+        "forceTouchCapability":1, "legibilityWeight":0, "userInterfaceLevel":0
     ]
     private static let unspecifiedTraits = [
-        "userInterfaceIdiom":-1, "layoutDirection":-1, "accessibilityContrast":-1, "displayGamut":-1
+        "userInterfaceIdiom":-1, "layoutDirection":-1, "accessibilityContrast":-1, "displayGamut":-1,
+        "legibilityWeight":-1, "userInterfaceLevel":-1
     ]
 
     private func removeGuestCacheCost(_ cache:Int,_ key:String) {
@@ -3027,6 +3029,9 @@ extension UIKitGuest {
              ("UITraitCollection","traitCollectionWithVerticalSizeClass:"),
              ("UITraitCollection","traitCollectionWithUserInterfaceStyle:"),
              ("UITraitCollection","traitCollectionWithUserInterfaceIdiom:"),
+             ("UITraitCollection","traitCollectionWithForceTouchCapability:"),
+             ("UITraitCollection","traitCollectionWithLegibilityWeight:"),
+             ("UITraitCollection","traitCollectionWithUserInterfaceLevel:"),
              ("UITraitCollection","traitCollectionWithDisplayGamut:"),
              ("UITraitCollection","traitCollectionWithDisplayScale:"),
              ("UITraitCollection","traitCollectionWithLayoutDirection:"),
@@ -3044,7 +3049,9 @@ extension UIKitGuest {
                 guard arg != 0 else { throw Stop("文字サイズ設定が空です") }
             case "userInterfaceIdiom":
                 guard (-1...6).contains(arg) else { throw Stop("不正な端末種別") }
-            case "layoutDirection","accessibilityContrast","displayGamut":
+            case "legibilityWeight","userInterfaceLevel","layoutDirection","accessibilityContrast":
+                guard (-1...1).contains(arg) else { throw Stop("不正な表示特性") }
+            case "displayGamut":
                 guard (-1...2).contains(arg) else { throw Stop("不正な表示特性") }
             default:
                 guard (0...2).contains(arg) else { throw Stop("不正な表示特性") }
@@ -3076,6 +3083,8 @@ extension UIKitGuest {
             cpu.x[0] = traits
         case ("UITraitCollection","userInterfaceStyle"), ("UITraitCollection","userInterfaceIdiom"),
              ("UITraitCollection","horizontalSizeClass"), ("UITraitCollection","verticalSizeClass"),
+             ("UITraitCollection","forceTouchCapability"), ("UITraitCollection","userInterfaceLevel"),
+             ("UITraitCollection","legibilityWeight"),
              ("UITraitCollection","displayGamut"), ("UITraitCollection","displayScale"),
              ("UITraitCollection","layoutDirection"), ("UITraitCollection","accessibilityContrast"):
             let fields = attributes[object] ?? [:]

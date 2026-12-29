@@ -4,20 +4,22 @@ Swift Playgrounds で IPA を追加し、保存したコピーから ARM64 命�
 
 ## IPA自身の表示を確認する実験版
 
-0.31.0-beta.2 はゲストの描画処理を検証する開発版です。0.30.0 の公開動画検索、WebView による一覧、代替のホーム画面は含みません。通常版は [0.30.0](https://github.com/Ikaring45/PlayIPAKit/releases/tag/0.30.0) を使用してください。
+0.31.0-beta.3 はゲストの描画処理を検証する開発版です。0.30.0 の公開動画検索、WebView による一覧、代替のホーム画面は含みません。通常版は [0.30.0](https://github.com/Ikaring45/PlayIPAKit/releases/tag/0.30.0) を使用してください。
 
 YouTube の IPA を選んだ場合は、地球儀から「YouTubeの通信先を入力」を選び、ホストを確認します。「POSTも許可」を有効にして「許可して実行」を押すと、指定したホストにゲスト自身が通信できます。信頼できる IPA だけに許可してください。未ログインのホームには動画が含まれない場合があります。アプリの起動途中で未対応の処理があると、直前の画面と停止理由を表示します。YouTube 本来の動画一覧と再生、iPad 実機での動作は未確認です。
 
+未ログインでも実行できます。ホームの応答に検索欄や案内文だけが含まれることがあります。受信したデータは IPA 自身が処理し、ゲストのビューが描画した内容だけを表示します。処理が途中で止まると、検索欄などの文字列を作成済みでも画面には反映されないことがあります。
+
 ## iPad で試す
 
-1. [リリース](https://github.com/Ikaring45/PlayIPAKit/releases/tag/0.31.0-beta.2)から PlayIPA.swiftpm.zip と [Trail.ipa](https://github.com/Ikaring45/PlayIPAKit/releases/download/0.30.0/Trail.ipa) を「ファイル」に保存します。
+1. [リリース](https://github.com/Ikaring45/PlayIPAKit/releases/tag/0.31.0-beta.3)から PlayIPA.swiftpm.zip と [Trail.ipa](https://github.com/Ikaring45/PlayIPAKit/releases/download/0.30.0/Trail.ipa) を「ファイル」に保存します。
 2. ZIP だけを展開し、PlayIPA.swiftpm を Swift Playgrounds で開きます。初回は GitHub から依存関係を取得します。
 3. プロジェクトを実行し、「IPAを追加」で Trail.ipa を選びます。一覧で「実行」を押してください。
 4. 「Explore」→「Local train」→「Reservation」で予約画面に進みます。「Book」と「Cancel」で状態を切り替えた後、「‹ 戻る」を3回押すと最初の画面に戻ります。閉じるとゲストの状態は破棄されます。保存コピーの削除は一覧の左スワイプで行います。
 
 ## 既存の App への追加
 
-Swift パッケージの URL に次の値を指定し、バージョン 0.31.0-beta.2 を完全一致で選択してください。
+Swift パッケージの URL に次の値を指定し、バージョン 0.31.0-beta.3 を完全一致で選択してください。
 
     https://github.com/Ikaring45/PlayIPAKit.git
 

@@ -38,6 +38,30 @@ final class GuestPairLongTests:XCTestCase {
         XCTAssertEqual(cpu.fpHigh[0],0)
     }
 
+    func testWideningVectorAddSelectsHalvesAndSupportsAliasing() throws {
+        var bytes = Data(count:32)
+        for var op:UInt32 in [0x6ea20001,0x0ea20003,0x6ea21000,0xd65f03c0] {
+            withUnsafeBytes(of:&op) { bytes.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(bytes)), cpu = g.cpu
+        g.image.segments.append((4096,32,16))
+        cpu.fp[0] = -1
+        cpu.fpHigh[0] = 0x00000002ffffffff
+        cpu.fp[2] = 0x00000007fffffffe
+        cpu.fpHigh[2] = 0x0000000300000001
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[1],0x100000000)
+        XCTAssertEqual(cpu.fpHigh[1],5)
+        XCTAssertEqual(cpu.fp[3],-3)
+        XCTAssertEqual(cpu.fpHigh[3],6)
+        XCTAssertEqual(cpu.fp[0],0)
+        XCTAssertEqual(cpu.fpHigh[0],0x300000002)
+        let bytesAdded = try run(0x0e200000,-1,0)
+        XCTAssertEqual(bytesAdded.fp[0],Int(bitPattern:0xfffefffefffefffe))
+        XCTAssertEqual(bytesAdded.fpHigh[0],bytesAdded.fp[0])
+        XCTAssertThrowsError(try run(0x6ee00000,0,0))
+    }
+
     func testUnsignedWidenPairsAndAliasedRegister() throws {
         let x = try run(0x6e202800,-1,0x0807060504030201)
         XCTAssertEqual(x.fp[0],0x01fe01fe01fe01fe)

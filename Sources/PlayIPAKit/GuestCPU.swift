@@ -1042,6 +1042,27 @@ final class GuestCPU {
                 }
                 fp[d] = result & laneMask
                 fpHigh[d] = 0
+            case _ where op & 0x9f20ec00 == 0x0e200000:
+                // S/UADDL and S/UADDW. Q selects the input half. Both
+                // forms produce a full 128-bit result even when Q is clear.
+                let size = (op >> 22) & 3
+                guard size < 3 else { throw Stop("不正な拡張加算の要素幅") }
+                let bits = 8 << size, outBits = bits*2
+                let upper = op & 0x40000000 != 0, wide = op & 0x1000 != 0
+                let unsigned = op & 0x20000000 != 0
+                let mask = (1 << bits) - 1, outMask = outBits == 64 ? -1 : (1 << outBits) - 1
+                let a = upper ? fpHigh[n] : fp[n], b = upper ? fpHigh[m] : fp[m]
+                var lo = 0, hi = 0
+                for i in 0..<(64/bits) {
+                    let offset = i*outBits, shift = offset%64
+                    let x = (a >> (i*bits)) & mask, y = (b >> (i*bits)) & mask
+                    let lhs = wide ? (offset < 64 ? fp[n] : fpHigh[n]) >> shift : (unsigned ? x : signed(x,bits))
+                    let value = (lhs &+ (unsigned ? y : signed(y,bits))) & outMask
+                    if offset < 64 { lo |= value << shift }
+                    else { hi |= value << shift }
+                }
+                fp[d] = lo
+                fpHigh[d] = hi
             case _ where op & 0x9f3fbc00 == 0x0e202800:
                 // SADDLP/UADDLP and SADALP/UADALP. Widen each pair before
                 // addition; accumulation wraps independently in the new lane.

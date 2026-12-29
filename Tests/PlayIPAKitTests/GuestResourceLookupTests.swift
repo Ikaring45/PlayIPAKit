@@ -31,6 +31,38 @@ final class GuestResourceLookupTests: XCTestCase {
         XCTAssertEqual(files,["/Tile.png":icon,"/Art/Tile.png":icon,"Kit.bundle/Art/Tile.png":icon,"/"+deep:icon])
     }
 
+    func testGuestJSONDecodingPreservesTypesAndReportsMalformedInput() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let data = try g.make("NSData"), slot = try cpu.reserve(8)
+        func decode(_ source:String,options:Int = 0) throws -> Int {
+            g.collection.data[data] = Data(source.utf8)
+            cpu.x[3] = options
+            cpu.x[4] = slot
+            let handled = try g.foundation("JSONObjectWithData:options:error:",0,"NSJSONSerialization",data)
+            XCTAssertTrue(handled)
+            return cpu.x[0]
+        }
+        let root = try decode(#"{"list":[null,true,2.5,"abc",null],"blank":{}}"#,options:3)
+        XCTAssertEqual(g.type(root),"NSMutableDictionary")
+        let list = try XCTUnwrap(g.collection.dictionaries[root]?["slist"])
+        XCTAssertEqual(g.type(list),"NSMutableArray")
+        let values = try XCTUnwrap(g.collection.arrays[list])
+        guard values.count == 5 else { return XCTFail("incorrect number of values") }
+        XCTAssertEqual(g.type(values[0]),"NSNull")
+        XCTAssertEqual(values[0],values[4])
+        XCTAssertEqual(g.attributes[values[1]]?["boolean"],1)
+        XCTAssertEqual(g.collection.floating[values[2]],2.5)
+        XCTAssertEqual(g.type(values[3]),"NSMutableString")
+        XCTAssertEqual(try g.text(values[3]),"abc")
+        XCTAssertEqual(try decode("null",options:4),values[0])
+        XCTAssertEqual(try cpu.read(slot,8),0)
+        XCTAssertEqual(try decode("{"),0)
+        let error = try cpu.read(slot,8)
+        XCTAssertEqual(g.type(error),"NSError")
+        XCTAssertEqual(g.attributes[error]?["code"],3840)
+        XCTAssertThrowsError(try decode("[]",options:32))
+    }
+
     func testGuestLoadsBoundedJSONAfterCatalogMissInsideItsBundle() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(Foundation.UUID().uuidString+".ipa")
         defer { try? FileManager.default.removeItem(at:file) }

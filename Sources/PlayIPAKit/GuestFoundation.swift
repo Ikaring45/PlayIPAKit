@@ -155,7 +155,7 @@ extension UIKitGuest {
         return summary
     }
 
-    private func reportFileSystemError(_ destination:Int,code:Int) throws {
+    private func reportCocoaError(_ destination:Int,code:Int) throws {
         if destination != 0 {
             let error = try make("NSError"), domain = try make("NSString")
             stringValues[domain] = "NSCocoaErrorDomain"
@@ -375,11 +375,17 @@ extension UIKitGuest {
             }
             collection.entries += n
         }
+        let readingJSON = kind == "NSJSONSerialization" && selector == "JSONObjectWithData:options:error:"
+        let jsonFlags = readingJSON ? second : 0
         func property(_ value:Any?,_ depth:Int = 0) throws -> Int {
             guard let value else { return 0 }
-            guard depth <= 20 else { throw Stop("Info.plist の階層上限") }
+            guard depth <= (readingJSON ? 64 : 20) else { throw Stop("データの階層上限") }
+            if readingJSON && value is NSNull {
+                if ui.nullObject == 0 { ui.nullObject = try make("NSNull") }
+                return ui.nullObject
+            }
             if let s = value as? String {
-                let id = try make("NSString")
+                let id = try make(jsonFlags & 2 != 0 ? "NSMutableString" : "NSString")
                 stringValues[id] = s
                 return id
             }
@@ -404,14 +410,15 @@ extension UIKitGuest {
             }
             if let array = value as? [Any] {
                 try charge(array.count)
-                let id = try make("NSArray")
+                let id = try make(jsonFlags & 1 != 0 ? "NSMutableArray" : "NSArray")
                 let list = try array.map { try property($0,depth+1) }
                 collection.arrays[id] = list
                 return id
             }
             if let dict = value as? [String:Any] {
                 try charge(dict.count)
-                let id = try make("NSDictionary")
+                let id = try make(jsonFlags & 1 != 0 ? "NSMutableDictionary" : "NSDictionary")
+                collection.dictionaries[id] = [:]
                 for (name,item) in dict {
                     let ref = try property(item,depth+1)
                     collection.dictionaries[id,default:[:]]["s"+name] = ref
@@ -419,6 +426,25 @@ extension UIKitGuest {
                 return id
             }
             throw Stop("未対応の Info.plist 値")
+        }
+        if readingJSON {
+            guard jsonFlags & ~7 == 0, var bytes = collection.data[arg],
+                  bytes.count <= 1 << 20, bytes.count <= cpu.remainingTransfer else {
+                throw Stop("JSON の入力サイズまたは読取オプションが未対応です")
+            }
+            cpu.remainingTransfer -= bytes.count
+            if type(arg) == "NSMutableData", let base = attributes[arg]?["bytes"] {
+                for i in bytes.indices { bytes[i] = UInt8(try cpu.read(base &+ i,1)) }
+            }
+            let decoded:Any
+            do {
+                decoded = try JSONSerialization.jsonObject(with:bytes,options:jsonFlags & 4 == 0 ? [] : .fragmentsAllowed)
+            } catch {
+                try reportCocoaError(cpu.x[4],code:3840)
+                return true
+            }
+            cpu.x[0] = try property(decoded)
+            return true
         }
         func setKey(_ item:Int) throws -> String {
             // A class object can have the same type name as a string instance.
@@ -613,9 +639,9 @@ extension UIKitGuest {
                 throw Stop("ゲスト領域外の読み込み")
             }
             // The guest already owns the bytes. Never map a host file.
-            if withOptions && second & ~3 != 0 { try reportFileSystemError(cpu.x[4],code:3328); return true }
+            if withOptions && second & ~3 != 0 { try reportCocoaError(cpu.x[4],code:3328); return true }
             guard let bytes = collection.files[path] else {
-                try reportFileSystemError(withOptions ? cpu.x[4] : 0,code:260)
+                try reportCocoaError(withOptions ? cpu.x[4] : 0,code:260)
                 return true
             }
             let result = try selector.hasPrefix("init") ? object : make("NSData")
@@ -843,7 +869,7 @@ extension UIKitGuest {
             var mode:Int?
             if let modeKey {
                 guard let value = try numberValue(modeKey), (0...0o7777).contains(value) else {
-                    try reportFileSystemError(cpu.x[5],code:512)
+                    try reportCocoaError(cpu.x[5],code:512)
                     return true
                 }
                 mode = value
@@ -870,17 +896,17 @@ extension UIKitGuest {
             let options = names ? 0 : cpu.x[4], error = names ? second : (enumerating ? 0 : cpu.x[5])
             let source:String? = try names ? text(arg) : collection.filePaths[arg]
             guard let raw = source, raw.hasPrefix("/"), raw.utf8.count <= 4096 else {
-                try reportFileSystemError(error,code:257)
+                try reportCocoaError(error,code:257)
                 return true
             }
             let parts = raw.split(separator:"/")
             guard parts.first == "App", !parts.contains(".."), !raw.utf8.contains(0) else {
-                try reportFileSystemError(error,code:257)
+                try reportCocoaError(error,code:257)
                 return true
             }
             let path = "/" + parts.filter { $0 != "." }.joined(separator:"/")
             guard collection.directories.contains(path) else {
-                try reportFileSystemError(error,code:260)
+                try reportCocoaError(error,code:260)
                 return true
             }
             // Guest-created directories are ordinary directories. The guest
@@ -900,17 +926,17 @@ extension UIKitGuest {
         case ("NSFileManager","attributesOfFileSystemForPath:error:"):
             let raw = try text(arg)
             guard raw.hasPrefix("/"), raw.utf8.count <= 4096, !raw.contains("\0") else {
-                try reportFileSystemError(second,code:258)
+                try reportCocoaError(second,code:258)
                 return true
             }
             let parts = raw.split(separator:"/")
             guard parts.first == "App", !parts.contains("..") else {
-                try reportFileSystemError(second,code:257)
+                try reportCocoaError(second,code:257)
                 return true
             }
             let path = "/" + parts.filter { $0 != "." }.joined(separator:"/")
             guard collection.directories.contains(path) || collection.files[path] != nil || sql.contains(path) else {
-                try reportFileSystemError(second,code:260)
+                try reportCocoaError(second,code:260)
                 return true
             }
             cpu.x[0] = try property([
@@ -925,13 +951,13 @@ extension UIKitGuest {
             let raw = try text(arg), parts = raw.split(separator:"/")
             guard raw.hasPrefix("/"), raw.utf8.count <= 4096, !raw.utf8.contains(0),
                   parts.first == "App", !parts.contains("..") else {
-                try reportFileSystemError(second,code:257)
+                try reportCocoaError(second,code:257)
                 return true
             }
             let path = "/" + parts.filter { $0 != "." }.joined(separator:"/")
             let directory = collection.directories.contains(path)
             guard directory || collection.files[path] != nil else {
-                try reportFileSystemError(second,code:260)
+                try reportCocoaError(second,code:260)
                 return true
             }
             let mode = directory ? (collection.directoryModes[path] ?? 0o555) : 0o444
@@ -1024,25 +1050,25 @@ extension UIKitGuest {
             let error = multiple ? second : cpu.x[4]
             guard let path = collection.filePaths[object], path.hasPrefix("/"),
                   path.utf8.count <= 4096, !path.utf8.contains(0) else {
-                try reportFileSystemError(error,code:257)
+                try reportCocoaError(error,code:257)
                 return true
             }
             let parts = path.split(separator:"/")
             guard parts.first == "App", !parts.contains("..") else {
-                try reportFileSystemError(error,code:257)
+                try reportCocoaError(error,code:257)
                 return true
             }
             let normalized = "/" + parts.filter { $0 != "." }.joined(separator:"/")
             let directory = collection.directories.contains(normalized)
             let file = collection.files[normalized]
             guard directory || file != nil || sql.contains(normalized) else {
-                try reportFileSystemError(error,code:260)
+                try reportCocoaError(error,code:260)
                 return true
             }
             if setting {
                 guard try text(second) == "NSURLIsExcludedFromBackupKey",
                       let flag = try numberValue(arg), flag == 0 || flag == 1 else {
-                    try reportFileSystemError(error,code:3328)
+                    try reportCocoaError(error,code:3328)
                     return true
                 }
                 // Session-local metadata only. Never modify a host URL.
@@ -1082,7 +1108,7 @@ extension UIKitGuest {
             guard let path = collection.filePaths[object] else { throw Stop("ゲストのファイル URL がありません") }
             if collection.files[path] != nil || collection.directories.contains(path) || sql.contains(path) {
                 cpu.x[0] = 1
-            } else { try reportFileSystemError(arg,code:260) }
+            } else { try reportCocoaError(arg,code:260) }
         case ("NSURL","isFileURL"): cpu.x[0] = collection.filePaths[object] == nil ? 0 : 1
         case ("NSURL","lastPathComponent"), ("NSURL","pathExtension"), ("NSURL","pathComponents"):
             if let path = collection.filePaths[object] {

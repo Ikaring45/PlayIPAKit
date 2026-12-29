@@ -66,6 +66,12 @@ extension UIKitGuest {
         case "removeFromSuperlayer":
             guard attributes[id]?["owner"] == nil else { throw Stop("ビューのレイヤーは取り外せません") }
             removeLayer(id)
+        case "setShadowPath:":
+            guard arg == 0 || type(arg) == "CGPath" || type(arg) == "CGMutablePath" else {
+                throw Stop("レイヤーの影には CGPath が必要です")
+            }
+            attributes[id,default:[:]]["shadowPath"] = arg == 0 ? nil : arg
+        case "shadowPath": cpu.x[0] = attributes[id]?["shadowPath"] ?? 0
         case "setFillColor:", "setStrokeColor:", "setBackgroundColor:", "setBorderColor:", "setShadowColor:":
             guard arg == 0 || type(arg) == "CGColor" else { throw Stop("不明な CGColor") }
             attributes[id,default:[:]][selector] = arg

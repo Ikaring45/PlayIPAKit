@@ -198,6 +198,43 @@ extension UIKitGuest {
         }
     }
 
+    // UIKit asks for these rectangles while the button still has zero
+    // bounds. Use the supplied coordinate space, not the current view frame.
+    func buttonRect(_ id:Int,_ selector:String) throws {
+        var rect = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+        guard rect.allSatisfy({ $0.isFinite && abs($0) <= 100000 }) else { throw Stop("ボタンの座標が不正です") }
+        var edges = labels[id]?.contentInsets ?? [0,0,0,0]
+        if selector != "contentRectForBounds:" {
+            let state = attributes[id]?["controlState"] ?? 0
+            let image = attributes[id]?["buttonImage"+String(state)] ?? attributes[id]?["buttonImage0"] ?? 0
+            let width = max(0,rect[2]), height = max(0,rect[3])
+            let imageWidth = min(width,pictures[image].map { Double($0.width)/$0.scale } ?? 0)
+            let imageHeight = min(height,pictures[image].map { Double($0.height)/$0.scale } ?? 0)
+            let title = try guestIntrinsicSize(id,kind:"UILabel",limit:width-imageWidth)
+            let align = attributes[id]?["horizontalAlignment"] ?? 0
+            let vertical = attributes[id]?["verticalAlignment"] ?? 0
+            let titleWidth = align == 3 ? width-imageWidth : min(width-imageWidth,title.width)
+            let dx = width-imageWidth-titleWidth
+            rect[0] += align == 2 || align == 5 ? dx : align == 0 ? dx/2 : 0
+            let isTitle = selector == "titleRectForContentRect:"
+            if isTitle { rect[0] += imageWidth }
+            rect[2] = isTitle ? titleWidth : imageWidth
+            rect[3] = vertical == 3 ? height : min(height,isTitle ? title.height : imageHeight)
+            let dy = height-rect[3]
+            rect[1] += vertical == 2 ? dy : vertical == 0 ? dy/2 : 0
+            let prefix = isTitle ? "titleEdgeInsets" : "imageEdgeInsets"
+            edges = (0..<4).map { Double(bitPattern:UInt64(truncatingIfNeeded:attributes[id]?[prefix+String($0)] ?? 0)) }
+        }
+        rect[0] += edges[1]
+        rect[1] += edges[0]
+        rect[2] = max(0,rect[2]-edges[1]-edges[3])
+        rect[3] = max(0,rect[3]-edges[0]-edges[2])
+        for i in 0..<4 {
+            cpu.fp[i] = Int(truncatingIfNeeded:rect[i].bitPattern)
+            cpu.fpHigh[i] = 0
+        }
+    }
+
     func buttonImageView(_ object:Int) throws -> Int {
         if let existing = attributes[object]?["imageView"] { return existing }
         let view = try make("UIImageView")

@@ -2128,6 +2128,9 @@ extension UIKitGuest {
              ("UIButton","setShowsTouchWhenHighlighted:"):
             let key = selector.dropFirst(3).prefix(1).lowercased() + selector.dropFirst(4).dropLast()
             attributes[object,default:[:]][key] = arg & 1
+        case ("UIButton","contentRectForBounds:"), ("UIButton","titleRectForContentRect:"),
+             ("UIButton","imageRectForContentRect:"):
+            try buttonRect(object,selector)
         case ("UIButton","setImageEdgeInsets:"), ("UIButton","setTitleEdgeInsets:"):
             let key = selector == "setImageEdgeInsets:" ? "imageEdgeInsets" : "titleEdgeInsets"
             let values = cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }

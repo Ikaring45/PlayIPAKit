@@ -392,6 +392,61 @@ final class GuestControllerGetterTests: XCTestCase {
         XCTAssertEqual(try send(button,"currentImage"),image)
     }
 
+    func testButtonRectsCenterPairBeforeApplyingIndividualInsets() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let button = try g.make("UIButton"), image = try g.make("UIImage")
+        let title = try g.make("NSString")
+        g.stringValues[title] = "Hi"
+        let raster = try XCTUnwrap(GuestRaster(width:32,height:20))
+        g.pictures[image] = GuestPicture(try XCTUnwrap(raster.png()),scale:2)
+        @discardableResult func send(_ selector:String,_ rect:[Double],arg:Int = 0) throws -> [Double] {
+            g.cpu.x[0] = button
+            g.cpu.x[2] = arg
+            g.cpu.x[3] = 0
+            for (i,value) in rect.enumerated() { g.cpu.fp[i] = Int(truncatingIfNeeded:value.bitPattern) }
+            try g.dispatch("_objc_msgSend$"+selector)
+            return g.cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+        }
+        try send("setTitle:forState:",[],arg:title)
+        g.labels[button]?.fontSize = 20
+        try send("setImage:forState:",[],arg:image)
+        try send("setContentEdgeInsets:",[5,4,7,6])
+        let content = try send("contentRectForBounds:",[10,20,130,72])
+        XCTAssertEqual(content,[14,25,120,60])
+        // A 16 x 10 image and 22 x 26 title share a horizontal center at x=74.
+        // Each has its own vertical center at y=55.
+        XCTAssertEqual(try send("imageRectForContentRect:",content),[55,50,16,10])
+        XCTAssertEqual(try send("titleRectForContentRect:",content),[71,42,22,26])
+        try send("setImageEdgeInsets:",[2,3,1,2])
+        try send("setTitleEdgeInsets:",[1,2,3,4])
+        XCTAssertEqual(try send("imageRectForContentRect:",content),[58,52,11,7])
+        XCTAssertEqual(try send("titleRectForContentRect:",content),[73,43,16,22])
+        XCTAssertEqual(try send("contentRectForBounds:",[10,20,130,72]),content)
+        XCTAssertEqual(try send("contentRectForBounds:",[0,0,0,0]),[4,5,0,0])
+        XCTAssertThrowsError(try send("contentRectForBounds:",[0,0,.nan,60]))
+    }
+
+    func testLayerShadowPathRetainsGuestPathAndRejectsOtherObjects() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let layer = try g.make("CALayer"), path = try g.make("CGPath"), other = try g.make("NSObject")
+        @discardableResult func send(_ selector:String,_ value:Int = 0) throws -> Int {
+            g.cpu.x[0] = layer
+            g.cpu.x[2] = value
+            try g.dispatch("_objc_msgSend$"+selector)
+            return g.cpu.x[0]
+        }
+        XCTAssertEqual(try send("shadowPath"),0)
+        try send("setShadowPath:",path)
+        XCTAssertEqual(try send("shadowPath"),path)
+        XCTAssertThrowsError(try send("setShadowPath:",other))
+        XCTAssertEqual(try send("shadowPath"),path)
+        let mutable = try g.make("CGMutablePath")
+        try send("setShadowPath:",mutable)
+        XCTAssertEqual(try send("shadowPath"),mutable)
+        try send("setShadowPath:",0)
+        XCTAssertEqual(try send("shadowPath"),0)
+    }
+
     func testButtonBackgroundKeepsTitleAndSingleLayoutSlot() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let root = try g.make("UIView"), button = try g.make("UIButton")

@@ -76,6 +76,7 @@ extension UIKitGuest {
     }
 
     func coreTextCall(_ symbol:String) throws -> Bool {
+        if symbol.hasPrefix("_CTRun") || symbol.hasPrefix("_CTLineGetGlyph"), try glyphCall(symbol) { return true }
         let id = cpu.x[0], arg = cpu.x[1], second = cpu.x[2], third = cpu.x[3], fourth = cpu.x[4]
         func integer(_ key:String) throws -> Int {
             guard let result = attributes[id]?[key] else { throw Stop("文字組みの属性がありません") }

@@ -5,10 +5,11 @@ import CoreText
 
 extension UIKitGuest {
     private func appleSystemFont(_ ref:Int) throws -> CTFont {
-        let fields = attributes[ref]
+        // An unstyled run uses the guest's 17-point system font.
+        let fields = ref == 0 ? nil : attributes[ref]
         let size = Double(bitPattern:UInt64(truncatingIfNeeded:fields?["size"] ?? Int(17.0.bitPattern)))
         let weight = Double(bitPattern:UInt64(truncatingIfNeeded:fields?["weight"] ?? 0))
-        guard type(ref) == "UIFont", size > 0, size <= 4096, weight.isFinite,
+        guard ref == 0 || type(ref) == "UIFont", size > 0, size <= 4096, weight.isFinite,
               var font = CTFontCreateUIFontForLanguage(.system,CGFloat(size),nil)
         else { throw Stop("Core Text のシステムフォントを作成できません") }
         if weight != 0 {
@@ -83,14 +84,20 @@ extension UIKitGuest {
         if text.isEmpty { return result }
         let runs = guestTextRuns(id)
         guard runs.first?.start == 0, runs.count <= 256 else { throw Stop("Core Text の属性区間が不正です") }
+        var fonts = [Int:CTFont]()
+        let runIndexKey = NSAttributedString.Key("PlayIPAKit.TextRunIndex")
         for (i,run) in runs.enumerated() {
             let end = i+1 < runs.count ? runs[i+1].start : result.length
             guard run.start >= 0, run.start < end, end <= result.length else { throw Stop("Core Text の文字範囲が不正です") }
             let style = collection.dictionaries[run.style] ?? [:]
             var host = [NSAttributedString.Key:Any]()
-            if let font = style["sNSFont"] {
-                host[NSAttributedString.Key(kCTFontAttributeName as String)] = try appleSystemFont(font)
-            }
+            let font = style["sNSFont"] ?? 0
+            let face = try fonts[font] ?? appleSystemFont(font)
+            fonts[font] = face
+            host[NSAttributedString.Key(kCTFontAttributeName as String)] = face
+            // Keep adjacent runs distinct when they differ only in ignored
+            // attributes, e.g. foreground color. Expose no guest handles.
+            if runs.count > 1 { host[runIndexKey] = NSNumber(value:i) }
             if let paragraph = style["sNSParagraphStyle"] {
                 host[NSAttributedString.Key(kCTParagraphStyleAttributeName as String)] = try appleParagraph(paragraph)
             }
@@ -114,7 +121,7 @@ extension UIKitGuest {
                                 descent:Double(descent),leading:Double(leading))
     }
 
-    func appleSingleLine(_ id:Int,_ start:Int,_ length:Int) throws -> GuestTypesetLine {
+    private func appleNativeLine(_ id:Int,_ start:Int,_ length:Int) throws -> CTLine {
         let source = try appleAttributedText(id,start,length)
         let part = source.attributedSubstring(from:NSRange(location:start,length:length))
         let line = CTLineCreateWithAttributedString(part as CFAttributedString)
@@ -122,7 +129,61 @@ extension UIKitGuest {
         // into the caller's original string, including an empty suffix.
         let range = CTLineGetStringRange(line)
         guard range.location == 0, range.length == length else { throw Stop("Core Text の行範囲が不正です") }
-        return try appleLineMetrics(line,start,length)
+        return line
+    }
+
+    func appleSingleLine(_ id:Int,_ start:Int,_ length:Int) throws -> GuestTypesetLine {
+        try appleLineMetrics(appleNativeLine(id,start,length),start,length)
+    }
+
+    func appleGlyphSpans(_ id:Int,_ first:Int,_ count:Int) throws -> [GuestGlyphSpan] {
+        let line = try appleNativeLine(id,first,count)
+        guard count != 0 else { return [] }
+        let runs = CTLineGetGlyphRuns(line)
+        defer { withExtendedLifetime(runs) {} }
+        let total = CFArrayGetCount(runs)
+        guard total <= 256 else { throw Stop("Core Text のグリフ区間数上限") }
+        var remaining = 65536, result = [GuestGlyphSpan]()
+        // Runs follow visual order. Cluster indices may repeat or run
+        // backwards, and glyph counts may differ from UTF-16 lengths.
+        for i in 0..<total {
+            guard let ref = CFArrayGetValueAtIndex(runs,i) else { throw Stop("Core Text のグリフ区間がありません") }
+            let run = Unmanaged<CTRun>.fromOpaque(ref).takeUnretainedValue()
+            let range = CTRunGetStringRange(run)
+            let size = CTRunGetGlyphCount(run)
+            guard range.location >= 0, range.location <= count, range.length >= 0,
+                  range.length <= count-range.location, size >= 0, size <= remaining
+            else { throw Stop("Core Text のグリフ範囲が不正です") }
+            remaining -= size
+            var glyphs = [CGGlyph](repeating:0,count:size)
+            var indices = [CFIndex](repeating:0,count:size)
+            var points = [CGPoint](repeating:.zero,count:size)
+            var sizes = [CGSize](repeating:.zero,count:size)
+            if size > 0 {
+                let glyphRange = CFRange(location:0,length:size)
+                CTRunGetGlyphs(run,glyphRange,&glyphs)
+                CTRunGetStringIndices(run,glyphRange,&indices)
+                CTRunGetPositions(run,glyphRange,&points)
+                CTRunGetAdvances(run,glyphRange,&sizes)
+            }
+            var positions = [Double](), advances = [Double]()
+            positions.reserveCapacity(size*2)
+            advances.reserveCapacity(size*2)
+            for j in 0..<size {
+                let p = points[j], s = sizes[j]
+                guard indices[j] >= 0, indices[j] < count, p.x.isFinite, p.y.isFinite,
+                      s.width.isFinite, s.height.isFinite else { throw Stop("Core Text のグリフ計測結果が不正です") }
+                indices[j] += first
+                positions.append(Double(p.x))
+                positions.append(Double(p.y))
+                advances.append(Double(s.width))
+                advances.append(Double(s.height))
+            }
+            result.append(GuestGlyphSpan(start:first+range.location,length:range.length,
+                                         status:Int(CTRunGetStatus(run).rawValue),indices:indices,
+                                         positions:positions,advances:advances,glyphs:glyphs))
+        }
+        return result
     }
 
     func appleTextLines(_ id:Int,_ first:Int,_ count:Int,_ width:Double,_ height:Double) throws -> [GuestTypesetLine] {

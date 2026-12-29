@@ -102,6 +102,98 @@ final class GuestCoreTextTests:XCTestCase {
         XCTAssertEqual(g.cpu.x[1],0)
     }
 
+    func testDirectLinePreservesGuestAttributesAfterSourceEdit() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let text = try input(g,"ABC"), key = try g.modelText("NSFont")
+        let font = try call(g,"_objc_msgSend$systemFontOfSize:",[g.make("UIFont"),0],[16])
+        try call(g,"_objc_msgSend$addAttribute:value:range:",[text,0,key,font,0,3])
+        let line = try call(g,"_CTLineCreateWithAttributedString",[text])
+        try call(g,"_objc_msgSend$removeAttribute:range:",[text,0,key,0,3])
+        XCTAssertEqual(try call(g,"_CTLineGetStringRange",[line]),0)
+        XCTAssertEqual(g.cpu.x[1],3)
+        let runs = try call(g,"_CTLineGetGlyphRuns",[line])
+        let count = try call(g,"_CFArrayGetCount",[runs])
+        XCTAssertGreaterThan(count,0)
+        var total = 0
+        for i in 0..<count {
+            let run = try call(g,"_CFArrayGetValueAtIndex",[runs,i])
+            let style = try call(g,"_CTRunGetAttributes",[run])
+            XCTAssertEqual(try call(g,"_CFDictionaryGetValue",[style,key]),font)
+            total += try call(g,"_CTRunGetGlyphCount",[run])
+        }
+        XCTAssertEqual(total,3)
+        XCTAssertEqual(try call(g,"_CTLineGetGlyphCount",[line]),total)
+    }
+
+    func testTypesetterSliceUsesOriginalUTF16IndicesAndExcludesSurroundingGlyphs() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let owner = try call(g,"_CTFramesetterCreateWithAttributedString",[input(g,"🚃ABC.")])
+        let setter = try call(g,"_CTFramesetterGetTypesetter",[owner])
+        let line = try call(g,"_CTTypesetterCreateLine",[setter,2,3])
+        XCTAssertEqual(try call(g,"_CTLineGetStringRange",[line]),2)
+        XCTAssertEqual(g.cpu.x[1],3)
+        let runs = try call(g,"_CTLineGetGlyphRuns",[line])
+        let count = try call(g,"_CFArrayGetCount",[runs])
+        var indices = [Int]()
+        for i in 0..<count {
+            let run = try call(g,"_CFArrayGetValueAtIndex",[runs,i])
+            let n = try call(g,"_CTRunGetGlyphCount",[run])
+            let start = try call(g,"_CTRunGetStringRange",[run])
+            XCTAssertEqual(start,2+indices.count)
+            XCTAssertEqual(g.cpu.x[1],n)
+            let p = try g.cpu.reserve(8*n+8)
+            try g.cpu.write(p+8*n,123,8)
+            try call(g,"_CTRunGetStringIndices",[run,0,0,p])
+            for j in 0..<n { indices.append(try g.cpu.read(p+8*j,8)) }
+            XCTAssertEqual(try g.cpu.read(p+8*n,8),123)
+        }
+        XCTAssertEqual(indices,[2,3,4])
+        XCTAssertThrowsError(try call(g,"_CTTypesetterCreateLine",[setter,2,Int.max]))
+        XCTAssertThrowsError(try call(g,"_CTTypesetterCreateLine",[setter,6,1]))
+    }
+
+    func testRunCopiesClipToGlyphRangeAndReportMatchingTypographicBounds() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let line = try call(g,"_CTLineCreateWithAttributedString",[input(g,"ABC")])
+        let runs = try call(g,"_CTLineGetGlyphRuns",[line])
+        let run = try call(g,"_CFArrayGetValueAtIndex",[runs,0])
+        let n = try call(g,"_CTRunGetGlyphCount",[run])
+        XCTAssertGreaterThan(n,0)
+        guard n > 0 else { return }
+        let p = try g.cpu.reserve(16*n+32)
+        try call(g,"_CTRunGetAdvances",[run,0,0,p])
+        let widths = try (0..<n).map { number(try g.cpu.read(p+16*$0,8)) }
+        XCTAssertTrue(widths.allSatisfy { $0.isFinite && $0 > 0 })
+        try call(g,"_CTRunGetTypographicBounds",[run,0,0,p,p+8,p+16])
+        XCTAssertEqual(number(g.cpu.fp[0]),widths.reduce(0,+),accuracy:0.001)
+        for i in 0..<3 {
+            let value = number(try g.cpu.read(p+i*8,8))
+            XCTAssertTrue(value.isFinite && value >= 0)
+        }
+        // A nonzero first glyph writes the requested slice at buffer offset 0.
+        try g.cpu.write(p+16,123,8)
+        try call(g,"_CTRunGetAdvances",[run,n-1,1,p])
+        XCTAssertEqual(number(try g.cpu.read(p,8)),widths[n-1])
+        XCTAssertEqual(try g.cpu.read(p+16,8),123)
+        try call(g,"_CTRunGetTypographicBounds",[run,n-1,1,0,0,0])
+        XCTAssertEqual(number(g.cpu.fp[0]),widths[n-1],accuracy:0.001)
+        try call(g,"_CTRunGetPositions",[run,n-1,0,p])
+        XCTAssertTrue(number(try g.cpu.read(p,8)).isFinite)
+        XCTAssertTrue(number(try g.cpu.read(p+8,8)).isFinite)
+        XCTAssertEqual(try g.cpu.read(p+16,8),123)
+        #if canImport(CoreText)
+        try g.cpu.write(p,0,8)
+        try g.cpu.write(p+2,123,2)
+        try call(g,"_CTRunGetGlyphs",[run,0,1,p])
+        XCTAssertNotEqual(try g.cpu.read(p,2),0)
+        XCTAssertEqual(try g.cpu.read(p+2,2),123)
+        #endif
+        XCTAssertThrowsError(try call(g,"_CTRunGetTypographicBounds",[run,n,1,0,0,0]))
+        XCTAssertThrowsError(try call(g,"_CTRunGetStringIndices",[run,0,Int.max,p]))
+        XCTAssertThrowsError(try call(g,"_CTRunGetPositions",[run,-1,1,p]))
+        XCTAssertThrowsError(try call(g,"_CTRunGetAdvances",[run,0,1,0]))
+    }
+
     func testBadRangesAndOutputPointersThrow() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let setter = try call(g,"_CTFramesetterCreateWithAttributedString",[input(g,"Test")])

@@ -413,6 +413,28 @@ extension UIKitGuest {
         }
     }
 
+    // Resilient CheckedContinuation values are indirect on ARM64. At a
+    // generic resume call x20 is the address of self, and x1 describes the
+    // whole continuation. Match both the result type and the error type.
+    private func checkedType(result:Int,throwing:Bool) -> Int? {
+        if throwing {
+            guard result != 0, result == swiftTasks.dataDictionary, swiftTasks.checkedDictionary != 0 else { return nil }
+            return swiftTasks.checkedDictionary
+        }
+        guard let name = swiftTasks.classArrayTypes.first(where:{ $0.value == result })?.key else { return nil }
+        return swiftTasks.checkedClassArrayTypes[name]
+    }
+
+    private func checkedReceiver(_ x:[Int]) throws -> Int {
+        if let direct = swiftTasks.tokens[x[1]], direct.metadata == x[2] { return x[1] }
+        if x[1] != 0, x[20] > 0, x[20] & 7 == 0,
+           x[1] == swiftTasks.checkedDictionary || swiftTasks.checkedClassArrayTypes.values.contains(x[1]),
+           let ref = try? cpu.read(x[20],8), let token = swiftTasks.tokens[ref],
+           let job = swiftTasks.jobs[token.handle],
+           checkedType(result:token.metadata,throwing:job.canThrow) == x[1] { return ref }
+        throw Stop("CheckedContinuation の無効または二重の再開")
+    }
+
     private func makeCheckedContinuation() throws {
         let x = cpu.x
         guard let job = swiftTasks.active, job.handle == x[0], job.record != 0,
@@ -426,6 +448,13 @@ extension UIKitGuest {
         try cpu.write(ref+24,x[1],8)
         try cpu.write(ref+32,x[2],8)
         job.checked = ref
+        if x[8] != 0, checkedType(result:x[3],throwing:job.canThrow) != nil {
+            let stackSlot = x[8] >= x[31] && x[8] >= cpu.low && x[8] <= cpu.low+cpu.stack.count-8
+            guard x[8] & 7 == 0, job.owns(x[8],bytes:8) || stackSlot else {
+                throw Stop("CheckedContinuation の間接戻り先が不正です")
+            }
+            try cpu.write(x[8],ref,8)
+        }
         swiftTasks.tokens[ref] = (job.handle,bytes,x[3])
         cpu.x[0] = ref
     }
@@ -445,14 +474,13 @@ extension UIKitGuest {
         case GuestSwiftTasks.checkedInit:
             try makeCheckedContinuation()
         case GuestSwiftTasks.checkedResume,GuestSwiftTasks.checkedError:
-            guard let token = swiftTasks.tokens[x[1]], token.metadata == x[2] else {
-                throw Stop("CheckedContinuation の無効または二重の再開")
-            }
+            let ref = try checkedReceiver(x)
+            guard let token = swiftTasks.tokens[ref] else { throw Stop("無効な継続") }
             if symbol == GuestSwiftTasks.checkedError {
                 let error = try cpu.read(x[0],8)
                 guard error != 0 else { throw Stop("CheckedContinuation のエラー値がありません") }
-                try resumeContinuation(token.handle,checked:x[1],error:error)
-            } else { try resumeContinuation(token.handle,checked:x[1],source:x[0]) }
+                try resumeContinuation(token.handle,checked:ref,error:error)
+            } else { try resumeContinuation(token.handle,checked:ref,source:x[0]) }
         case "_swift_task_create":
             try createSwiftTask()
         case "_swift_task_alloc":

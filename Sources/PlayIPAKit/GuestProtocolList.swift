@@ -60,6 +60,31 @@ extension UIKitGuest {
         throw Stop("UIKit の継承上限")
     }
 
+    // Single-selector lookup includes methods inherited through adopted
+    // protocols. Keep the list-copying API local to the declaration.
+    func protocolDescription(_ proto:Int,key:String,required:Bool,instance:Bool) throws -> (selector:Int,types:Int)? {
+        var pending = [proto], seen = Set<Int>(), links = 2048, remaining = 65536
+        while let current = pending.popLast() {
+            guard current != 0, seen.insert(current).inserted, image.imports[current] == nil else { continue }
+            let methods = try protocolMethods(current,required:required,instance:instance)
+            remaining -= methods.count
+            guard remaining >= 0 else { throw Stop("プロトコルメソッドの検索上限") }
+            if let match = try methods.first(where:{ try image.cString($0.selector) == key }) {
+                selectors[match.selector] = key
+                return match
+            }
+            let list = try image.load(current &+ 16)
+            if list == 0 { continue }
+            let count = try image.load(list)
+            guard (0...links).contains(count) else { throw Stop("プロトコル数超過") }
+            links -= count
+            for i in (0..<count).reversed() {
+                pending.append(try image.load(list &+ (8+8*i)))
+            }
+        }
+        return nil
+    }
+
     // Only the selected list on this protocol. Objective-C's copy API does
     // not recursively append descriptions from adopted protocols.
     func protocolMethods(_ proto:Int,required:Bool,instance:Bool) throws -> [(selector:Int,types:Int)] {

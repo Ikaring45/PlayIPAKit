@@ -3317,6 +3317,10 @@ final class UIKitGuest {
         case "_getenv":
             // The guest starts with an empty environment. No host variables are shared.
             cpu.x[0] = 0
+        case "_UIAccessibilityPostNotification":
+            // No assistive clients run in the guest. A void notification
+            // must not announce guest text or move focus on the host.
+            return
         case "_UIAccessibilityIsInvertColorsEnabled", "_UIAccessibilityIsReduceMotionEnabled",
              "_UIAccessibilityIsReduceTransparencyEnabled", "_UIAccessibilityIsGrayscaleEnabled",
              "_UIAccessibilityIsDarkerSystemColorsEnabled", "_UIAccessibilityIsBoldTextEnabled",
@@ -3602,8 +3606,7 @@ final class UIKitGuest {
             cpu.x[0] = try copyProtocolMethods(id,required:cpu.x[1] & 255 != 0,instance:arg & 255 != 0,count:cpu.x[3])
         case "_protocol_getMethodDescription":
             let key = try selectorName(cpu.x[1])
-            let methods = try protocolMethods(id,required:arg & 255 != 0,instance:cpu.x[3] & 255 != 0)
-            let match = try methods.first { try image.cString($0.selector) == key }
+            let match = try protocolDescription(id,key:key,required:arg & 255 != 0,instance:cpu.x[3] & 255 != 0)
             cpu.x[0] = match?.selector ?? 0
             cpu.x[1] = match?.types ?? 0
         case "_protocol_getName": cpu.x[0] = try image.load(id &+ 8)

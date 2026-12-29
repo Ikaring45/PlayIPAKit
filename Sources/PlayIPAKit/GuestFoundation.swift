@@ -3481,6 +3481,13 @@ extension UIKitGuest {
         case ("NSProcessInfo","processName"): cpu.x[0] = try make("app")
         case ("NSProcessInfo","systemUptime"):
             cpu.fp[0] = Int(truncatingIfNeeded:ProcessInfo.processInfo.systemUptime.bitPattern)
+        case ("NSMethodSignature","signatureWithObjCTypes:"):
+            if arg == 0 { cpu.x[0] = 0; return true }
+            let types = try runtimeName(arg)
+            guard !types.isEmpty else { throw Stop("空のメソッド型情報") }
+            let signature = try make("NSMethodSignature")
+            stringValues[signature] = types
+            cpu.x[0] = signature
         case ("NSValue","valueWithCGSize:"), ("NSValue","valueWithCGPoint:"), ("NSValue","valueWithCGRect:"),
              ("NSValue","valueWithUIEdgeInsets:"), ("NSValue","valueWithCGVector:"),
              ("NSValue","CGSizeValue"), ("NSValue","CGPointValue"), ("NSValue","CGRectValue"),

@@ -1125,6 +1125,43 @@ extension UIKitGuest {
 }
 
 extension UIKitGuest {
+    // A guest NSArray subclass may keep its backing storage entirely in guest
+    // memory. Read the two NSArray primitives without caching a mutable snapshot.
+    private func subclassArraySnapshot(_ source:Int) throws -> [Int] {
+        guard let name = objects[source], let cls = classIDs[name] else { throw Stop("NSArray が必要です") }
+        var base = cls
+        for _ in 0..<64 {
+            guard classes[base] != nil else { break }
+            base = try image.load(base &+ 8)
+        }
+        guard classes[base] == nil, ["NSArray","NSMutableArray"].contains(type(base)) else {
+            throw Stop("NSArray が必要です")
+        }
+        let saved = cpu.x[1]
+        defer { cpu.x[1] = saved }
+        func primitive(_ selector:String) throws -> (entry:Int,cmd:Int) {
+            cpu.x[1] = 0
+            guard let entry = try inheritedMethod(cls,selector,isClass:false) else {
+                throw Stop("NSArray の取得メソッドがありません")
+            }
+            let cmd = cpu.x[1] == 0 ? try registerSelector(selector) : cpu.x[1]
+            return (entry,cmd)
+        }
+        let countMethod = try primitive("count")
+        let count = try runBlockHelper(countMethod.entry,source,countMethod.cmd)
+        guard (0...4096).contains(count) else { throw Stop("NSArray の要素数の上限") }
+        if count == 0 { return [] }
+        let item = try primitive("objectAtIndex:")
+        var result = [Int]()
+        result.reserveCapacity(count)
+        for index in 0..<count {
+            let ref = try runBlockHelper(item.entry,source,item.cmd,index)
+            guard ref != 0, type(ref) != "?" else { throw Stop("NSArray の要素が不正です") }
+            result.append(ref)
+        }
+        return result
+    }
+
     // Snapshot the Objective-C container. [Any] stores a three-word buffer
     // and dynamic type for each element, unlike [AnyObject]'s single word.
     func importAnyArray(_ source:Int,elementType:Int) throws -> Int {
@@ -1137,13 +1174,16 @@ extension UIKitGuest {
               image.imports[elementType]?.hasPrefix("_OBJC_CLASS_$_") == true ||
               ui.bridgedClasses.values.contains(elementType) else { throw Stop("未対応の Swift 配列要素型") }
         let kind = type(source)
-        guard source == 0 || ["NSArray","NSMutableArray","NSConstantArray"].contains(kind) else {
-            throw Stop("NSArray が必要です")
+        let elements:[Int]
+        if source == 0 { elements = [] }
+        else if ["NSArray","NSMutableArray","NSConstantArray"].contains(kind) {
+            if kind == "NSConstantArray", collection.arrays[source] == nil {
+                _ = try foundation("count",source,kind,0)
+            }
+            elements = collection.arrays[source] ?? []
+        } else {
+            elements = try subclassArraySnapshot(source)
         }
-        if kind == "NSConstantArray", collection.arrays[source] == nil {
-            _ = try foundation("count",source,kind,0)
-        }
-        let elements = source == 0 ? [] : collection.arrays[source] ?? []
         guard elements.count <= 4096, !elements.contains(0) else { throw Stop("NSArray の要素が不正です") }
         if elements.isEmpty, let empty = image.imports.first(where:{
             $0.value == "__swiftEmptyArrayStorage" && $0.key >= cpu.heapBase

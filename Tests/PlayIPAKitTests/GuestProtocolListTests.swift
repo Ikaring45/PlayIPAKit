@@ -96,6 +96,37 @@ final class GuestProtocolListTests: XCTestCase {
         }
     }
 
+    func testSingleMethodLookupInheritsWithoutFlatteningCopiedList() throws {
+        let g = try guest(), out = try g.cpu.reserve(4)
+        g.cpu.x[0] = base
+        g.cpu.x[1] = try g.registerSelector("inherited")
+        g.cpu.x[2] = 1
+        g.cpu.x[3] = 1
+        try g.dispatch("_protocol_getMethodDescription")
+        XCTAssertEqual(try g.selectorName(g.cpu.x[0]),"inherited")
+        XCTAssertEqual(g.cpu.x[1],base+432+40*5)
+        XCTAssertEqual(try g.runtimeName(g.cpu.x[1]),"q16@0:8")
+        XCTAssertTrue(try g.foundation("signatureWithObjCTypes:",0,"NSMethodSignature",g.cpu.x[1]))
+        XCTAssertEqual(g.type(g.cpu.x[0]),"NSMethodSignature")
+        XCTAssertEqual(g.stringValues[g.cpu.x[0]],"q16@0:8")
+        let direct = try copy(g,1,1,out)
+        XCTAssertEqual(try g.cpu.read(out,4),2)
+        try verify(g,direct,[0,1])
+    }
+
+    func testInheritedRequiredInstanceMethodIsAbsentFromOtherCategories() throws {
+        let g = try guest(), selector = try g.registerSelector("inherited")
+        for (required,instance) in [(0,1),(1,0),(0,0)] {
+            g.cpu.x[0] = base
+            g.cpu.x[1] = selector
+            g.cpu.x[2] = required
+            g.cpu.x[3] = instance
+            try g.dispatch("_protocol_getMethodDescription")
+            XCTAssertEqual(g.cpu.x[0],0)
+            XCTAssertEqual(g.cpu.x[1],0)
+        }
+    }
+
     func testCopiesWithoutOutCountHaveIndependentStorage() throws {
         let g = try guest()
         let a = try copy(g,1,1,0), b = try copy(g,1,1,0)

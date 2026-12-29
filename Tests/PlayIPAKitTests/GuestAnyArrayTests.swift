@@ -152,6 +152,50 @@ final class GuestAnyArrayTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testSwiftBridgeReadsInheritedGuestArrayPrimitivesAndValidatesResults() throws {
+        // The guest stores count at +8 and object references at +16 + index*8.
+        var data = Data(count:32+192)
+        for var word:UInt32 in [0xf9400400,0xd65f03c0,0x8b020c08,0xf9400900,0xd65f03c0] {
+            withUnsafeBytes(of:&word) { data.append(contentsOf:$0) }
+        }
+        let g = try UIKitGuest(MachImage(data))
+        let base = 4096, parent = base+64, code = base+192
+        g.image.segments.append((base,32,data.count-32))
+        let array = try g.make("DerivedContainer")
+        g.classes[base] = "DerivedContainer"
+        g.classIDs["DerivedContainer"] = base
+        g.classes[parent] = "PrimitiveContainer"
+        g.classIDs["PrimitiveContainer"] = parent
+        g.image.relocated[base+8] = parent
+        g.image.relocated[base+32] = base+128
+        g.image.relocated[parent+8] = 8192
+        g.image.imports[8192] = "_OBJC_CLASS_$_NSMutableArray"
+        g.image.imports[8200] = "_$syXlN"
+        g.addedMethods["PrimitiveContainer"] = ["count":code,"objectAtIndex:":code+8]
+        let a = try g.make("NSString"), b = try g.make("NSObject")
+        try g.cpu.write(array+8,2,8)
+        try g.cpu.write(array+16,a,8)
+        try g.cpu.write(array+24,b,8)
+        let first = try convert(g,array,metadata:8200)
+        XCTAssertEqual(try g.cpu.read(first+16,8),2)
+        XCTAssertEqual(try g.cpu.read(first+32,8),a)
+        XCTAssertEqual(try g.cpu.read(first+40,8),b)
+        try g.cpu.write(array+16,b,8)
+        let second = try convert(g,array,metadata:8200)
+        XCTAssertEqual(try g.cpu.read(first+32,8),a)
+        XCTAssertEqual(try g.cpu.read(second+32,8),b)
+        XCTAssertNil(g.collection.arrays[array])
+        try g.cpu.write(array+24,0,8)
+        XCTAssertThrowsError(try convert(g,array,metadata:8200))
+        try g.cpu.write(array+8,4097,8)
+        XCTAssertThrowsError(try convert(g,array,metadata:8200))
+        try g.cpu.write(array+8,0,8)
+        let empty = try convert(g,array,metadata:8200)
+        XCTAssertEqual(try g.cpu.read(empty+16,8),0)
+        g.image.imports[8192] = "_OBJC_CLASS_$_NSObject"
+        XCTAssertThrowsError(try convert(g,array,metadata:8200))
+    }
+
     func testObjectiveCProtocolArrayUsesOneWordAndChecksConformance() throws {
         let base = 4096
         var data = Data(count:32+352)

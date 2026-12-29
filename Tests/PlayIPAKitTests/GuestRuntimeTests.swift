@@ -724,6 +724,17 @@ final class GuestRuntimeTests: XCTestCase {
         }
     }
 
+    func testGuestAccessibilityNotificationDoesNotTriggerHostWork() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        try g.dispatch("_UIAccessibilityIsVoiceOverRunning")
+        XCTAssertEqual(g.cpu.x[0],0)
+        g.cpu.x[0] = 1008
+        g.cpu.x[1] = try g.modelText("Guest announcement")
+        try g.dispatch("_UIAccessibilityPostNotification")
+        XCTAssertEqual(g.pendingWorkCount,0)
+        XCTAssertNil(g.cpu.continuation)
+    }
+
     func testPowUsesFloatingPointArgumentsAndClearsUpperLane() throws {
         let g = try guest()
         g.cpu.fp[0] = Int(truncatingIfNeeded:Double(9).bitPattern)

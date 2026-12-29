@@ -5,7 +5,7 @@ import XCTest
 final class GuestContinuationTests: XCTestCase {
     private let value = 0x123456789abcdef
 
-    private func start(early:Bool = false,checked:Bool = false,throwing:Bool = false,objectArray:Bool = false) throws -> (UIKitGuest,Int,Int,Int) {
+    private func start(early:Bool = false,checked:Bool = false,throwing:Bool = false,objectArray:Bool = false,indirect:Bool = false) throws -> (UIKitGuest,Int,Int,Int) {
         let entry = 4096, descriptor = entry+256, voidSlot = 8192
         let nop:UInt32 = 0xd503201f
         var code:[UInt32] = [
@@ -34,6 +34,10 @@ final class GuestContinuationTests: XCTestCase {
             code[12] = 0xa9439283
             code[13] = 0x94000011
             code[14] = 0xf9002680
+            if indirect {
+                code[11] = 0x9101a2c8 // add x8,x22,#104, result slot in task
+                code[14] = nop
+            }
         }
         var data = Data(count:32+264)
         func word(_ offset:Int,_ value:UInt32) {
@@ -65,7 +69,11 @@ final class GuestContinuationTests: XCTestCase {
             } else {
                 try g.cpu.write(capture+56,12288,8)
             }
-            try g.cpu.write(capture+64,g.ui.errorExistential,8)
+            if indirect {
+                g.image.imports[13200] = "_$ss5NeverON"
+                try g.cpu.write(capture+64,13200,8)
+                g.swiftTasks.checkedClassArrayTypes["SaySo5EntryCG"] = try g.make("Swift.CheckedContinuation.Type")+8
+            } else { try g.cpu.write(capture+64,g.ui.errorExistential,8) }
         }
         g.cpu.x[0] = 0x1c00
         g.cpu.x[1] = 0
@@ -105,6 +113,29 @@ final class GuestContinuationTests: XCTestCase {
         try g.drainBlocks()
         XCTAssertEqual(try cpu.read(out,8),73)
         XCTAssertEqual(g.pendingWorkCount,0)
+    }
+
+    func testIndirectResumeUsesSelfAndChecksConcreteContinuationType() throws {
+        let (g,capture,_,parent) = try start(checked:true,objectArray:true,indirect:true)
+        try g.drainBlocks()
+        let token = try g.cpu.read(parent+104,8)
+        XCTAssertNotNil(g.swiftTasks.tokens[token])
+        let container = try g.cpu.reserve(8), result = try g.cpu.reserve(8)
+        try g.cpu.write(container,token,8)
+        try g.cpu.write(result,8765,8)
+        g.cpu.x[0] = result
+        g.cpu.x[20] = container
+        let other = try g.make("Swift.CheckedContinuation.Type")+8
+        g.swiftTasks.checkedClassArrayTypes["SaySo5OtherCG"] = other
+        g.cpu.x[1] = other
+        XCTAssertThrowsError(try g.dispatch(GuestSwiftTasks.checkedResume))
+        XCTAssertNotNil(g.swiftTasks.tokens[token])
+        g.cpu.x[1] = try XCTUnwrap(g.swiftTasks.checkedClassArrayTypes["SaySo5EntryCG"])
+        try g.dispatch(GuestSwiftTasks.checkedResume)
+        XCTAssertEqual(try g.cpu.read(parent+88,8),8765)
+        XCTAssertThrowsError(try g.dispatch(GuestSwiftTasks.checkedResume))
+        try g.drainBlocks()
+        XCTAssertEqual(try g.cpu.read(capture+40,8),1)
     }
 
     func testCheckedArrayResumesWithOnlyTheStorageReference() throws {

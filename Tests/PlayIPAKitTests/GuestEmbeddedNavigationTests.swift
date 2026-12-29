@@ -143,6 +143,57 @@ final class GuestEmbeddedNavigationTests: XCTestCase {
         XCTAssertEqual(g.attributes[content]?["layoutDirty"],1)
     }
 
+    func testNextResponderFollowsTheLoadedViewAndReleasesThePreviousOne() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let window = try g.make("UIWindow"), owner = try g.make("UIViewController")
+        let embedded = try g.make("UIViewController")
+        g.application = try g.make("UIApplication")
+        XCTAssertEqual(try send(g,owner,"nextResponder"),0)
+        XCTAssertNil(g.attributes[owner]?["view"])
+        try send(g,window,"setRootViewController:",owner)
+        let root = try g.loadControllerView(owner)
+        let content = try g.loadControllerView(embedded)
+        try g.attachView(content,to:root)
+        XCTAssertEqual(try send(g,content,"nextResponder"),embedded)
+        XCTAssertEqual(try send(g,embedded,"nextResponder"),root)
+        XCTAssertEqual(try send(g,root,"nextResponder"),owner)
+        XCTAssertEqual(try send(g,owner,"nextResponder"),window)
+        XCTAssertEqual(try send(g,window,"nextResponder"),g.application)
+        let other = try g.make("UIView")
+        try send(g,embedded,"setView:",other)
+        XCTAssertEqual(try send(g,content,"nextResponder"),root)
+        XCTAssertEqual(try send(g,other,"nextResponder"),embedded)
+        XCTAssertEqual(try send(g,embedded,"nextResponder"),0)
+        try send(g,embedded,"setView:",0)
+        XCTAssertEqual(try send(g,other,"nextResponder"),0)
+    }
+
+    func testCollectionViewInheritsDirectionAndKeepsSemanticOverrides() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let parent = try g.make("UIView"), list = try g.make("UICollectionView")
+        let setter = "setSemanticContentAttribute:", effective = "effectiveUserInterfaceLayoutDirection"
+        try g.attachView(list,to:parent)
+        try send(g,parent,setter,4)
+        XCTAssertEqual(try send(g,list,"semanticContentAttribute"),0)
+        XCTAssertEqual(try send(g,list,effective),1)
+        for semantic in 1...3 {
+            try send(g,list,setter,semantic)
+            XCTAssertEqual(try send(g,list,effective),0)
+            XCTAssertEqual(try send(g,list,"semanticContentAttribute"),semantic)
+        }
+        XCTAssertThrowsError(try send(g,list,setter,5))
+        try send(g,list,setter,0)
+        XCTAssertEqual(try send(g,list,effective),1)
+        g.detachView(list)
+        XCTAssertEqual(try send(g,list,effective),0)
+        let selector = "userInterfaceLayoutDirectionForSemanticContentAttribute:relativeToLayoutDirection:"
+        g.cpu.x[3] = 1
+        XCTAssertTrue(try g.foundation(selector,parent,"UIView",0))
+        XCTAssertEqual(g.cpu.x[0],1)
+        XCTAssertTrue(try g.foundation(selector,parent,"UIView",3))
+        XCTAssertEqual(g.cpu.x[0],0)
+    }
+
     func testCoordinatorMethodsTakePrecedenceOverTheUIKitStack() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let owner = try g.make("Coordinator")

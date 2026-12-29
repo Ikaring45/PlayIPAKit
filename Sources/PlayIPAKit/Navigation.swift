@@ -136,6 +136,7 @@ extension UIKitGuest {
             _ = try runBlockHelper(entry,id,registerSelector("viewDidLoad"))
         }
         guard let view = attributes[id]?["view"] else { throw Stop("viewDidLoad の後にビューがありません") }
+        attributes[view,default:[:]]["controllerResponder"] = id
         navigation.loaded.insert(id)
         invalidateEmbeddedNavigation(id)
         return view
@@ -362,7 +363,11 @@ extension UIKitGuest {
         case "viewIfLoaded": cpu.x[0] = attributes[id]?["view"] ?? 0
         case "isViewLoaded": cpu.x[0] = (attributes[id]?["view"] ?? 0) == 0 ? 0 : 1
         case "setView:":
+            if let old = attributes[id]?["view"], attributes[old]?["controllerResponder"] == id {
+                attributes[old]?["controllerResponder"] = nil
+            }
             attributes[id,default:[:]]["view"] = arg == 0 ? nil : arg
+            if arg != 0 { attributes[arg,default:[:]]["controllerResponder"] = id }
             invalidateEmbeddedNavigation(id)
             if arg == 0 { navigation.loaded.remove(id) }
             else { try fitRootView(id) }

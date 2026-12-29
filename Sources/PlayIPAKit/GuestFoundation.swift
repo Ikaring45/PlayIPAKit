@@ -2363,6 +2363,17 @@ extension UIKitGuest {
             }
             background.localNotifications = requests
             cpu.x[0] = 0
+        case ("UIView","nextResponder"):
+            if let owner = attributes[object]?["controllerResponder"], attributes[owner]?["view"] == object {
+                cpu.x[0] = owner
+            } else { cpu.x[0] = attributes[object]?["superview"] ?? 0 }
+        case ("UIViewController","nextResponder"):
+            // A responder query must never cause a view to load.
+            if let view = attributes[object]?["view"], let parent = attributes[view]?["superview"] {
+                cpu.x[0] = parent
+            } else { cpu.x[0] = attributes[object]?["rootWindow"] ?? 0 }
+        case ("UIWindow","nextResponder"): cpu.x[0] = application
+        case ("UIResponder","nextResponder"), ("UIApplication","nextResponder"): cpu.x[0] = 0
         case ("UIApplication","keyWindow"): cpu.x[0] = visible
         case ("UIApplication","sharedApplication"): cpu.x[0] = application
         case ("UISceneSession","role"): cpu.x[0] = sceneRole
@@ -2889,8 +2900,29 @@ extension UIKitGuest {
             }
             cpu.x[0] = attributes[object]?["preferredContentSizeCategory"] ?? 0
         case ("UITraitCollection","verticalSizeClass"): cpu.x[0] = 2
-        case ("UIApplication","userInterfaceLayoutDirection"), ("UIView","effectiveUserInterfaceLayoutDirection"),
-             ("UIWindow","effectiveUserInterfaceLayoutDirection"), ("UITraitCollection","layoutDirection"),
+        case ("UIView","semanticContentAttribute"):
+            cpu.x[0] = attributes[object]?["semanticContentAttribute"] ?? 0
+        case ("UIView","setSemanticContentAttribute:"):
+            guard (0...4).contains(arg) else { throw Stop("ビューの表示方向が不正です") }
+            attributes[object,default:[:]]["semanticContentAttribute"] = arg
+            attributes[object]?["layoutDirty"] = 1
+            cpu.x[0] = 0
+        case ("UIView","userInterfaceLayoutDirectionForSemanticContentAttribute:"),
+             ("UIView","userInterfaceLayoutDirectionForSemanticContentAttribute:relativeToLayoutDirection:"):
+            let parent = selector.hasSuffix("relativeToLayoutDirection:") ? second : 0
+            guard (0...4).contains(arg), parent == 0 || parent == 1 else { throw Stop("ビューの表示方向が不正です") }
+            cpu.x[0] = arg == 0 ? parent : (arg == 4 ? 1 : 0)
+        case ("UIView","effectiveUserInterfaceLayoutDirection"), ("UIWindow","effectiveUserInterfaceLayoutDirection"):
+            // Unspecified follows the nearest semantic ancestor. Playback,
+            // spatial and forced LTR retain left-to-right ordering.
+            var view = object, depth = 0
+            while view != 0, (attributes[view]?["semanticContentAttribute"] ?? 0) == 0 {
+                guard depth < 256 else { throw Stop("ビューの表示方向の階層上限") }
+                view = attributes[view]?["superview"] ?? 0
+                depth += 1
+            }
+            cpu.x[0] = attributes[view]?["semanticContentAttribute"] == 4 ? 1 : 0
+        case ("UIApplication","userInterfaceLayoutDirection"), ("UITraitCollection","layoutDirection"),
              ("UITraitCollection","accessibilityContrast"): cpu.x[0] = 0
         case ("UITraitCollection","displayScale"): cpu.fp[0] = Int(Double(3).bitPattern)
         case ("UIScreen","brightness"): cpu.fp[0] = Int(bitPattern:UInt(collection.brightness.bitPattern))

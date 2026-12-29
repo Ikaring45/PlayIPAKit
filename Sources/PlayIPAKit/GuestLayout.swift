@@ -9,6 +9,22 @@ extension UIKitGuest {
         "alpha","setAlpha:","setExclusiveTouch:","isExclusiveTouch","setMultipleTouchEnabled:","isMultipleTouchEnabled",
         "setOpaque:","isOpaque","setTranslatesAutoresizingMaskIntoConstraints:","translatesAutoresizingMaskIntoConstraints",
         "setContentMode:","contentMode","setTag:","tag","setTintAdjustmentMode:","tintAdjustmentMode",
+        "setAccessibilityAttributedLabel:","accessibilityAttributedLabel",
+        "setAccessibilityAttributedHint:","accessibilityAttributedHint",
+        "setAccessibilityAttributedValue:","accessibilityAttributedValue",
+        "setAccessibilityLanguage:","accessibilityLanguage",
+        "setAccessibilityPath:","accessibilityPath",
+        "setAccessibilityCustomActions:","accessibilityCustomActions",
+        "setAccessibilityElements:","accessibilityElements",
+        "setAccessibilityNavigationStyle:","accessibilityNavigationStyle",
+        "setAccessibilityHeaderElements:","accessibilityHeaderElements",
+        "setAccessibilityUserInputLabels:","accessibilityUserInputLabels",
+        "setAccessibilityAttributedUserInputLabels:","accessibilityAttributedUserInputLabels",
+        "setAccessibilityContainerType:","accessibilityContainerType",
+        "setAccessibilityTextualContext:","accessibilityTextualContext",
+        "setShouldGroupAccessibilityChildren:","shouldGroupAccessibilityChildren",
+        "setAccessibilityFrame:","accessibilityFrame","setAccessibilityActivationPoint:","accessibilityActivationPoint",
+        "setAccessibilityFrameInContainerSpace:","accessibilityFrameInContainerSpace",
         "setAccessibilityIdentifier:","accessibilityIdentifier","setAccessibilityLabel:","accessibilityLabel",
         "setAccessibilityElementsHidden:","accessibilityElementsHidden","setAccessibilityViewIsModal:","accessibilityViewIsModal",
         "setAccessibilityIgnoresInvertColors:","accessibilityIgnoresInvertColors",
@@ -67,10 +83,57 @@ extension UIKitGuest {
             cpu.x[0] = attributes[id]?["setTranslatesAutoresizingMaskIntoConstraints:"] ?? 1
         case "isAccessibilityElement":
             cpu.x[0] = attributes[id]?["setIsAccessibilityElement:"] ?? (["UIButton","UILabel"].contains(kind) ? 1 : 0)
-        case "setContentMode:", "setTag:", "setTintAdjustmentMode:", "setAccessibilityIdentifier:",
-             "setAccessibilityLabel:", "setAccessibilityTraits:", "setAccessibilityHint:", "setAccessibilityValue:":
+        case "setAccessibilityFrame:", "setAccessibilityFrameInContainerSpace:", "setAccessibilityActivationPoint:":
+            let count = selector == "setAccessibilityActivationPoint:" ? 2 : 4
+            for i in 0..<count { attributes[id,default:[:]][selector+String(i)] = cpu.fp[i] }
+        case "accessibilityFrame", "accessibilityFrameInContainerSpace", "accessibilityActivationPoint":
+            let key = "setA" + selector.dropFirst() + ":"
+            let count = selector == "accessibilityActivationPoint" ? 2 : 4
+            for i in 0..<count {
+                cpu.fp[i] = attributes[id]?[key+String(i)] ?? 0
+                cpu.fpHigh[i] = 0
+            }
+        case "setShouldGroupAccessibilityChildren:": attributes[id,default:[:]][selector] = arg & 1
+        case "setAccessibilityAttributedLabel:", "setAccessibilityAttributedHint:", "setAccessibilityAttributedValue:":
+            // Retain the guest's attribute runs separately from the plain value.
+            // These fields describe accessibility and never create visual rows.
             attributes[id,default:[:]][selector] = arg
-        case "contentMode","tag","tintAdjustmentMode","accessibilityIdentifier","accessibilityLabel","accessibilityTraits",
+            let plain = selector.replacingOccurrences(of:"Attributed",with:"")
+            let ref = try arg == 0 ? 0 : make("NSString")
+            if ref != 0 { stringValues[ref] = try text(arg) }
+            attributes[id,default:[:]][plain] = ref
+        case "setAccessibilityLabel:", "setAccessibilityHint:", "setAccessibilityValue:":
+            attributes[id,default:[:]][selector] = arg
+            let other = selector.replacingOccurrences(of:"Accessibility",with:"AccessibilityAttributed")
+            attributes[id,default:[:]][other] = nil
+        case "setContentMode:", "setTag:", "setTintAdjustmentMode:", "setAccessibilityIdentifier:",
+             "setAccessibilityTraits:",
+             "setAccessibilityLanguage:",
+             "setAccessibilityPath:",
+             "setAccessibilityCustomActions:",
+             "setAccessibilityElements:",
+             "setAccessibilityNavigationStyle:",
+             "setAccessibilityHeaderElements:",
+             "setAccessibilityUserInputLabels:",
+             "setAccessibilityAttributedUserInputLabels:",
+             "setAccessibilityContainerType:",
+             "setAccessibilityTextualContext:":
+            attributes[id,default:[:]][selector] = arg
+        case "shouldGroupAccessibilityChildren",
+             "accessibilityAttributedLabel",
+             "accessibilityAttributedHint",
+             "accessibilityAttributedValue",
+             "accessibilityLanguage",
+             "accessibilityPath",
+             "accessibilityCustomActions",
+             "accessibilityElements",
+             "accessibilityNavigationStyle",
+             "accessibilityHeaderElements",
+             "accessibilityUserInputLabels",
+             "accessibilityAttributedUserInputLabels",
+             "accessibilityContainerType",
+             "accessibilityTextualContext",
+             "contentMode","tag","tintAdjustmentMode","accessibilityIdentifier","accessibilityLabel","accessibilityTraits",
              "accessibilityElementsHidden","accessibilityHint","accessibilityValue","accessibilityIgnoresInvertColors","accessibilityViewIsModal":
             let key = "set" + selector.prefix(1).uppercased() + selector.dropFirst() + ":"
             cpu.x[0] = attributes[id]?[key] ?? 0
@@ -154,6 +217,14 @@ extension UIKitGuest {
                 if let controller { try callback(controller,"viewWillLayoutSubviews") }
                 if !isLayer { try solveGuestConstraints(id) }
                 try callback(id,isLayer ? "layoutSublayers" : "layoutSubviews")
+                if !isLayer, let source = attributes[id]?["emptyInitialSource"],
+                   attributes[id]?["dataSource"] == source, attributes[id]?["sections"] == 0,
+                   attributes[id]?["reloading"] == nil, attributes[id]?["pendingInitialReload"] == nil,
+                   try collectionIsOnScreen(id) {
+                    let saved = cpu.x[1]
+                    defer { cpu.x[1] = saved }
+                    try reloadGuestCells(id)
+                }
                 if !isLayer { try layoutIntrinsicStrip(id) }
                 if let controller, attributes[controller]?["view"] == id {
                     try callback(controller,"viewDidLayoutSubviews")

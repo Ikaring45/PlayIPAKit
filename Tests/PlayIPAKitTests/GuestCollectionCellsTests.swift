@@ -12,7 +12,7 @@ final class GuestCollectionCellsTests: XCTestCase {
         return g.cpu.x[0]
     }
 
-    private func fixture() throws -> (UIKitGuest,Int,Int,Int) {
+    private func fixture(stagedReload:Bool = false) throws -> (UIKitGuest,Int,Int,Int) {
         let entry = 4096, sourceClass = 9000
         var words:[UInt32] = [
             0xd2800020,0xd65f03c0, // numberOfSections... returns 1
@@ -61,6 +61,15 @@ final class GuestCollectionCellsTests: XCTestCase {
         words[noData] |= UInt32(words.count-1-noData) << 5
         let forward = entry + 4*words.count
         words += [0xf9000802,0xf9400400,0xd65f03c0] // proxy.lastSelector=x2; return proxy.target
+        let reload = entry + 4*words.count
+        if stagedReload {
+            // Count override calls and tail-call [super reloadData] with objc_super at +24.
+            words += [0xf9400808,0x91000508,0xf9000808,0x91006000]
+            imports[16384] = "_objc_msgSendSuper2"
+            words.append(0x14000000 | UInt32((16384-entry)/4 - words.count))
+            // Count section queries at +104 and return the source's current value at +96.
+            words += [0xf9403408,0x91000508,0xf9003408,0xf9403000,0xd65f03c0]
+        }
         var data = Data(count:32)
         for word in words { withUnsafeBytes(of:word.littleEndian) { data.append(contentsOf:$0) } }
         let g = try UIKitGuest(MachImage(data)), cpu = g.cpu
@@ -102,6 +111,20 @@ final class GuestCollectionCellsTests: XCTestCase {
         g.attributes[g.visible] = ["setRootViewController:":controller]
         g.attributes[controller] = ["view":view]
         try g.updateController()
+        if stagedReload {
+            g.objects[view] = "StagedCollection"
+            g.classes[9600] = "StagedCollection"
+            g.classIDs["StagedCollection"] = 9600
+            g.initializedClasses.insert(9600)
+            g.image.imports[8248] = "_OBJC_CLASS_$_UICollectionView"
+            g.image.relocated[9600+8] = 8248
+            g.image.relocated[9600+32] = 9800
+            g.image.relocated[9800+32] = 0
+            g.addedMethods["StagedCollection"] = ["reloadData":reload]
+            g.addedMethods["Rows"]?["numberOfSectionsInCollectionView:"] = reload+20
+            try cpu.write(view+24,view,8)
+            try cpu.write(view+32,9600,8)
+        }
         return (g,view,source,completion)
     }
 
@@ -207,6 +230,111 @@ final class GuestCollectionCellsTests: XCTestCase {
         try g.cpu.write(view+16,123,8)
         try g.loadInitialGuestCells(view)
         XCTAssertEqual(try g.cpu.read(view+16,8),123)
+    }
+
+    func testAttributedAccessibilityFieldsAreMetadataOnly() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let view = try g.make("UIView"), name = try g.make("NSAttributedString")
+        g.stringValues[name] = "Assistive description"
+        for key in ["Label","Hint","Value"] {
+            try send(g,view,"setAccessibilityAttributed" + key + ":",name)
+            XCTAssertEqual(try send(g,view,"accessibilityAttributed" + key),name)
+            let plain = try send(g,view,"accessibility" + key)
+            XCTAssertEqual(try g.text(plain),"Assistive description")
+            try send(g,view,"setAccessibility" + key + ":",0)
+            XCTAssertEqual(try send(g,view,"accessibilityAttributed" + key),0)
+        }
+        for (key,values) in [("Frame",[4.5,8.0,320.0,60.0]),("ActivationPoint",[1.0,-2.0])] {
+            let bits = values.map { Int(truncatingIfNeeded:$0.bitPattern) }
+            for (i,v) in bits.enumerated() { g.cpu.fp[i] = v }
+            try send(g,view,"setAccessibility" + key + ":")
+            for i in bits.indices { g.cpu.fp[i] = 0 }
+            try send(g,view,"accessibility" + key)
+            XCTAssertEqual(Array(g.cpu.fp.prefix(bits.count)),bits)
+        }
+        try send(g,view,"setAccessibilityAttributedLabel:",name)
+        XCTAssertNil(g.labels[view])
+        XCTAssertTrue(try g.displayedLabels(in:view).isEmpty)
+    }
+
+    func testEmptyInitialOverrideRetriesOnlyOnceOnLayoutInvalidation() throws {
+        for ready in [true,false] {
+            let (g,view,source,_) = try fixture(stagedReload:true)
+            XCTAssertEqual(try g.snapshot().screen?.labels.count,0)
+            XCTAssertEqual(try g.cpu.read(source+104,8),1)
+            if ready { try g.cpu.write(source+96,1,8) }
+            try send(g,view,"setNeedsLayout")
+            XCTAssertEqual(try g.snapshot().screen?.labels.count,ready ? 2 : 0)
+            XCTAssertEqual(try g.cpu.read(source+104,8),2)
+            let cells = g.children[view]
+            try g.cpu.write(source+96,1,8)
+            try g.cpu.write(source+8,1,8)
+            try send(g,view,"setNeedsLayout")
+            XCTAssertEqual(try g.snapshot().screen?.labels.count,ready ? 2 : 0)
+            XCTAssertEqual(g.children[view],cells)
+            XCTAssertEqual(try g.cpu.read(source+104,8),2)
+            XCTAssertEqual(try g.cpu.read(view+16,8),1)
+        }
+    }
+
+    func testExplicitReloadSupersedesPendingEmptySourceRetry() throws {
+        let (g,view,source,_) = try fixture(stagedReload:true)
+        XCTAssertEqual(try g.snapshot().screen?.labels.count,0)
+        try g.cpu.write(source+96,1,8)
+        let reload = try XCTUnwrap(g.addedMethods["StagedCollection"]?["reloadData"])
+        try g.runBlockHelper(reload,view,g.registerSelector("reloadData"))
+        try g.cpu.write(source+8,1,8)
+        try send(g,view,"setNeedsLayout")
+        XCTAssertEqual(try g.snapshot().screen?.labels.map(\.text),["Guest row","Guest row"])
+        XCTAssertEqual(try send(g,view,"numberOfItemsInSection:",0),3)
+        XCTAssertEqual(try g.cpu.read(source+104,8),2)
+    }
+
+    func testCellSelectionBackgroundStaysBehindGuestContent() throws {
+        let (g,view,_,_) = try fixture()
+        try send(g,view,"reloadData")
+        let visible = try send(g,view,"visibleCells")
+        let cell = try XCTUnwrap(g.collection.arrays[visible]?.first)
+        let content = try send(g,cell,"contentView")
+        let normal = try g.make("UIView"), selected = try g.make("UIView")
+        try send(g,cell,"setSelectedBackgroundView:",selected)
+        XCTAssertEqual(try send(g,cell,"selectedBackgroundView"),selected)
+        XCTAssertNil(g.attributes[selected]?["superview"])
+        try send(g,cell,"setHighlighted:",1)
+        try send(g,cell,"setBackgroundView:",normal)
+        XCTAssertEqual(g.children[cell],[normal,selected,content])
+        XCTAssertEqual(g.viewFrames[selected],g.viewFrames[content])
+        try send(g,cell,"setSelected:",1)
+        try send(g,cell,"setHighlighted:",0)
+        XCTAssertEqual(g.children[cell],[normal,selected,content])
+        try send(g,cell,"setSelected:",0)
+        XCTAssertEqual(g.children[cell],[normal,content])
+        try send(g,cell,"setBackgroundView:",0)
+        XCTAssertEqual(g.children[cell],[content])
+        try send(g,cell,"setSelectedBackgroundView:",0)
+        XCTAssertEqual(try send(g,cell,"selectedBackgroundView"),0)
+        XCTAssertThrowsError(try send(g,cell,"setBackgroundView:",content))
+    }
+
+    func testGuestCellSelectionAndHighlightAreIndependent() throws {
+        let (g,view,_,_) = try fixture()
+        try send(g,view,"reloadData")
+        let list = try send(g,view,"visibleCells")
+        let cells = try XCTUnwrap(g.collection.arrays[list])
+        let first = try XCTUnwrap(cells.first), last = try XCTUnwrap(cells.last)
+        XCTAssertNotEqual(first,last)
+        XCTAssertEqual(try send(g,first,"isSelected"),0)
+        XCTAssertEqual(try send(g,first,"isHighlighted"),0)
+        try send(g,first,"setSelected:",1)
+        XCTAssertEqual(try send(g,first,"isSelected"),1)
+        XCTAssertEqual(try send(g,first,"isHighlighted"),0)
+        try send(g,first,"setHighlighted:",1)
+        try send(g,first,"setSelected:",0)
+        XCTAssertEqual(try send(g,first,"isSelected"),0)
+        XCTAssertEqual(try send(g,first,"isHighlighted"),1)
+        XCTAssertEqual(try send(g,last,"isHighlighted"),0)
+        try send(g,first,"setHighlighted:",0)
+        XCTAssertEqual(try send(g,first,"isHighlighted"),0)
     }
 
     func testFirstVisibleLayoutLoadsCellsOnceWithoutReloadData() throws {

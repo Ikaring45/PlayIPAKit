@@ -26,6 +26,35 @@ extension UIKitGuest {
             }
             return true
         }
+        if kind == "UICollectionViewCell" {
+            switch selector {
+            case "isSelected","isHighlighted":
+                cpu.x[0] = attributes[object]?[selector] ?? 0
+                return true
+            case "setSelected:","setHighlighted:":
+                let key = selector == "setSelected:" ? "isSelected" : "isHighlighted"
+                attributes[object,default:[:]][key] = arg & 1
+                try updateSelectionBackground(object)
+                return true
+            case "backgroundView","selectedBackgroundView":
+                cpu.x[0] = attributes[object]?[selector] ?? 0
+                return true
+            case "setBackgroundView:","setSelectedBackgroundView:":
+                let key = selector == "setBackgroundView:" ? "backgroundView" : "selectedBackgroundView"
+                let old = attributes[object]?[key]
+                if arg != 0 {
+                    let other = key == "backgroundView" ? "selectedBackgroundView" : "backgroundView"
+                    guard objects[arg] != nil, arg != object, arg != attributes[object]?[other],
+                          arg != attributes[object]?["contentView"] else { throw Stop("セルの背景が不正です") }
+                    if key == "backgroundView" { try installCellBackground(arg,in:object,at:0) }
+                }
+                if let old, old != arg, attributes[old]?["superview"] == object { detachView(old) }
+                attributes[object,default:[:]][key] = arg == 0 ? nil : arg
+                try updateSelectionBackground(object)
+                return true
+            default: break
+            }
+        }
         switch selector {
         case "reuseIdentifier": cpu.x[0] = attributes[object]?["reuseIdentifier"] ?? 0
         case "contentView" where kind == "UICollectionViewCell":
@@ -40,6 +69,23 @@ extension UIKitGuest {
         default: return false
         }
         return true
+    }
+
+    private func installCellBackground(_ view:Int,in cell:Int,at position:Int) throws {
+        try reorderView("insertSubview:atIndex:",parent:cell,child:view,relative:position)
+        let frame = viewFrames[cell] ?? [0,0,0,0]
+        viewFrames[view] = [0,0,frame[2],frame[3]]
+        attributes[view,default:[:]]["autoresizingMask"] = 18
+        attributes[view]?["layoutDirty"] = 1
+    }
+
+    private func updateSelectionBackground(_ cell:Int) throws {
+        guard let bg = attributes[cell]?["selectedBackgroundView"] else { return }
+        if attributes[cell]?["isSelected"] == 1 || attributes[cell]?["isHighlighted"] == 1 {
+            let normal = attributes[cell]?["backgroundView"]
+            let index = normal != nil && normal == children[cell]?.first ? 1 : 0
+            try installCellBackground(bg,in:cell,at:index)
+        } else if attributes[bg]?["superview"] == cell { detachView(bg) }
     }
 
     private func isGuestCell(_ object:Int) throws -> Bool {
@@ -116,7 +162,7 @@ extension UIKitGuest {
     // Query the guest only after the collection belongs to the front
     // controller's displayed tree. A positive frame in a detached page is
     // insufficient. Use the same placement and clipping rules as the renderer.
-    private func collectionIsOnScreen(_ view:Int) throws -> Bool {
+    func collectionIsOnScreen(_ view:Int) throws -> Bool {
         try collectionVisibleBounds(view) != nil
     }
 
@@ -231,6 +277,13 @@ extension UIKitGuest {
             let selector = cpu.x[1] != 0 ? cpu.x[1] : try registerSelector("reloadData")
             attributes[view]?["pendingInitialReload"] = nil
             try runBlockHelper(entry,view,selector)
+            // An override can call super while its data source is still
+            // preparing the first snapshot. A subsequent layout invalidation
+            // may be its first opportunity to expose the completed sections.
+            if attributes[view]?["sections"] == 0, attributes[view]?["dataSource"] == source,
+               attributes[view]?["pendingInitialReload"] == nil {
+                attributes[view]?["emptyInitialSource"] = source
+            }
             return
         }
         try reloadGuestCells(view,initial:true)
@@ -240,6 +293,7 @@ extension UIKitGuest {
     // titles, images and subviews must come from the guest's own callbacks.
     func reloadGuestCells(_ view:Int,usingCachedCounts:Bool = false,initial:Bool = false) throws {
         guard attributes[view]?["reloading"] == nil else { throw Stop("セル再読み込みの再入") }
+        attributes[view,default:[:]]["emptyInitialSource"] = nil
         attributes[view,default:[:]]["reloading"] = 1
         defer {
             for key in ["reloading","pendingPath","cellWidth","cellHeight"] { attributes[view]?[key] = nil }

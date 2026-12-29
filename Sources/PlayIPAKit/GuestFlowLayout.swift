@@ -191,6 +191,7 @@ extension UIKitGuest {
             if key == "dataSource", (attributes[view]?[key] ?? 0) != arg {
                 // A new source will be queried during the first visible layout,
                 // after the guest has had a chance to register its cell types.
+                attributes[view,default:[:]]["emptyInitialSource"] = nil
                 attributes[view,default:[:]]["pendingInitialReload"] = arg == 0 ? nil : arg
                 attributes[view]?["pendingVisibleReload"] = nil
                 attributes[view]?["batchAwaitingDisplay"] = nil

@@ -1030,6 +1030,8 @@ final class UIKitGuest {
         "AVAssetDownloadURLSession":"NSURLSession",
         "NSMutableOrderedSet":"NSOrderedSet","NSCountedSet":"NSMutableSet",
         "NSMutableDictionary":"NSDictionary","NSMutableArray":"NSArray","NSMutableData":"NSData",
+        "NSMutableAttributedString":"NSAttributedString","NSMutableParagraphStyle":"NSParagraphStyle",
+        "NSMutableCharacterSet":"NSCharacterSet",
         "NSMutableIndexSet":"NSIndexSet","NSMutableString":"NSString","NSMutableSet":"NSSet","NSMutableURLRequest":"NSURLRequest"
     ]
 

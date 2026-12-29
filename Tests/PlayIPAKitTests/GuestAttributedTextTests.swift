@@ -15,6 +15,36 @@ final class GuestAttributedTextTests:XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testTextSubclassesInheritAndExecuteGuestCategoryMethods() throws {
+        let base = 4096
+        var image = Data(count:32+128)
+        func put(_ offset:Int,_ value:Int,_ size:Int = 4) {
+            for i in 0..<size { image[32+offset+i] = UInt8(truncatingIfNeeded:value >> (8*i)) }
+        }
+        put(0,24)
+        put(4,1)
+        put(8,base+48,8)
+        put(24,base+80,8)
+        for (i,c) in "textTestValue".utf8.enumerated() { put(48+i,Int(c),1) }
+        put(80,0x52800540) // mov w0,#42
+        put(84,0xd65f03c0) // ret
+        let g = try UIKitGuest(MachImage(image))
+        g.image.segments.append((base,32,128))
+        for name in ["AttributedString","CharacterSet","ParagraphStyle"] {
+            g.categories["NS"+name] = [base]
+            let target = try g.make("NSMutable"+name)
+            try send(g,target,"textTestValue")
+            let entry = try XCTUnwrap(g.cpu.continuation)
+            XCTAssertEqual(entry,base+80)
+            XCTAssertEqual(g.cpu.x[0],target)
+            g.cpu.continuation = nil
+            try g.cpu.execute(entry,call:g.dispatch)
+            XCTAssertEqual(g.cpu.x[0],42)
+            XCTAssertNil(try g.externalCategory("NSMutable"+name,"textTestValue",isClass:true))
+        }
+        XCTAssertNil(try g.externalCategory("NSMutableString","textTestValue",isClass:false))
+    }
+
     func testLongestRangesClipToSearchRangeAndIgnoreUnrelatedStyles() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let run = try g.make("NSMutableAttributedString"), out = try g.cpu.reserve(16)

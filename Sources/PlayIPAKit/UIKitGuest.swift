@@ -1499,6 +1499,25 @@ final class UIKitGuest {
                 return values
             }
             cpu.x[0] = components(0) == components(length) ? 1 : 0
+        case "_CGRectContainsRect","_CGRectIntersectsRect","_CGRectContainsPoint",
+             "_CGRectIsEmpty","_CGRectIsNull","_CGRectIsInfinite","_CGRectIntersection","_CGRectUnion":
+            let v = cpu.fp.prefix(8).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+            let a = CGRect(x:v[0],y:v[1],width:v[2],height:v[3])
+            let b = CGRect(x:v[4],y:v[5],width:v[6],height:v[7])
+            switch symbol {
+            case "_CGRectContainsRect": cpu.x[0] = a.contains(b) ? 1 : 0
+            case "_CGRectIntersectsRect": cpu.x[0] = a.intersects(b) ? 1 : 0
+            case "_CGRectContainsPoint": cpu.x[0] = a.contains(CGPoint(x:v[4],y:v[5])) ? 1 : 0
+            case "_CGRectIsEmpty": cpu.x[0] = a.isEmpty ? 1 : 0
+            case "_CGRectIsNull": cpu.x[0] = a.isNull ? 1 : 0
+            case "_CGRectIsInfinite": cpu.x[0] = a.isInfinite ? 1 : 0
+            default:
+                let rect = symbol == "_CGRectIntersection" ? a.intersection(b) : a.union(b)
+                for (i,n) in [rect.origin.x,rect.origin.y,rect.size.width,rect.size.height].enumerated() {
+                    cpu.fp[i] = Int(truncatingIfNeeded:Double(n).bitPattern)
+                    cpu.fpHigh[i] = 0
+                }
+            }
         case "_CGRectStandardize","_CGRectIntegral":
             for axis in 0..<2 {
                 var origin = Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[axis]))
@@ -3625,7 +3644,7 @@ final class UIKitGuest {
             return slot
         }
         var constants = [String:Int]()
-        let geometry = ["_CGPointZero":16,"_CGSizeZero":16,"_CGRectZero":32,"_UIEdgeInsetsZero":32,
+        let geometry = ["_CGPointZero":16,"_CGSizeZero":16,"_CGRectZero":32,"_CGRectNull":32,"_CGRectInfinite":32,"_UIEdgeInsetsZero":32,
                         "_NSDirectionalEdgeInsetsZero":32,"_CGAffineTransformIdentity":48]
         for (site,symbol) in image.imports {
             if symbol == "_CATransform3DIdentity", constants[symbol] == nil {
@@ -3637,6 +3656,12 @@ final class UIKitGuest {
             // backing storage the guest would interpret GOT entries as doubles.
             if let size = geometry[symbol], constants[symbol] == nil {
                 let address = try cpu.reserve(size)
+                if symbol == "_CGRectNull" || symbol == "_CGRectInfinite" {
+                    let r = symbol == "_CGRectNull" ? CGRect.null : CGRect.infinite
+                    for (i,n) in [r.origin.x,r.origin.y,r.size.width,r.size.height].enumerated() {
+                        try cpu.write(address+8*i,Int(truncatingIfNeeded:Double(n).bitPattern),8)
+                    }
+                }
                 if symbol == "_CGAffineTransformIdentity" {
                     try cpu.write(address,Int(1.0.bitPattern),8)
                     try cpu.write(address+24,Int(1.0.bitPattern),8)

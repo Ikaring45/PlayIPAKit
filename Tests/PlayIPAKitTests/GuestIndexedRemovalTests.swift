@@ -64,6 +64,36 @@ final class GuestIndexedRemovalTests: XCTestCase {
         XCTAssertEqual(try convert("_CGRectIntegral",[.infinity,.infinity,0,0]),[.infinity,.infinity,0,0])
     }
 
+    func testRectQueriesAndOperationsUseTwoFloatingPointArguments() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        func query(_ name:String,_ first:[Double],_ second:[Double] = []) throws -> Int {
+            for (i,v) in (first + second).enumerated() {
+                g.cpu.fp[i] = Int(truncatingIfNeeded:v.bitPattern)
+            }
+            try g.dispatch("_CGRect" + name)
+            return g.cpu.x[0]
+        }
+        func result() -> [Double] {
+            g.cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) }
+        }
+        let bounds:[Double] = [1.5,2,10,4]
+        let overlap:[Double] = [4.5,0,10,3]
+        XCTAssertEqual(try query("ContainsRect",bounds,[1.5,2,5,4]),1)
+        XCTAssertEqual(try query("ContainsRect",bounds,overlap),0)
+        XCTAssertEqual(try query("ContainsPoint",bounds,[3,3]),1)
+        XCTAssertEqual(try query("ContainsPoint",bounds,[99,3]),0)
+        XCTAssertEqual(try query("IntersectsRect",bounds,overlap),1)
+        XCTAssertEqual(try query("IntersectsRect",bounds,[44,0,1,1]),0)
+        _ = try query("Intersection",bounds,overlap)
+        XCTAssertEqual(result(),[4.5,2,7,1])
+        _ = try query("Union",bounds,overlap)
+        XCTAssertEqual(result(),[1.5,0,13,6])
+        _ = try query("Intersection",bounds,[44,0,1,1])
+        XCTAssertEqual(try query("IsNull",result()),1)
+        XCTAssertEqual(try query("IsEmpty",[0,1,2,0]),1)
+        XCTAssertEqual(try query("IsInfinite",bounds),0)
+    }
+
     func testRemovesOriginalPositionsPreservingDuplicatesAndCopies() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let array = try g.make("NSMutableArray")

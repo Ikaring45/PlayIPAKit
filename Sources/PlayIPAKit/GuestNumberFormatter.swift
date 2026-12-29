@@ -5,13 +5,17 @@ extension UIKitGuest {
     // exists only for the duration of a lookup or conversion.
     func numberFormatterCall(_ selector:String,_ object:Int,_ arg:Int) throws -> Bool {
         func style(_ raw:Int) throws -> NumberFormatter.Style {
-            guard raw >= 0, let value = NumberFormatter.Style(rawValue:.init(raw)) else {
+            // Imported Objective-C enums can retain unknown raw values.
+            let supported:[NumberFormatter.Style] = [.none,.decimal,.currency,.percent,.scientific,
+                .spellOut,.ordinal,.currencyISOCode,.currencyPlural,.currencyAccounting]
+            guard let value = supported.first(where:{ Int($0.rawValue) == raw }) else {
                 throw Stop("数値書式の種類が不正です")
             }
             return value
         }
         func rounding(_ raw:Int) throws -> NumberFormatter.RoundingMode {
-            guard raw >= 0, let value = NumberFormatter.RoundingMode(rawValue:.init(raw)) else {
+            let supported:[NumberFormatter.RoundingMode] = [.ceiling,.floor,.down,.up,.halfEven,.halfDown,.halfUp]
+            guard let value = supported.first(where:{ Int($0.rawValue) == raw }) else {
                 throw Stop("丸め方法が不正です")
             }
             return value

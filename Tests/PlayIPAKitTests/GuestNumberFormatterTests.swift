@@ -105,6 +105,8 @@ final class GuestNumberFormatterTests: XCTestCase {
         XCTAssertThrowsError(try send(g,f,"setMinimumFractionDigits:",-1))
         XCTAssertThrowsError(try send(g,f,"setMaximumFractionDigits:",Int.max))
         XCTAssertThrowsError(try send(g,f,"setRoundingMode:",-1))
+        XCTAssertThrowsError(try send(g,f,"setRoundingMode:",999))
+        XCTAssertEqual(try send(g,f,"numberStyle"),0)
         XCTAssertThrowsError(try send(g,f,"setLocale:",string(g,"en_US")))
         XCTAssertThrowsError(try send(g,f,"setGroupingSeparator:",string(g,String(repeating:"X",count:129))))
         XCTAssertThrowsError(try send(g,f,"numberFromString:",string(g,String(repeating:"0",count:4097))))

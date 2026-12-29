@@ -70,6 +70,25 @@ final class GuestLayerLayoutTests: XCTestCase {
         }
     }
 
+    func testPresentedTurnDisplaysAttachedLayersAfterLayoutAndLeavesHiddenWorkQueued() throws {
+        let (g,view,backing) = try fixture()
+        g.addedMethods["CustomLayer"]?["display"] = 4096
+        let hidden = try g.make("CALayer"), detached = try g.make("CALayer")
+        XCTAssertTrue(try g.layerCall("addSublayer:",backing,"CALayer",hidden))
+        g.attributes[hidden,default:[:]]["setHidden:"] = 1
+        for id in [backing,hidden,detached] {
+            XCTAssertTrue(try g.layerAnimationCall("setNeedsDisplay",id,0))
+        }
+        g.launchUI.presenting = true
+        _ = try g.frameForView(view)
+        XCTAssertEqual(try g.cpu.read(backing+8,8),2)
+        XCTAssertEqual(g.dirtyDisplayLayers,[hidden,detached])
+        g.attributes[hidden]?["setHidden:"] = 0
+        _ = try g.frameForView(view)
+        XCTAssertEqual(try g.cpu.read(backing+8,8),2)
+        XCTAssertEqual(g.dirtyDisplayLayers,[detached])
+    }
+
     func testBoundsRedrawOnlyWhenRequestedAndCoalesces() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let view = try g.make("UIView"), backing = try g.backingLayer(view)

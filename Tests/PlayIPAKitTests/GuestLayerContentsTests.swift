@@ -17,6 +17,36 @@ final class GuestLayerContentsTests:XCTestCase {
         return try g.registerPicture(raster,scale:1)
     }
 
+    func testContentsGravityStringConstantsCompareByValue() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let layer = try g.make("CALayer")
+        g.image.imports[8192] = "_kCAGravityResize"
+        g.image.imports[8200] = "_kCAGravityResizeAspectFill"
+        let first = try send(g,layer,"contentsGravity")
+        XCTAssertEqual(try send(g,8192,"isEqual:",first),1)
+        XCTAssertEqual(try send(g,first,"isEqual:",8200),0)
+        try send(g,layer,"setContentsGravity:",8200)
+        let value = try send(g,layer,"contentsGravity")
+        XCTAssertEqual(try g.text(value),"resizeAspectFill")
+        XCTAssertEqual(try send(g,value,"isEqual:",g.modelText("resizeAspectFill")),1)
+    }
+
+    func testGuestImageReportsStraightRGBAAndRetainsColorSpace() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let image = try send(g,bitmap(g),"CGImage")
+        g.cpu.x[0] = image
+        try g.dispatch("_CGImageGetAlphaInfo")
+        XCTAssertEqual(g.cpu.x[0],3)
+        g.cpu.x[0] = image
+        try g.dispatch("_CGImageGetColorSpace")
+        let space = g.cpu.x[0]
+        try g.dispatch("_CGColorSpaceGetModel")
+        XCTAssertEqual(g.cpu.x[0],1)
+        g.cpu.x[0] = image
+        try g.dispatch("_CGImageGetColorSpace")
+        XCTAssertEqual(g.cpu.x[0],space)
+    }
+
     func testBackingContentsRequiresPixelsAndCanBeCleared() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let root = try g.make("UIView"), backing = try g.backingLayer(root)

@@ -357,6 +357,32 @@ extension UIKitGuest {
         dirtyDisplayLayers.insert(layer)
     }
 
+    // A completed main-queue turn can present a screen before the next
+    // timer tick. Flush only already requested, attached layers after layout.
+    // New requests created by a display callback belong to a later turn.
+    func displayAttachedLayers(_ root:Int) throws {
+        guard !dirtyDisplayLayers.isEmpty else { return }
+        let pending = dirtyDisplayLayers
+        var stack = [(root,false)], visited = Set<Int>()
+        var targets = [Int]()
+        while let (id,layer) = stack.popLast() {
+            guard visited.count < 12288, visited.insert(id).inserted else {
+                throw Stop("再描画するレイヤーの階層が不正です")
+            }
+            if attributes[id]?["setHidden:"] == 1 { continue }
+            if layer {
+                if pending.contains(id) { targets.append(id) }
+                for child in (layerChildren[id] ?? []).reversed() { stack.append((child,true)) }
+            } else {
+                for child in (children[id] ?? []).reversed() { stack.append((child,false)) }
+                if let backing = attributes[id]?["layer"] { stack.append((backing,true)) }
+            }
+        }
+        for id in targets where dirtyDisplayLayers.contains(id) {
+            try redrawLayer(id)
+        }
+    }
+
     private func redrawLayer(_ id:Int,override:Bool = true) throws {
         dirtyDisplayLayers.remove(id)
         guard attributes[id]?["displaying"] != 1 else { return }

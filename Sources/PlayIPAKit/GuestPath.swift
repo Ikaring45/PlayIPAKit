@@ -280,6 +280,10 @@ extension UIKitGuest {
 
     func bezierCall(_ selector:String,_ id:Int,_ arg:Int) throws -> Bool {
         switch selector {
+        case "addClip":
+            try paintGuestPath(pathElements(id),stroke:nil,
+                               evenOdd:attributes[id]?["setUsesEvenOddFillRule:"] == 1,
+                               blend:nil,alpha:1,clip:true)
         case "fill","fillWithBlendMode:alpha:","stroke","strokeWithBlendMode:alpha:":
             let stroke = selector.hasPrefix("stroke") ? GuestBezierStroke(attributes[id] ?? [:]) : nil
             let explicit = selector.hasSuffix("alpha:")

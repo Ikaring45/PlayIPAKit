@@ -2,6 +2,12 @@ import Foundation
 
 extension UIKitGuest {
     static let layerStrings = [
+        "_kCAGravityResize":"resize", "_kCAGravityResizeAspect":"resizeAspect",
+        "_kCAGravityResizeAspectFill":"resizeAspectFill", "_kCAGravityCenter":"center",
+        "_kCAGravityTop":"top", "_kCAGravityBottom":"bottom",
+        "_kCAGravityLeft":"left", "_kCAGravityRight":"right",
+        "_kCAGravityTopLeft":"topLeft", "_kCAGravityTopRight":"topRight",
+        "_kCAGravityBottomLeft":"bottomLeft", "_kCAGravityBottomRight":"bottomRight",
         "_kCALineCapButt":"butt","_kCALineCapRound":"round","_kCALineCapSquare":"square",
         "_kCALineJoinMiter":"miter","_kCALineJoinRound":"round","_kCALineJoinBevel":"bevel",
         "_kCAFillRuleNonZero":"non-zero","_kCAFillRuleEvenOdd":"even-odd",

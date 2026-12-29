@@ -826,6 +826,34 @@ final class GuestCPU {
             case _ where op & 0xffe0fc00 == 0x4ee08400:
                 fp[d] = fp[n] &+ fp[m]
                 fpHigh[d] = fpHigh[n] &+ fpHigh[m]
+            // Floating-point vector comparisons against immediate zero.
+            // The mask is all ones for each true lane. NaNs are unordered.
+            case _ where op & 0x9fbfec00 == 0x0ea0c800 || op & 0xbfbffc00 == 0x0ea0e800:
+                let wide = op & 0x40000000 != 0, doubles = op & 0x400000 != 0
+                guard wide || !doubles else { throw Stop("不正な SIMD 浮動小数点比較の幅") }
+                func matchesZero(_ value:Double) -> Bool {
+                    switch op & 0xbfbffc00 {
+                    case 0x0ea0c800: return value > 0
+                    case 0x2ea0c800: return value >= 0
+                    case 0x0ea0d800: return value == 0
+                    case 0x2ea0d800: return value <= 0
+                    default: return value < 0
+                    }
+                }
+                func compareHalf(_ word:Int) -> Int {
+                    if doubles {
+                        return matchesZero(Double(bitPattern:UInt64(truncatingIfNeeded:word))) ? -1 : 0
+                    }
+                    var result = 0
+                    for shift in [0,32] {
+                        let value = Float(bitPattern:UInt32(truncatingIfNeeded:word >> shift))
+                        if matchesZero(Double(value)) { result |= 0xffffffff << shift }
+                    }
+                    return result
+                }
+                let low = compareHalf(fp[n]), high = wide ? compareHalf(fpHigh[n]) : 0
+                fp[d] = low
+                fpHigh[d] = high
             // FCMEQ, packed single or double. Ordered equality treats
             // signed zeros as equal and leaves every NaN lane clear.
             case _ where op & 0xbfe0fc00 == 0x0e20e400 || op & 0xffe0fc00 == 0x4e60e400:

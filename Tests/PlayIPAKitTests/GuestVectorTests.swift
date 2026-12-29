@@ -197,6 +197,38 @@ final class GuestVectorTests:XCTestCase {
         XCTAssertThrowsError(try invalid.cpu.execute(4096,call:invalid.dispatch))
     }
 
+    func testPackedFloatingComparisonAgainstZero() throws {
+        // FCMLE v3.2d, v3.2d, #0.0 followed by FCMLE v4.2d, v2.2d, #0.0.
+        let g = try example([0x6ee0d863,0x6ee0d844]), cpu = g.cpu
+        cpu.fp[3] = Int(truncatingIfNeeded:(-2.0).bitPattern)
+        cpu.fpHigh[3] = Int(truncatingIfNeeded:Double.nan.bitPattern)
+        cpu.fp[2] = Int(truncatingIfNeeded:(-0.0).bitPattern)
+        cpu.fpHigh[2] = Int(truncatingIfNeeded:1.0.bitPattern)
+        try cpu.execute(4096,call:g.dispatch)
+        XCTAssertEqual(cpu.fp[3],-1)
+        XCTAssertEqual(cpu.fpHigh[3],0)
+        XCTAssertEqual(cpu.fp[4],-1)
+        XCTAssertEqual(cpu.fpHigh[4],0)
+    }
+
+    func testPackedFloatingZeroPredicatesAndNarrowResult() throws {
+        let cases:[(UInt32,Int,Int)] = [
+            (0x4ea0c863,0,0xffffffff), (0x6ea0c863,-4294967296,0xffffffff),
+            (0x4ea0d863,-4294967296,0), (0x6ea0d863,-1,0),
+            (0x4ea0e863,0xffffffff,0), (0x2ea0d863,-1,0)
+        ]
+        for (op,low,high) in cases {
+            let g = try example([op]), cpu = g.cpu
+            cpu.fp[3] = Int(Float(-1).bitPattern)
+            cpu.fpHigh[3] = Int(Float.nan.bitPattern) << 32 | Int(Float(1).bitPattern)
+            try cpu.execute(4096,call:g.dispatch)
+            XCTAssertEqual(cpu.fp[3],low)
+            XCTAssertEqual(cpu.fpHigh[3],high)
+        }
+        let invalid = try example([0x2ee0d863])
+        XCTAssertThrowsError(try invalid.cpu.execute(4096,call:invalid.dispatch))
+    }
+
     func testPackedEqualityAgainstZeroDoesNotReadV0() throws {
         // CMEQ v2.8b, v1.8b, #0. Nonzero V0 must not act as the RHS.
         let g = try example([0x0e209822]), cpu = g.cpu

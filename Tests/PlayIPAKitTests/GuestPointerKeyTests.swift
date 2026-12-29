@@ -13,6 +13,28 @@ final class GuestPointerKeyTests: XCTestCase {
         return g.cpu.x[0]
     }
 
+    func testAtomicStructCopyPreservesOverlapAndChargesTransferBudget() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32))), cpu = g.cpu
+        let start = cpu.low + 32
+        for i in 0..<4 { try cpu.write(start + i*8,100+i,8) }
+        func copy(_ dest:Int,_ from:Int,_ count:Int) throws {
+            cpu.x[0] = dest
+            cpu.x[1] = from
+            cpu.x[2] = count
+            cpu.x[3] = 1
+            cpu.x[4] = 0
+            try g.dispatch("_objc_copyStruct")
+        }
+        cpu.remainingTransfer = 48
+        try copy(start+8,start,32)
+        for i in 0..<4 { XCTAssertEqual(try cpu.read(start+8+i*8,8),100+i) }
+        try copy(start,start+8,16)
+        XCTAssertEqual(try cpu.read(start+8,8),101)
+        XCTAssertEqual(cpu.remainingTransfer,0)
+        XCTAssertThrowsError(try copy(start,start+8,16))
+        XCTAssertThrowsError(try copy(start,start+8,-1))
+    }
+
     func testURLIdentityUsesResolvedValueForEqualityHashAndDictionaryLookup() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         g.image.imports[8192] = "_OBJC_CLASS_$_NSURL"
@@ -34,6 +56,17 @@ final class GuestPointerKeyTests: XCTestCase {
         try send(g,map,"setObject:forKey:",first,other)
         XCTAssertEqual(try send(g,map,"objectForKey:",again),base)
         XCTAssertEqual(try send(g,map,"count"),2)
+    }
+
+    func testHashTableAnyObjectDoesNotConsumeTheEntry() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let table = try g.make("NSHashTable"), member = try g.make("NSObject")
+        XCTAssertEqual(try send(g,table,"anyObject"),0)
+        try send(g,table,"addObject:",member)
+        XCTAssertEqual(try send(g,table,"anyObject"),member)
+        XCTAssertEqual(try send(g,table,"count"),1)
+        try send(g,table,"removeObject:",member)
+        XCTAssertEqual(try send(g,table,"anyObject"),0)
     }
 
     func testMapTableUsesGuestEqualityExceptInPointerMode() throws {

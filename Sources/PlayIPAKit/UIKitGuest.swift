@@ -1607,7 +1607,7 @@ final class UIKitGuest {
              "_CGContextSetShouldAntialias", "_CGContextSetAllowsAntialiasing",
              "_CGContextSetInterpolationQuality", "_CGContextGetInterpolationQuality",
              "_CGContextSetTextPosition", "_CGContextGetTextPosition", "_CGContextSetTextMatrix", "_CGContextGetTextMatrix",
-             "_CGContextGetCTM", "_CGContextTranslateCTM", "_CGContextScaleCTM", "_CGContextClipToMask",
+             "_CGContextGetCTM", "_CGContextTranslateCTM", "_CGContextScaleCTM", "_CGContextClipToMask", "_CGContextClipToRect", "_CGContextGetClipBoundingBox",
              "_CGContextDrawImage", "_CGImageGetWidth", "_CGImageGetHeight",
              "_CGContextSetRGBFillColor", "_CGContextSetGrayFillColor",
              "_CGContextSetRGBStrokeColor", "_CGContextSetGrayStrokeColor", "_CGContextSetStrokeColorWithColor",
@@ -1630,6 +1630,15 @@ final class UIKitGuest {
                 cpu.fp[0] = Int(truncatingIfNeeded:rgba[3].bitPattern)
             }
             cpu.fpHigh[0] = 0
+        case "_CGImageGetAlphaInfo","_CGImageGetColorSpace":
+            guard pictures[id] != nil else { throw Stop("不明な CGImage") }
+            // GuestRaster is straight RGBA, with alpha in the final component.
+            if symbol == "_CGImageGetAlphaInfo" { cpu.x[0] = 3 }
+            else if let space = attributes[id]?["imageColorSpace"] { cpu.x[0] = space }
+            else {
+                try colorFunction("_CGColorSpaceCreateDeviceRGB",0)
+                attributes[id,default:[:]]["imageColorSpace"] = cpu.x[0]
+            }
         case "_CGColorRetain", "_CGColorRelease":
             guard id == 0 || type(id) == "CGColor" else { throw Stop("不明な CGColor") }
         case "_objc_copyWeak","_objc_moveWeak","_swift_unknownObjectWeakCopyInit","_swift_unknownObjectWeakTakeInit",
@@ -2280,6 +2289,10 @@ final class UIKitGuest {
             cpu.x[0] = address
         case "_CFStringGetBytes": try guestStringBytes()
         case "_CFStringGetLength": cpu.x[0] = try text(id).utf16.count
+        case "playipa.arrayRetain": cpu.x[0] = cpu.x[1]
+        case "playipa.arrayRelease": break
+        case "_CFAllocatorGetContext", "_CFAllocatorCreate", "_CFGetAllocator", "_CFArrayCreate":
+            try guestCFArray(symbol)
         case "_CFRelease", "_CFRetain": break
         case _ where symbol.hasPrefix("__ZNSt3__119__shared_weak_count"):
             try sharedCountCall(symbol,id)
@@ -2931,7 +2944,9 @@ final class UIKitGuest {
             let pattern = try (0..<width).map { try cpu.read(cpu.x[1] &+ $0,1) }
             cpu.remainingTransfer -= arg
             for i in 0..<arg { try cpu.write(id &+ i,pattern[i % width],1) }
-        case "_bzero","_memset","_memcpy","_memmove","___memcpy_chk","___memmove_chk","___memset_chk":
+        // Objective-C synthesized struct accessors transfer the whole value
+        // in one guest dispatch. No thread switch occurs between bytes.
+        case "_objc_copyStruct","_bzero","_memset","_memcpy","_memmove","___memcpy_chk","___memmove_chk","___memset_chk":
             let count = symbol == "_bzero" ? cpu.x[1] : arg
             guard (0...cpu.remainingTransfer).contains(count),
                   !symbol.hasSuffix("_chk") || UInt(bitPattern:cpu.x[3]) >= UInt(count) else {
@@ -3782,6 +3797,7 @@ final class UIKitGuest {
         let bundleKeys = ["_kCFBundleVersionKey":"CFBundleVersion","_kCFBundleNameKey":"CFBundleName",
                           "_kCFBundleExecutableKey":"CFBundleExecutable","_kCFBundleIdentifierKey":"CFBundleIdentifier"]
         try installEmptyCollections()
+        try installArrayCallbacks()
         try installAsyncFunctions()
         try installDispatchPredicates()
         try installGuestTask()
@@ -3938,6 +3954,7 @@ final class UIKitGuest {
     }
     func frameForView(_ view:Int) throws -> Frame {
         try performLayout(view)
+        if launchUI.presenting || localThreadID == 1 { try displayAttachedLayers(view) }
         var screen = GuestScreen(depth:navigation.depth,layout:layout)
         if let color = attributes[view]?["setBackgroundColor:"] { screen.background = try displayColor(color) }
         screen.labels = try displayedLabels(in:view)

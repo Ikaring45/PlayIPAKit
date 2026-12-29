@@ -4,22 +4,17 @@ extension UIKitGuest {
     // Rasterize into a coverage mask in device space. The existing compositor
     // applies that mask after the blend operation, including for clear/copy.
     func paintGuestPath(_ elements:[GuestPathElement],stroke:GuestBezierStroke?,evenOdd:Bool,
-                        blend:Int?,alpha:Double) throws {
+                        blend:Int?,alpha:Double,clip:Bool = false) throws {
         guard let canvas = artwork.active.last else { throw Stop("パスの描画先がありません") }
         let state = canvas.state, mode = blend ?? state.blend
-        guard [0,16,17,18,20,22,23].contains(mode), alpha.isFinite else {
+        guard clip || ([0,16,17,18,20,22,23].contains(mode) && alpha.isFinite) else {
             throw Stop("未対応のパス合成モードまたは不正な透明度")
         }
-        guard !elements.isEmpty else { return }
+        guard clip || !elements.isEmpty else { return }
         let w = canvas.image.width, h = canvas.image.height
         let count = w*h, scale = canvas.renderer.format.scale
-        let color = stroke == nil ? state.fill : state.stroke
-        guard count <= artwork.remainingPixels, state.mask == nil || state.mask?.count == count,
-              var solid = GuestRaster(width:1,height:1), color.count == 4 else {
-            throw Stop("描画ピクセル数の上限")
-        }
-        artwork.remainingPixels -= count
-        solid.pixels = color
+        guard state.mask == nil || state.mask?.count == count else { throw Stop("描画マスクの寸法が不正です") }
+        try consumePixels(count)
         let samples = state.antialias && state.allowsAntialias ? 4 : 1
         let rate = Double(samples)
         typealias Edge = (a:CGPoint,b:CGPoint)
@@ -92,7 +87,10 @@ extension UIKitGuest {
             }
         }
         try finish(closed:false)
-        guard !edges.isEmpty else { return }
+        guard !edges.isEmpty else {
+            if clip { canvas.state.mask = [UInt8](repeating:0,count:count) }
+            return
+        }
         guard edges.count*h*samples <= 16_777_216 else { throw Stop("パスの走査上限") }
         var mask = [UInt8](repeating:0,count:count)
         var events = [(x:Double,delta:Int)]()
@@ -122,6 +120,17 @@ extension UIKitGuest {
             let clipped = Int(state.mask?[i] ?? 255)
             mask[i] = UInt8((Int(mask[i])*clipped+n/2)/n)
         }
+        // A clip intersects the device-space mask without changing any pixels.
+        // The graphics state stack will restore the previous mask on pop.
+        if clip {
+            canvas.state.mask = mask
+            return
+        }
+        let color = stroke == nil ? state.fill : state.stroke
+        guard var solid = GuestRaster(width:1,height:1), color.count == 4 else {
+            throw Stop("描画色が不正です")
+        }
+        solid.pixels = color
         canvas.image.draw(solid,rect:[0,0,Double(w),Double(h)],alpha:state.alpha*min(1,max(0,alpha)),
                           blend:mode,mask:mask)
     }

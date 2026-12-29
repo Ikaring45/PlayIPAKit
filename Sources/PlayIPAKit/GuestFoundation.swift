@@ -3476,9 +3476,10 @@ extension UIKitGuest {
             case "intValue","unsignedIntValue": cpu.x[0] = value & 0xffffffff
             default: cpu.x[0] = value
             }
-        case ("NSArray","arrayWithObjects:count:"), ("NSMutableArray","arrayWithObjects:count:"):
+        case ("NSArray","arrayWithObjects:count:"), ("NSMutableArray","arrayWithObjects:count:"),
+             ("NSArray","initWithObjects:count:"), ("NSMutableArray","initWithObjects:count:"):
             try charge(second)
-            let id = try make(kind)
+            let id = try selector.hasPrefix("init") ? object : make(kind)
             collection.arrays[id] = try (0..<second).map { try collectionElement(cpu.read(arg &+ ($0*8),8)) }
             cpu.x[0] = id
         case ("NSMutableArray","initWithCapacity:"), ("NSMutableSet","initWithCapacity:"),
@@ -3495,7 +3496,7 @@ extension UIKitGuest {
             let set = try make(prefix + (kind.hasSuffix("OrderedSet") ? "OrderedSet" : "Set"))
             collection.arrays[set] = collection.arrays[object] ?? []
             cpu.x[0] = set
-        case ("NSSet","anyObject"), ("NSMutableSet","anyObject"):
+        case ("NSSet","anyObject"), ("NSMutableSet","anyObject"), ("NSHashTable","anyObject"):
             cpu.x[0] = collection.arrays[object]?.first ?? 0
         case ("NSMutableArray","copy"), ("NSMutableArray","copyWithZone:"),
              ("NSArray","mutableCopy"), ("NSMutableArray","mutableCopy"):

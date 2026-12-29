@@ -116,6 +116,7 @@ extension UIKitGuest {
                 throw Stop("描画マスクのサイズが不正です")
             }
             coverage.draw(source,rect:pixels,alpha:1,flipX:state.sx < 0,flipY:flipY,mask:state.mask,
+                          antialias:!quartz && state.antialias && state.allowsAntialias,
                           interpolation:state.interpolation)
             canvas.state.mask = stride(from:3,to:coverage.pixels.count,by:4).map { coverage.pixels[$0] }
             return
@@ -154,17 +155,22 @@ extension UIKitGuest {
         return .init(size:size,width:Int(extent[0]),height:Int(extent[1]),format:format)
     }
 
-    private func imageAction(_ renderer:GuestArtwork.Renderer,block:Int) throws -> Int {
-        guard block != 0 else { throw Stop("描画ブロックがありません") }
-        let entry = try cpu.read(block &+ 16,8)
-        let depth = artwork.active.count
+    private func renderActions(_ renderer:GuestArtwork.Renderer,drawing:Int,
+                               completion:Int = 0) throws -> GuestArtwork.Canvas {
+        let outer = artwork.active
         let canvas = try beginCanvas(renderer,legacy:false)
-        defer { artwork.active.removeLast(artwork.active.count-depth) }
-        // UIKit invokes the nonescaping block synchronously. Preserve its
-        // captured fields and restore the caller's CPU state on either path.
-        try runBlockHelper(entry,block,canvas.context)
-        guard artwork.active.last === canvas else { throw Stop("描画コンテキストが閉じられていません") }
-        return try registerPicture(canvas.image,scale:renderer.format.scale)
+        defer { artwork.active = outer }
+        // Both blocks run synchronously with the same current context. The
+        // completion block may obtain its own snapshot using currentImage.
+        func invoke(_ block:Int) throws {
+            guard block > 0, block <= Int.max-24 else { throw Stop("描画ブロックが不正です") }
+            let entry = try cpu.read(block+16,8)
+            try runBlockHelper(entry,block,canvas.context)
+            guard artwork.active.last === canvas else { throw Stop("描画コンテキストが閉じられていません") }
+        }
+        try invoke(drawing)
+        if completion != 0 { try invoke(completion) }
+        return canvas
     }
 
     func graphicsFunction(_ symbol:String,_ id:Int) throws {
@@ -244,6 +250,47 @@ extension UIKitGuest {
             } else {
                 canvas.state.x += x*canvas.state.sx; canvas.state.y += y*canvas.state.sy
             }
+        case "_CGContextGetClipBoundingBox":
+            // Masks use top-left raster coordinates. Return their covered
+            // pixel bounds in the current user space, even after a CTM change.
+            let state = canvas.state, scale = canvas.renderer.format.scale
+            let w = canvas.image.width, h = canvas.image.height
+            var left = 0, top = 0, right = w, bottom = h
+            if let mask = state.mask {
+                guard mask.count == w*h else { throw Stop("描画マスクの寸法が不正です") }
+                try consumePixels(w*h)
+                left = w
+                top = h
+                right = 0
+                bottom = 0
+                for i in mask.indices where mask[i] != 0 {
+                    let x = i % w, y = i / w
+                    left = min(left,x)
+                    top = min(top,y)
+                    right = max(right,x+1)
+                    bottom = max(bottom,y+1)
+                }
+            }
+            guard left < right, top < bottom, state.sx != 0, state.sy != 0 else {
+                graphicsResult([0,0,0,0])
+                return
+            }
+            let x0 = (Double(left)/scale-state.x)/state.sx
+            let x1 = (Double(right)/scale-state.x)/state.sx
+            let y0 = (Double(top)/scale-state.y)/state.sy
+            let y1 = (Double(bottom)/scale-state.y)/state.sy
+            let rect = [min(x0,x1),min(y0,y1),abs(x1-x0),abs(y1-y0)]
+            guard rect.allSatisfy({ $0.isFinite }) else { throw Stop("描画変換が不正です") }
+            graphicsResult(rect)
+        case "_CGContextClipToRect":
+            guard var solid = GuestRaster(width:1,height:1) else { throw Stop("描画マスクの作成に失敗") }
+            solid.pixels = [255,255,255,255]
+            var rect = (0..<4).map(graphicsValue)
+            for i in 0..<2 where rect[i+2] < 0 {
+                rect[i] += rect[i+2]
+                rect[i+2] = -rect[i+2]
+            }
+            try drawRaster(solid,in:canvas,rect:rect,alpha:1,clip:true)
         case "_CGContextClipToMask","_CGContextDrawImage":
             guard let picture = pictures[cpu.x[1]] else { throw Stop("描画対象 CGImage がありません") }
             try consumePixels(picture.width*picture.height)
@@ -313,11 +360,17 @@ extension UIKitGuest {
                 }
                 artwork.renderers[id] = try drawingSettings(format)
                 cpu.x[0] = id
-            case "format","imageWithActions:","PNGDataWithActions:":
+            case "format","imageWithActions:","PNGDataWithActions:","runDrawingActions:completionActions:error:":
                 guard let renderer = artwork.renderers[id] else { throw Stop("未初期化の画像レンダラー") }
                 if selector == "format" { cpu.x[0] = try formatObject(renderer.format) }
-                else {
-                    let result = try imageAction(renderer,block:arg)
+                else if selector == "runDrawingActions:completionActions:error:" {
+                    let completion = cpu.x[3], errorOut = cpu.x[4]
+                    _ = try renderActions(renderer,drawing:arg,completion:completion)
+                    if errorOut != 0 { try cpu.write(errorOut,0,8) }
+                    cpu.x[0] = 1
+                } else {
+                    let canvas = try renderActions(renderer,drawing:arg)
+                    let result = try registerPicture(canvas.image,scale:renderer.format.scale)
                     cpu.x[0] = result
                     if selector == "PNGDataWithActions:" { try graphicsFunction("_UIImagePNGRepresentation",result) }
                 }
@@ -344,6 +397,7 @@ extension UIKitGuest {
         }
         guard kind == "UIImage", let picture = pictures[id] else { return false }
         switch selector {
+        case "imageRendererFormat": cpu.x[0] = try formatObject(.init(scale:picture.scale))
         case "drawInRect:", "drawInRect:blendMode:alpha:", "drawAtPoint:", "drawAtPoint:blendMode:alpha:":
             guard let canvas = artwork.active.last else { throw Stop("画像描画のコンテキストがありません") }
             let blending = selector.hasSuffix("blendMode:alpha:")

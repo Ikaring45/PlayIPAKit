@@ -69,6 +69,14 @@ struct GuestDisplay: View {
                                         bottom:label.contentInsets[2],trailing:label.contentInsets[3]))
                     .frame(width:r[2],height:r[3],
                            alignment:label.alignment == 1 ? .center : label.alignment == 2 ? .trailing : .leading)
+                    .background {
+                        if let background = label.buttonBackground {
+                            GuestImageSurface(picture:background,mode:0)
+                                .frame(width:r[2],height:r[3])
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .background(color(label.background))
                     .offset(x:r[0]-area[0],y:r[1]-area[1])
                     .frame(width:area[2],height:area[3],alignment:.topLeading)

@@ -7,6 +7,7 @@ import Darwin
 struct GuestLabel {
     var video:GuestVideo?
     var picture:GuestPicture?
+    var buttonBackground:GuestPicture?
     var imageMode = 0
     var button: Int?
     // Keep the full content geometry separate from the intersection so that
@@ -107,7 +108,8 @@ final class UIKitGuest {
     var mainOperationQueue = 0
     private var executingOperations = [Int:Int]()
     func operationCount(_ queue:Int) -> Int {
-        pendingBlocks.reduce(executingOperations[queue] ?? 0) { $0 + ($1.queue == queue ? 1 : 0) }
+        let held = deniedTasks.reduce(0) { $0 + ($1.queue == queue ? 1 : 0) }
+        return pendingBlocks.reduce((executingOperations[queue] ?? 0) + held) { $0 + ($1.queue == queue ? 1 : 0) }
     }
     func configureOperationTarget(_ queue:Int,_ target:Int) throws {
         guard queue != mainOperationQueue, queue != currentQueue,
@@ -128,6 +130,46 @@ final class UIKitGuest {
         guard pendingBlocks.count < 256 else { throw Stop("データタスクの上限") }
         let route = operationRoute(queue,"guest.url")
         pendingBlocks.append(.init(0,task,route.main,route.label,nil,nil,queue))
+    }
+    // Repeated policy denials can resubmit from the completion callback.
+    // Keep the original task and block for a later run-loop turn. Nested
+    // group waits fast-forward dispatch timers, so do not use dueWork().
+    private var deniedTasks = [WorkItem]()
+    private var denialBurst = 4
+    private var denialDeadline = 0
+    private var denialDelay = 250_000_000
+    func postponeDeniedTask(_ task:Int,queue:Int) throws -> Bool {
+        // A CLI or SwiftUI frame has no UIKit timer loop to resume a task.
+        guard appMain, ui.conformance == nil else { return false }
+        if denialBurst > 0 { denialBurst -= 1; return false }
+        guard deniedTasks.count < 256 else { throw Stop("通信エラー待機の上限") }
+        let route = operationRoute(queue,"guest.url")
+        deniedTasks.append(.init(0,task,route.main,route.label,nil,nil,queue))
+        if denialDeadline == 0 { denialDeadline = min(Int.max-denialDelay,scheduler.now)+denialDelay }
+        return true
+    }
+    // When a group has no other runnable work, its last member may be
+    // waiting for a denied task's completion on a background queue.
+    var deferredTaskCount:Int { deniedTasks.count }
+    func nextDenialDeadline() -> Int? {
+        guard !deniedTasks.isEmpty, pendingBlocks.count < 256 else { return nil }
+        return deniedTasks.contains { attributes[$0.context]?["state"] == 2 } ? scheduler.now : denialDeadline
+    }
+    func resumeDeniedTasks() {
+        guard !deniedTasks.isEmpty else { return }
+        let now = scheduler.now
+        var remaining = [WorkItem]()
+        for item in deniedTasks {
+            let cancelled = attributes[item.context]?["state"] == 2
+            if pendingBlocks.count < 256 && (cancelled || now >= denialDeadline) {
+                pendingBlocks.append(item)
+                if !cancelled {
+                    denialDelay = min(2_000_000_000,denialDelay*2)
+                    denialDeadline = min(Int.max-denialDelay,now)+denialDelay
+                }
+            } else { remaining.append(item) }
+        }
+        deniedTasks = remaining
     }
     func enqueueOperation(_ handler:Int,queue:Int,argument:Int? = nil, additional:(Int,Int)? = nil) throws {
         guard pendingBlocks.count < 256 else { throw Stop("操作キューの上限") }
@@ -313,9 +355,10 @@ final class UIKitGuest {
         return deadline <= tick
     }
     private var needsNextFrame:Bool { !pendingBlocks.isEmpty || hasTimedWork }
-    var hasTimedWork:Bool { workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
+    var hasTimedWork:Bool { !deniedTasks.isEmpty || workerDue(by:Int.max) || !delayed.isEmpty || timerSources.contains { timerDue($0,by:Int.max) } || timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] } }
     func workIsDue(now:Double) -> Bool {
         let tick = scheduler.now
+        if !deniedTasks.isEmpty && (tick >= denialDeadline || deniedTasks.contains { attributes[$0.context]?["state"] == 2 }) { return true }
         return !pendingBlocks.isEmpty || workerDue(by:tick) || delayed.contains { $0.deadline <= tick } || timerSources.contains { timerDue($0,by:tick) } ||
             timers.values.contains { $0.loop != nil && $0.loop == runLoopObjects[1] && $0.deadline <= now }
     }
@@ -425,6 +468,7 @@ final class UIKitGuest {
     func drainBlocks() throws {
         for _ in 0..<scheduler.order.count { if try !runWorker() { break } }
         if !delayed.isEmpty || !timerSources.isEmpty { try dueWork(now:scheduler.now) }
+        resumeDeniedTasks()
         // Sample pressure against the guest heap quota, not the host process.
         let percent = cpu.heap.count*100/cpu.heapLimit
         let event = percent >= 95 ? 4 : (percent >= 80 ? 2 : 1)
@@ -2765,14 +2809,20 @@ final class UIKitGuest {
             if symbol == "_rand_r" { try cpu.write(id,next,4) }
             else { randSeed = next }
             cpu.x[0] = next
-        case "_arc4random_buf":
-            let count = cpu.x[1]
+        case "_arc4random_buf","_SecRandomCopyBytes":
+            let secure = symbol == "_SecRandomCopyBytes"
+            let count = cpu.x[1], output = secure ? arg : id
+            if secure && ((id != 0 && image.imports[id] != "_kSecRandomDefault") || (output == 0 && count != 0)) {
+                cpu.x[0] = -50
+                return
+            }
             guard (0...min(65536,cpu.remainingTransfer)).contains(count) else { throw Stop("乱数バッファ上限") }
             cpu.remainingTransfer -= count
             var random = SystemRandomNumberGenerator()
             for i in stride(from:0,to:count,by:8) {
-                try cpu.write(id &+ i,Int(truncatingIfNeeded:random.next() as UInt64),min(count-i,8))
+                try cpu.write(output &+ i,Int(truncatingIfNeeded:random.next() as UInt64),min(count-i,8))
             }
+            if secure { cpu.x[0] = 0 }
         case "_arc4random": cpu.x[0] = Int(UInt32.random(in:UInt32.min...UInt32.max))
         case "_arc4random_uniform":
             let limit = UInt32(truncatingIfNeeded:id)
@@ -3332,6 +3382,35 @@ final class UIKitGuest {
         }
     }
 
+    // A reference to an imported NSString * const uses two loads. The GOT
+    // holds the address of the global variable, whose value is the object.
+    func bindLaunchConstants(role:Int,bundleKeys:[String:String]) throws {
+        func storage(_ id:Int) throws -> Int {
+            let slot = try cpu.reserve(8)
+            try cpu.write(slot,id,8)
+            return slot
+        }
+        var constants = [String:Int]()
+        for (site,symbol) in image.imports {
+            if symbol == "_UIWindowSceneSessionRoleApplication", constants[symbol] == nil {
+                constants[symbol] = try storage(role)
+            }
+            if (symbol == "_UIApplicationBackgroundFetchIntervalMinimum" ||
+                symbol == "_UIApplicationBackgroundFetchIntervalNever"), constants[symbol] == nil {
+                let value = symbol.hasSuffix("Never") ? Double.greatestFiniteMagnitude : 0.0
+                let address = try cpu.reserve(8)
+                try cpu.write(address,Int(truncatingIfNeeded:value.bitPattern),8)
+                constants[symbol] = address
+            }
+            if let key = bundleKeys[symbol], constants[symbol] == nil {
+                let id = try make("NSString")
+                stringValues[id] = key
+                constants[symbol] = try storage(id)
+            }
+            if let id = constants[symbol] { image.relocated[site] = id }
+        }
+    }
+
     func run(storyboard: Storyboard?, sceneDelegate: String?) throws -> Frame {
         if let list = image.sections["__objc_classlist"] {
             guard list.size <= 8*131072, list.size % 8 == 0 else { throw Stop("クラス数超過") }
@@ -3361,22 +3440,7 @@ final class UIKitGuest {
         try installAnyMetadata()
         try installGuestClassMask()
         try installOutputStreamTables()
-        var constants = ["_UIWindowSceneSessionRoleApplication":role]
-        for (site,symbol) in image.imports {
-            if (symbol == "_UIApplicationBackgroundFetchIntervalMinimum" ||
-                symbol == "_UIApplicationBackgroundFetchIntervalNever"), constants[symbol] == nil {
-                let value = symbol.hasSuffix("Never") ? Double.greatestFiniteMagnitude : 0.0
-                let address = try cpu.reserve(8)
-                try cpu.write(address,Int(truncatingIfNeeded:value.bitPattern),8)
-                constants[symbol] = address
-            }
-            if let key = bundleKeys[symbol], constants[symbol] == nil {
-                let id = try make("NSString")
-                stringValues[id] = key
-                constants[symbol] = id
-            }
-            if let id = constants[symbol] { image.relocated[site] = id }
-        }
+        try bindLaunchConstants(role:role,bundleKeys:bundleKeys)
         try runInitializers()
         do {
             try cpu.execute(image.start,call:dispatch)
@@ -3387,42 +3451,28 @@ final class UIKitGuest {
         if ui.conformance != nil { return try swiftFrame(tapped:false) }
         if !appMain { return Frame(value:UInt32(truncatingIfNeeded:cpu.x[0]),steps:cpu.steps,pixels:Data()) }
         cpu.x[31] = sp
-        try initializeClass(delegate)
-        cpu.x[0] = try make(type(delegate))
-        if let initialize = try method(delegate,"init") {
-            try initializeGuest(initialize,object:cpu.x[0])
-            guard cpu.x[0] != 0 else { throw Stop("アプリデリゲート初期化失敗") }
-        }
-        if let storyboard, sceneDelegate == nil { try install(storyboard,owner:cpu.x[0]) }
         application = try make("UIApplication")
-        attributes[application,default:[:]]["delegate"] = cpu.x[0]
-        cpu.x[2] = application
-        cpu.x[3] = 0
-        if let launch = try method(delegate,"application:didFinishLaunchingWithOptions:") {
-            do {
-                try cpu.execute(launch,call:dispatch)
-            } catch let error as Stop {
-                throw Stop("\(type(delegate)).didFinishLaunching・\(cpu.steps) ステップ\n" + (error.errorDescription ?? "未対応"))
-            }
-        } else if storyboard != nil || sceneDelegate != nil {
-            cpu.x[0] = 1
-        } else { throw Stop("起動メソッドがありません") }
-        let launched = cpu.x[0]
+        let appOwner = try makeDelegate(delegate)
+        attributes[application,default:[:]]["delegate"] = appOwner
+        if let storyboard, sceneDelegate == nil {
+            try install(storyboard,owner:appOwner)
+            try invoke(appOwner,"setWindow:",visible,optional:true)
+        }
+        let early = try invoke(appOwner,"application:willFinishLaunchingWithOptions:",application,optional:true)
+        let late = try invoke(appOwner,"application:didFinishLaunchingWithOptions:",application,optional:true)
+        guard early != nil || late != nil || storyboard != nil || sceneDelegate != nil else {
+            throw Stop("起動メソッドがありません")
+        }
+        let launched = late ?? early ?? 1
+        try postLifecycle("UIApplicationDidFinishLaunchingNotification",from:application)
         try notifyRunLoop(1)
         if let sceneDelegate {
             let parts = sceneDelegate.split(separator:".")
             let mangled = "_TtC" + parts.map { String($0.utf8.count) + $0 }.joined()
-            guard let name = classes.values.first(where:{ $0 == sceneDelegate || $0 == mangled }) else {
+            guard let cls = classIDs[sceneDelegate] ?? classIDs[mangled] else {
                 throw Stop("SceneDelegate が見つかりません " + sceneDelegate)
             }
-            if let cls = classIDs[name] { try initializeClass(cls) }
-            var owner = try make(name)
-            if let cls = classIDs[name], let initialize = try method(cls,"init") {
-                cpu.x[0] = owner
-                try initializeGuest(initialize,object:cpu.x[0])
-                owner = cpu.x[0]
-                guard owner != 0 else { throw Stop("シーンデリゲート初期化失敗") }
-            }
+            let owner = try makeDelegate(cls)
             let scene = try make("UIWindowScene")
             connectedScene = scene
             attributes[scene,default:[:]]["delegate"] = owner
@@ -3431,17 +3481,26 @@ final class UIKitGuest {
                 if visible != 0 { attributes[visible,default:[:]]["windowScene"] = scene }
                 try invoke(owner,"setWindow:",visible,optional:true)
             }
-            cpu.x[4] = try make("UISceneConnectionOptions")
+            let options = try make("UISceneConnectionOptions")
             let session = try make("UISceneSession")
             attributes[scene,default:[:]]["session"] = session
             attributes[session] = ["scene":scene]
             try invoke(owner,"scene:willConnectToSession:options:",scene,optional:storyboard != nil,
-                       second:session)
+                       second:session,third:options)
+            try postLifecycle("UISceneWillConnectNotification",from:scene)
             try invoke(owner,"sceneWillEnterForeground:",scene,optional:true)
+            // Give queued startup operations a turn between the foreground
+            // callback and observers which can wait for their results.
+            try drainBlocks()
+            try postLifecycle("UISceneWillEnterForegroundNotification",from:scene)
             applicationState = 0
             try invoke(owner,"sceneDidBecomeActive:",scene,optional:true)
+            try postLifecycle("UISceneDidActivateNotification",from:scene)
+        } else {
+            applicationState = 0
+            try invoke(appOwner,"applicationDidBecomeActive:",application,optional:true)
         }
-        applicationState = 0
+        try postLifecycle("UIApplicationDidBecomeActiveNotification",from:application)
         for (controller,setter,value) in pendingOutlets {
             try invoke(controller,setter,value)
         }
@@ -3455,27 +3514,60 @@ final class UIKitGuest {
         if !actions.isEmpty || !background.pending.isEmpty || needsNextFrame { frame.session = GuestSession(self) }
         return frame
     }
-    private func initializeGuest(_ entry:Int,object:Int) throws {
-        do { try cpu.execute(entry,call:dispatch) }
-        catch let error as Stop {
-            throw Stop("\(type(object)).init・\(cpu.steps) ステップ\n" + (error.errorDescription ?? "未対応"))
-        }
+    private func makeDelegate(_ cls:Int) throws -> Int {
+        try initializeClass(cls)
+        let instance = try make(type(cls))
+        let owner = try invoke(instance,"init",0,optional:true) ?? instance
+        guard owner != 0 else { throw Stop("\(type(cls)) の初期化失敗") }
+        return owner
     }
 
-    func invoke(_ target:Int, _ selector:String, _ argument:Int, optional:Bool = false, second:Int = 0) throws {
-        guard let cls = classes.first(where: { $0.value == type(target) })?.key,
-              let entry = try method(cls,selector) else {
-            if optional { return }
+    // Deliver only to the guest center. UIKit notification constants can be
+    // represented by a Mach-O import, or by a guest NSString of the same name.
+    private func postLifecycle(_ name:String,from sender:Int) throws {
+        let symbol = "_" + name
+        guard collection.center != 0, collection.observers.contains(where: {
+            ($0.name == nil || $0.name == symbol || $0.name == name) && ($0.sender == 0 || $0.sender == sender)
+        }) else { return }
+        let token:Int
+        if let site = image.imports.first(where:{ $0.value == symbol })?.key {
+            token = site
+        } else {
+            token = try make("NSString")
+            stringValues[token] = name
+        }
+        let saved = cpu.x
+        defer { cpu.x = saved }
+        cpu.x[3] = sender
+        _ = try foundation("postNotificationName:object:",collection.center,"NSNotificationCenter",token)
+    }
+
+    // UIKit callbacks follow normal instance-method lookup, including inherited
+    // implementations. An absent optional callback differs from a nil return.
+    @discardableResult
+    func invoke(_ target:Int, _ selector:String, _ argument:Int, optional:Bool = false,
+                second:Int = 0, third:Int = 0) throws -> Int? {
+        let savedSelector = cpu.x[1]
+        cpu.x[1] = 0
+        let owner = type(target)
+        guard let cls = classIDs[owner] ?? classes.first(where:{ $0.value == owner })?.key,
+              let entry = try inheritedMethod(cls,selector,isClass:false) else {
+            cpu.x[1] = savedSelector
+            if optional { return nil }
             throw Stop("メソッドがありません [\(type(target)) \(selector)]")
         }
+        // A static list supplies its own SEL. An added IMP has no list entry.
+        if cpu.x[1] == 0 { cpu.x[1] = try registerSelector(selector) }
         cpu.x[31] = cpu.low + cpu.stack.count - 256
         cpu.x[0] = target
         cpu.x[2] = argument
         cpu.x[3] = second
+        cpu.x[4] = third
         do { try cpu.execute(entry,call:dispatch) }
         catch let error as Stop {
             throw Stop("\(type(target)).\(selector)・\(cpu.steps) ステップ\n" + (error.errorDescription ?? "未対応"))
         }
+        return cpu.x[0]
     }
     func tap(_ button: Int) throws -> Frame {
         if ui.conformance != nil { return try swiftTap(button) }

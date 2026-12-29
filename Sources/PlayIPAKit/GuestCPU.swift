@@ -30,7 +30,7 @@ final class GuestCPU {
         guard alignment > 0, alignment <= 65536, alignment.nonzeroBitCount == 1 else { throw Stop("不正なアラインメント") }
         let padding = (-heap.count) & (alignment-1)
         guard size >= 0, size <= 4<<20, heap.count + padding + max(16,(size+15) & ~15) <= heapLimit,
-              allocations.count < 65536 else { throw Stop("ゲストヒープ上限") }
+              allocations.count < allocationLimit else { throw Stop("ゲストヒープ上限") }
         heap.append(Data(count:padding))
         let address = heapBase + heap.count
         heap.append(Data(count:max(16,(size+15) & ~15)))
@@ -135,6 +135,7 @@ final class GuestCPU {
     // Keep collection/metadata quotas independent from compact object slots.
     let objectLimit:Int
     let handleLimit:Int
+    let allocationLimit:Int
     let heapLimit:Int
     var pc = 0, steps = 0
     var startup = false, startupSteps = 0
@@ -143,10 +144,11 @@ final class GuestCPU {
     init(_ image: MachImage) {
         self.image = image
         let large = image.bytes.count >= 32<<20
-        executionLimit = large ? 28_000_000 : 500_000
+        executionLimit = large ? 112_000_000 : 500_000
         objectLimit = large ? 49152 : 8192
         handleLimit = large ? 98304 : 8192
-        heapLimit = large ? 32<<20 : 16<<20
+        allocationLimit = large ? 262144 : 65536
+        heapLimit = large ? 64<<20 : 16<<20
         x[31] = low + stack.count - 256
     }
     var reservation:(address:Int,size:Int)?

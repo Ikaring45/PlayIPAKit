@@ -173,9 +173,17 @@ struct Library: Sendable {
                 rank = 0
                 limit = min(24 << 20,catalogBudget)
             } else if png {
-                guard parts.count == 1, images < 512, !parts[0].contains("\0"), parts[0].utf8.count <= 255,
-                      entry.uncompressedSize >= 33 else { continue }
-                key = bundle+"/"+parts[0]
+                // Keep the bundle boundary and subdirectory in the key. A
+                // framework or localized resource is a different namespace.
+                guard (1...9).contains(parts.count), images < 512, entry.uncompressedSize >= 33,
+                      bundle.utf8.count <= 255, !bundle.contains("\0"),
+                      parts.allSatisfy({ !$0.contains("\0") && $0.utf8.count <= 255 }),
+                      parts.dropLast().allSatisfy({ component in
+                          let name = component.lowercased()
+                          return !["frameworks","plugins","extensions","watch","appclips"].contains(name)
+                              && ![".framework",".appex",".bundle",".lproj",".app",".xpc"].contains(where:name.hasSuffix)
+                      }) else { continue }
+                key = bundle+"/"+parts.joined(separator:"/")
                 rank = 0
                 limit = min(4 << 20,pngBudget)
             } else if movie {

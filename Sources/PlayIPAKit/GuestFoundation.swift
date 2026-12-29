@@ -45,7 +45,7 @@ extension UIKitGuest {
         var adManager = 0, zeroAdID = 0
         var device = 0
         var screen = 0, defaultTint = 0
-        var traits = 0
+        var traits = 0, darkTraits = 0
         var brightness = 0.5
         var manager = 0
         var filePaths = [Int:String]()
@@ -338,6 +338,13 @@ extension UIKitGuest {
             }
             if let symbol = image.imports[id], let name = Self.changeKeys[symbol] { return "s"+name }
             if let number = try numberValue(id) { return "n" + String(number) }
+            // Objects with identity semantics, in particular NSURLSessionTask,
+            // must never be keyed by text(id)'s class-name fallback. Different
+            // tasks can share a class, a URL and even a per-session identifier.
+            if let kind = objects[id], ["NSURLSessionTask","NSURLSessionDataTask","NSURLSessionDownloadTask",
+                                        "NSURLSessionUploadTask","AVAssetDownloadTask"].contains(kind) {
+                return "p" + String(id)
+            }
             if classIDs[type(id)] != nil || classes[id] != nil { return "p" + String(id) }
             return "s" + (try text(id))
         }
@@ -431,6 +438,21 @@ extension UIKitGuest {
             let left = type(a), right = type(b)
             if left == "NSString", right == "NSString" { return try text(a) == text(b) }
             if let number = try numberValue(a) { return try numberValue(b) == number }
+            if let x = collection.data[a], let y = collection.data[b] {
+                guard x.count == y.count else { return false }
+                // A guest can modify mutableBytes after obtaining its address.
+                let first = left == "NSMutableData" ? attributes[a]?["bytes"] : nil
+                let second = right == "NSMutableData" ? attributes[b]?["bytes"] : nil
+                if first == nil && second == nil { return x == y }
+                guard x.count <= cpu.remainingTransfer else { throw Stop("可変データの比較上限") }
+                cpu.remainingTransfer -= x.count
+                for i in 0..<x.count {
+                    let lhs = try first.map { UInt8(try cpu.read($0 &+ i,1)) } ?? x[x.startIndex+i]
+                    let rhs = try second.map { UInt8(try cpu.read($0 &+ i,1)) } ?? y[y.startIndex+i]
+                    if lhs != rhs { return false }
+                }
+                return true
+            }
             let dict = ["NSDictionary","NSMutableDictionary","NSConstantDictionary"]
             if left == "NSError", right == "NSError" {
                 guard let first = attributes[a], let second = attributes[b],
@@ -465,6 +487,9 @@ extension UIKitGuest {
             return false
         }
         switch (kind,selector) {
+        case ("NSData","isEqualToData:"), ("NSMutableData","isEqualToData:"),
+             ("NSData","isEqual:"), ("NSMutableData","isEqual:"):
+            cpu.x[0] = try equal(object,arg) ? 1 : 0
         case ("NSData","init"), ("NSMutableData","init"):
             collection.data[object] = Data()
             attributes[object]?["bytes"] = nil
@@ -1095,6 +1120,20 @@ extension UIKitGuest {
                 return id
             }
             switch selector {
+            case "countByEnumeratingWithState:objects:count:":
+                // NSFastEnumeration includes nil slots, unlike allObjects.
+                let start = try cpu.read(arg,8)
+                guard (0...slots.count).contains(start), cpu.x[4] >= 0 else { throw Stop("不正な列挙状態") }
+                let count = min(cpu.x[4],slots.count-start)
+                for i in 0..<count {
+                    let value = slots[start+i]
+                    try cpu.write(second &+ 8*i,live(value) ? value : 0,8)
+                }
+                try cpu.write(arg,start+count,8)
+                try cpu.write(arg &+ 8,second,8)
+                try cpu.write(arg &+ 16,object &+ 128,8)
+                cpu.x[0] = count
+                return true
             case "count": cpu.x[0] = slots.count
             case "setCount:":
                 guard (0...4096).contains(arg) else { throw Stop("弱参照配列の容量超過") }
@@ -1123,7 +1162,10 @@ extension UIKitGuest {
                 cpu.x[0] = list
             default: return false
             }
-            collection.weakPointerArrays[object] = slots
+            if selector != "count" && selector != "pointerAtIndex:" && selector != "allObjects" {
+                try cpu.write(object &+ 128,cpu.read(object &+ 128,8) &+ 1,8)
+                collection.weakPointerArrays[object] = slots
+            }
         case ("NSMapTable","strongToStrongObjectsMapTable"), ("NSMapTable","weakToWeakObjectsMapTable"),
              ("NSMapTable","mapTableWithKeyOptions:valueOptions:"),
              ("NSMapTable","weakToStrongObjectsMapTable"), ("NSMapTable","strongToWeakObjectsMapTable"):
@@ -1270,21 +1312,13 @@ extension UIKitGuest {
         case ("NSManagedObjectModel","entityVersionHashesByName"):
             guard let model = collection.models[object] else { return false }
             cpu.x[0] = try property(model.hashes)
-        case ("NSBundle","URLForResource:withExtension:"), ("NSBundle","pathForResource:ofType:"):
-            let name = try text(arg), ext = try text(second)
-            let file = ext.isEmpty ? name : name + "." + ext
-            guard object == mainBundle, !file.contains("/"),
-                  !file.contains("\\"), !file.contains("\0"), file.utf8.count <= 255,
-                  let app = info["CFBundleExecutable"] as? String, !app.contains("/") else { cpu.x[0] = 0; return true }
-            let path = "/App/"+app+".app/"+file
-            if file.hasSuffix(".momd") {
-                if collection.modelFiles[path] == nil {
-                    guard let model = GuestModel(file,resources:collection.bundles) else { cpu.x[0] = 0; return true }
-                    collection.modelFiles[path] = model
-                }
-            } else {
-                guard file.lowercased().hasSuffix(".mp4"), let bytes = collection.bundles["/"+file],
-                      collection.storeFile(bytes,at:path) else { cpu.x[0] = 0; return true }
+        case ("NSBundle","URLForResource:withExtension:"), ("NSBundle","pathForResource:ofType:"),
+             ("NSBundle","URLForResource:withExtension:subdirectory:"), ("NSBundle","pathForResource:ofType:inDirectory:"):
+            let nested = selector.hasSuffix("subdirectory:") || selector.hasSuffix("inDirectory:")
+            let directory = try nested ? text(cpu.x[4]) : ""
+            guard let path = try bundleResource(object,name:text(arg),ext:text(second),directory:directory) else {
+                cpu.x[0] = 0
+                return true
             }
             cpu.x[0] = try selector.hasPrefix("URL") ? fileURL(path) : property(path)
         case ("NSBundle","mainBundle"):
@@ -1391,14 +1425,9 @@ extension UIKitGuest {
             let value = try selector.hasPrefix("init") ? object : make(kind)
             stringValues[value] = ""
             cpu.x[0] = value
-        case ("NSMutableString","appendString:"), ("NSMutableString","appendFormat:"), ("NSMutableString","setString:"):
+        case ("NSMutableString","appendString:"), ("NSMutableString","setString:"):
             let prefix = selector == "setString:" ? "" : (stringValues[object] ?? "")
-            var source = arg
-            if selector == "appendFormat:" {
-                _ = try foundation("stringWithFormat:",object,"NSString",arg)
-                source = cpu.x[0]
-            }
-            let suffix = try text(source)
+            let suffix = try text(arg)
             guard prefix.utf8.count + suffix.utf8.count <= 65536 else { throw Stop("文字列上限") }
             stringValues[object] = prefix + suffix
             cpu.x[0] = object
@@ -1407,7 +1436,6 @@ extension UIKitGuest {
             let value = try make(selector == "mutableCopy" ? "NSMutableString" : "NSString")
             stringValues[value] = try text(object)
             cpu.x[0] = value
-        case ("NSMutableString",_): return try foundation(selector,object,"NSString",arg)
         case ("NSNull","null"):
             if ui.nullObject == 0 { ui.nullObject = try make("NSNull") }
             cpu.x[0] = ui.nullObject
@@ -1506,7 +1534,8 @@ extension UIKitGuest {
             for (i,b) in bytes.enumerated() { try cpu.write(address+i,Int(b),1) }
             try cpu.write(address+bytes.count,0,1)
             cpu.x[0] = address
-        case ("NSString","initWithFormat:arguments:"), ("NSString","stringWithFormat:"), ("NSString","initWithFormat:"),
+        case ("NSMutableString","appendFormat:"),
+             ("NSString","initWithFormat:arguments:"), ("NSString","stringWithFormat:"), ("NSString","initWithFormat:"),
              ("NSMutableString","initWithFormat:arguments:"), ("NSMutableString","stringWithFormat:"), ("NSMutableString","initWithFormat:"):
             let format = try text(arg)
             // On Darwin ARM64 only the explicit va_list comes from x3.
@@ -1590,9 +1619,18 @@ extension UIKitGuest {
                 }
                 guard value.utf8.count <= 65536 else { throw Stop("文字列上限") }
             }
-            let id = try selector == "stringWithFormat:" ? make(kind) : object
-            stringValues[id] = value
-            cpu.x[0] = id
+            if selector == "appendFormat:" {
+                // Appending a formatted fragment does not return a temporary
+                // NSString. Only mutate the receiver after validating the format.
+                guard (stringValues[object]?.utf8.count ?? 0) + value.utf8.count <= 65536 else { throw Stop("文字列上限") }
+                stringValues[object,default:""].append(value)
+                cpu.x[0] = object
+            } else {
+                let id = try selector == "stringWithFormat:" ? make(kind) : object
+                stringValues[id] = value
+                cpu.x[0] = id
+            }
+        case ("NSMutableString",_): return try foundation(selector,object,"NSString",arg)
         case ("NSString","rangeOfString:"), ("NSString","rangeOfString:options:"),
              ("NSString","rangeOfString:options:range:"):
             let string = try text(object) as NSString
@@ -1833,9 +1871,13 @@ extension UIKitGuest {
         case ("NSNotificationCenter","postNotificationName:object:userInfo:"), ("NSNotificationCenter","postNotificationName:object:"):
             guard object == collection.center, arg != 0 else { throw Stop("通知の送信先または名前が不正です") }
             let name = try image.imports[arg] ?? text(arg)
+            // A linked notification symbol has a leading Mach-O underscore.
+            // Keep ordinary guest string names (including "_...") literal.
+            let importedName = image.imports[arg] != nil && name.hasPrefix("_") && name.hasSuffix("Notification")
+                ? String(name.dropFirst()) : nil
             let notification = try make("NSNotification")
             attributes[notification] = ["name":arg,"object":second,"userInfo":selector.hasSuffix("userInfo:") ? cpu.x[4] : 0]
-            for observer in collection.observers where (observer.name == nil || observer.name == name)
+            for observer in collection.observers where (observer.name == nil || observer.name == name || observer.name == importedName)
                     && (observer.sender == 0 || observer.sender == second) {
                 if let copy = attributes[observer.target]?["block"] {
                     let queue = attributes[observer.target]?["queue"] ?? 0
@@ -1955,6 +1997,14 @@ extension UIKitGuest {
         case ("UIFont","copy"), ("UIFont","copyWithZone:"): cpu.x[0] = object
         case ("UIButton","imageView"):
             cpu.x[0] = try buttonImageView(object)
+        case ("UIButton","setBackgroundImage:forState:"):
+            let state = cpu.x[3]
+            guard state & ~0xf == 0, arg == 0 || pictures[arg] != nil else { throw Stop("不正なボタン背景画像") }
+            attributes[object,default:[:]]["buttonBackground"+String(state)] = arg == 0 ? nil : arg
+            cpu.x[0] = 0
+        case ("UIButton","backgroundImageForState:"), ("UIButton","currentBackgroundImage"):
+            let state = selector == "currentBackgroundImage" ? (attributes[object]?["controlState"] ?? 0) : arg
+            cpu.x[0] = attributes[object]?["buttonBackground"+String(state)] ?? attributes[object]?["buttonBackground0"] ?? 0
         case ("UIButton","setImage:forState:"):
             let state = cpu.x[3]
             guard state & ~0xf == 0, arg == 0 || pictures[arg] != nil else { throw Stop("不正なボタン画像") }
@@ -2218,6 +2268,31 @@ extension UIKitGuest {
             try charge(refs.count)
             collection.arrays[windows] = refs
             cpu.x[0] = windows
+        case ("UIWindowScene","statusBarManager"):
+            if let manager = attributes[object]?["statusBarManager"] { cpu.x[0] = manager }
+            else {
+                let manager = try make("UIStatusBarManager")
+                attributes[object,default:[:]]["statusBarManager"] = manager
+                attributes[manager] = ["windowScene":object]
+                cpu.x[0] = manager
+            }
+        case ("UIStatusBarManager","windowScene"): cpu.x[0] = attributes[object]?["windowScene"] ?? 0
+        case ("UIStatusBarManager","isStatusBarHidden"), ("UIApplication","isStatusBarHidden"): cpu.x[0] = 1
+        case ("UIStatusBarManager","statusBarStyle"), ("UIApplication","statusBarStyle"): cpu.x[0] = 0
+        case ("UIStatusBarManager","statusBarFrame"), ("UIApplication","statusBarFrame"):
+            for i in 0..<4 { cpu.fp[i] = 0 }
+        case ("UIWindow","isKeyWindow"): cpu.x[0] = object == visible ? 1 : 0
+        case ("UIWindow","screen"), ("UIWindowScene","screen"):
+            if collection.screen == 0 { collection.screen = try make("UIScreen") }
+            cpu.x[0] = collection.screen
+        case ("UIWindow","setWindowLevel:"):
+            guard Double(bitPattern:UInt64(truncatingIfNeeded:cpu.fp[0])).isFinite else { throw Stop("ウィンドウレベルが不正です") }
+            attributes[object,default:[:]]["windowLevel"] = cpu.fp[0]
+        case ("UIWindow","windowLevel"): cpu.fp[0] = attributes[object]?["windowLevel"] ?? 0
+        case ("UIWindow","safeAreaInsets"), ("UIView","safeAreaInsets"):
+            // No status bar, home indicator, or cutout overlays the virtual
+            // guest canvas. UIEdgeInsets is returned in d0 through d3.
+            for i in 0..<4 { cpu.fp[i] = 0 }
         case ("UIWindowScene","keyWindow"): cpu.x[0] = object == connectedScene ? visible : 0
         case ("UIApplication","statusBarOrientation"), ("UIWindowScene","interfaceOrientation"):
             // The guest renders on a fixed 390 x 844 portrait canvas.
@@ -2704,10 +2779,34 @@ extension UIKitGuest {
         case ("NSOperationQueue","operationCount"): cpu.x[0] = operationCount(object)
         case ("NSOperationQueue","addOperationWithBlock:"): try enqueueOperation(arg,queue:object)
         // The guest viewport is 390 by 844 points at a fixed 3x scale.
+        case ("UIView","setOverrideUserInterfaceStyle:"), ("UIWindow","setOverrideUserInterfaceStyle:"),
+             ("UIViewController","setOverrideUserInterfaceStyle:"):
+            guard (0...2).contains(arg) else { throw Stop("未対応の表示スタイル") }
+            attributes[object,default:[:]]["overrideUserInterfaceStyle"] = arg
+            cpu.x[0] = 0
+        case ("UIView","overrideUserInterfaceStyle"), ("UIWindow","overrideUserInterfaceStyle"),
+             ("UIViewController","overrideUserInterfaceStyle"):
+            cpu.x[0] = attributes[object]?["overrideUserInterfaceStyle"] ?? 0
         case ("UIScreen","traitCollection"), ("UIWindowScene","traitCollection"),
-             ("UIView","traitCollection"), ("UIWindow","traitCollection"), ("UITraitCollection","currentTraitCollection"):
-            if collection.traits == 0 { collection.traits = try make("UITraitCollection") }
-            cpu.x[0] = collection.traits
+             ("UIViewController","traitCollection"), ("UIView","traitCollection"),
+             ("UIWindow","traitCollection"), ("UITraitCollection","currentTraitCollection"):
+            var target = object, style = 0
+            for _ in 0..<64 {
+                guard target != 0 else { break }
+                style = attributes[target]?["overrideUserInterfaceStyle"] ?? 0
+                if style != 0 { break }
+                target = attributes[target]?["superview"] ?? navigation.containers[target] ?? navigation.parents[target] ?? 0
+            }
+            if style == 2 {
+                if collection.darkTraits == 0 {
+                    collection.darkTraits = try make("UITraitCollection")
+                    attributes[collection.darkTraits] = ["userInterfaceStyle":2]
+                }
+                cpu.x[0] = collection.darkTraits
+            } else {
+                if collection.traits == 0 { collection.traits = try make("UITraitCollection") }
+                cpu.x[0] = collection.traits
+            }
         case ("UITraitCollection","traitCollectionWithUserInterfaceStyle:"):
             guard (0...2).contains(arg) else { throw Stop("未対応の表示スタイル") }
             let traits = try make("UITraitCollection")
@@ -3272,6 +3371,19 @@ extension UIKitGuest {
             }
         case ("NSMutableArray","removeLastObject"):
             _ = collection.arrays[object]?.popLast()
+        case ("NSMutableArray","removeObjectsAtIndexes:"):
+            guard ["NSIndexSet","NSMutableIndexSet"].contains(type(arg)) else { throw Stop("IndexSet が必要です") }
+            if let indexes = collection.indexSets[arg], let last = indexes.last {
+                let items = collection.arrays[object] ?? []
+                // Validate against the original array before removing any elements.
+                // Walk the array, not a guest-controlled range of arbitrary length.
+                guard let first = indexes.first, first >= 0, last < items.count else { throw Stop("配列の範囲外") }
+                try cpu.write(object &+ 128,cpu.read(object &+ 128,8) &+ 1,8)
+                collection.arrays[object] = items.enumerated().compactMap {
+                    indexes.contains($0.offset) ? nil : $0.element
+                }
+            }
+            cpu.x[0] = 0
         case ("NSMutableArray","removeObjectAtIndex:"):
             guard collection.arrays[object]?.indices.contains(arg) == true else { throw Stop("配列の範囲外") }
             collection.arrays[object]?.remove(at:arg)
@@ -3291,7 +3403,8 @@ extension UIKitGuest {
         case ("NSMutableArray","addObject:"):
             try charge(1)
             collection.arrays[object,default:[]].append(collectionElement(arg))
-            try cpu.write(object &+ 128,collection.arrays[object]?.count ?? 0,8)
+            // A removal followed by an append can restore the previous count.
+            try cpu.write(object &+ 128,cpu.read(object &+ 128,8) &+ 1,8)
         case ("NSMutableSet","count"), ("NSSet","count"), ("NSArray","count"), ("NSMutableArray","count"):
             cpu.x[0] = collection.arrays[object]?.count ?? 0
         case ("NSArray","subarrayWithRange:"), ("NSMutableArray","subarrayWithRange:"),
@@ -3396,5 +3509,45 @@ extension UIKitGuest {
         default: return false
         }
         return true
+    }
+}
+
+extension UIKitGuest {
+    // Only look up archive entries indexed by Library.resources. Directory
+    // components are relative to this particular bundle in the guest.
+    private func bundleResource(_ bundle:Int,name:String,ext:String,directory:String) throws -> String? {
+        func component(_ value:String) -> Bool {
+            !value.isEmpty && value != "." && value != ".." && value.utf8.count <= 255 &&
+                !value.contains("/") && !value.contains("\\") && !value.contains("\0")
+        }
+        guard bundle != 0, let app = info["CFBundleExecutable"] as? String, component(app),
+              component(name), ext.isEmpty || component(ext), directory.utf8.count <= 512 else { return nil }
+        let leaf = ext.isEmpty ? name : name+"."+ext
+        guard component(leaf) else { return nil }
+        let root = "/App/"+app+".app/", prefix:String
+        if bundle == mainBundle { prefix = "" }
+        else {
+            guard collection.bundleInfo[bundle] != nil, let path = collection.filePaths[bundle],
+                  path.hasPrefix(root) else { return nil }
+            prefix = String(path.dropFirst(root.count))
+            guard component(prefix), prefix.hasSuffix(".bundle") else { return nil }
+        }
+        let dirs = directory.isEmpty ? [] : directory.split(separator:"/",omittingEmptySubsequences:false).map(String.init)
+        guard dirs.count <= 8, dirs.allSatisfy(component) else { return nil }
+        let relative = (dirs+[leaf]).joined(separator:"/")
+        guard relative.utf8.count <= 512 else { return nil }
+        let path = root+(prefix.isEmpty ? "" : prefix+"/")+relative
+        if prefix.isEmpty, dirs.isEmpty, leaf.hasSuffix(".momd") {
+            if collection.modelFiles[path] == nil {
+                guard let model = GuestModel(leaf,resources:collection.bundles) else { return nil }
+                collection.modelFiles[path] = model
+            }
+        } else if prefix.isEmpty, dirs.isEmpty, leaf.hasSuffix(".bundle") {
+            guard collection.bundles[leaf] != nil else { return nil }
+        } else {
+            let key = prefix.isEmpty || relative != "Info.plist" ? prefix+"/"+relative : prefix
+            guard let bytes = collection.bundles[key], collection.storeFile(bytes,at:path) else { return nil }
+        }
+        return path
     }
 }

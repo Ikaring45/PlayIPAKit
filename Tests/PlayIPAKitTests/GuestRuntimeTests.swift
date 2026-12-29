@@ -91,7 +91,7 @@ final class GuestRuntimeTests: XCTestCase {
         XCTAssertEqual(small.heapLimit,16<<20)
         XCTAssertEqual(small.objectLimit,8192)
         let large = try GuestCPU(MachImage(Data(count:32<<20)))
-        XCTAssertEqual(large.heapLimit,32<<20)
+        XCTAssertEqual(large.heapLimit,64<<20)
         XCTAssertEqual(large.objectLimit,49152)
         XCTAssertThrowsError(try large.reserve(large.heapLimit+1))
     }

@@ -392,6 +392,52 @@ final class GuestControllerGetterTests: XCTestCase {
         XCTAssertEqual(try send(button,"currentImage"),image)
     }
 
+    func testButtonBackgroundKeepsTitleAndSingleLayoutSlot() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let root = try g.make("UIView"), button = try g.make("UIButton")
+        @discardableResult func send(_ selector:String,_ value:Int = 0,_ state:Int = 0) throws -> Int {
+            g.cpu.x[0] = button
+            g.cpu.x[2] = value
+            g.cpu.x[3] = state
+            try g.dispatch("_objc_msgSend$"+selector)
+            return g.cpu.x[0]
+        }
+        let normal = try g.make("UIImage"), selected = try g.make("UIImage")
+        let raster = try XCTUnwrap(GuestRaster(width:4,height:4))
+        let png = try XCTUnwrap(raster.png())
+        g.pictures[normal] = GuestPicture(png,scale:1)
+        g.pictures[selected] = GuestPicture(png,scale:2)
+        let title = try g.make("NSString")
+        g.stringValues[title] = "Open"
+        try send("setTitle:forState:",title)
+        try g.attachView(button,to:root)
+        g.layout = ConstraintLayout(root:root,children:[button],rules:[])
+        try send("setBackgroundImage:forState:",normal)
+        try send("setBackgroundImage:forState:",selected,4)
+        XCTAssertEqual(try send("backgroundImageForState:",4),selected)
+        XCTAssertEqual(try send("currentBackgroundImage"),normal)
+        XCTAssertEqual(try send("currentImage"),0)
+        try send("setSelected:",1)
+        XCTAssertEqual(try send("currentBackgroundImage"),selected)
+        let labels = try g.displayedLabels(in:root)
+        XCTAssertEqual(labels.count,1)
+        let label = try XCTUnwrap(labels.first)
+        XCTAssertEqual(label.text,"Open")
+        XCTAssertEqual(label.button,button)
+        XCTAssertNil(label.picture)
+        XCTAssertEqual(label.buttonBackground?.scale,2)
+        try send("setBackgroundImage:forState:",0,4)
+        XCTAssertEqual(try send("currentBackgroundImage"),normal)
+        XCTAssertEqual(try g.displayedLabels(in:root).first?.buttonBackground?.scale,1)
+        try send("setHidden:",1)
+        XCTAssertNil(try g.displayedLabels(in:root).first?.buttonBackground)
+        try send("setHidden:",0)
+        try send("setBackgroundImage:forState:",0)
+        XCTAssertNil(try g.displayedLabels(in:root).first?.buttonBackground)
+        XCTAssertThrowsError(try send("setBackgroundImage:forState:",normal,16))
+        XCTAssertThrowsError(try send("setBackgroundImage:forState:",title))
+    }
+
     func testPlainWindowAndOwnerUseStoredProperties() throws {
         let g = try UIKitGuest(MachImage(Data(count:32)))
         let owner = try g.make("NSObject"), window = try g.make("UIWindow")

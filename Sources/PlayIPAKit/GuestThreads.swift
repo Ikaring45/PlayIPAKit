@@ -200,6 +200,7 @@ extension UIKitGuest {
     // Between worker quanta offer the queue one runnable item. Never sleep
     // the host or run a callback from a queue already on the waiting stack.
     func waitOnMain(deadline:Int = -1,until done:() -> Bool) throws {
+        var idleBudget:Int?
         for _ in 0..<8192 {
             if done() { return }
             let ran = try runWorker()
@@ -222,6 +223,18 @@ extension UIKitGuest {
                 // interpreter or fire an event past a pending timeout.
                 if let queued = nextQueueDeadline, queued > now {
                     next = min(next ?? queued,queued)
+                }
+                // At an otherwise idle wait, admit up to one batch of held
+                // completions. Retries submitted by those callbacks must not
+                // turn an indefinite wait into an unbounded resubmit loop.
+                if let due = nextDenialDeadline(), due < (next ?? Int.max) {
+                    let budget = idleBudget ?? deferredTaskCount
+                    if budget > 0 {
+                        idleBudget = budget-1
+                        if due > now { scheduler.timeOffset += due-now }
+                        resumeDeniedTasks()
+                        continue
+                    }
                 }
                 if let next { scheduler.timeOffset += next-now }
                 else if !workerDue(by:now) { return }

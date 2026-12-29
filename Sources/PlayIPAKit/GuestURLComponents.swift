@@ -35,9 +35,17 @@ extension UIKitGuest {
             guard arg != 0, name.utf8.count + (value?.utf8.count ?? 0) <= 8192 else { throw Stop("URL 項目の上限") }
             let target = try selector.hasPrefix("init") ? object : make(kind)
             collection.queryItems[target] = URLQueryItem(name:name,value:value)
+            attributes[target]?["name"] = nil
+            attributes[target]?["value"] = nil
             cpu.x[0] = target
-        case ("NSURLQueryItem","name"): cpu.x[0] = try string(collection.queryItems[object]?.name)
-        case ("NSURLQueryItem","value"): cpu.x[0] = try string(collection.queryItems[object]?.value)
+        case ("NSURLQueryItem","name"), ("NSURLQueryItem","value"):
+            // Readonly string properties are stable across repeated inspection
+            // of the same item. Do not intern values across requests.
+            if let cached = attributes[object]?[selector] { cpu.x[0] = cached; return true }
+            let field = collection.queryItems[object]
+            let result = try string(selector == "name" ? field?.name : field?.value)
+            attributes[object,default:[:]][selector] = result
+            cpu.x[0] = result
         case ("NSURLQueryItem","copy"), ("NSURLQueryItem","copyWithZone:"): cpu.x[0] = object
         case ("NSURLComponents","init"), ("NSURLComponents","new"),
              ("NSURLComponents","componentsWithString:"), ("NSURLComponents","initWithString:"),
@@ -55,6 +63,7 @@ extension UIKitGuest {
             guard let value else { cpu.x[0] = 0; return true }
             let target = try selector.hasPrefix("init") ? object : make(kind)
             collection.components[target] = value
+            attributes[target]?["querySnapshot"] = nil
             cpu.x[0] = target
         case ("NSURLComponents",_):
             guard var parts = collection.components[object] else { return false }
@@ -86,10 +95,14 @@ extension UIKitGuest {
                 collection.numbers[number] = port
                 cpu.x[0] = number
             case "queryItems":
+                // NSURLComponents returns an immutable snapshot. Keep it alive
+                // for existing readers even when a later setter changes the URL.
+                if let cached = attributes[object]?["querySnapshot"] { cpu.x[0] = cached; return true }
                 guard let items = parts.queryItems else { cpu.x[0] = 0; return true }
                 guard items.count <= 1024 else { throw Stop("URL 項目数の上限") }
                 let list = try make("NSArray")
                 collection.arrays[list] = try items.map(item)
+                attributes[object,default:[:]]["querySnapshot"] = list
                 cpu.x[0] = list
             case "setQueryItems:":
                 if arg == 0 { parts.queryItems = nil }
@@ -139,6 +152,9 @@ extension UIKitGuest {
             }
             if selector.hasPrefix("set") {
                 guard (parts.string?.utf8.count ?? 0) <= 8192 else { throw Stop("URL 全長の上限") }
+                if selector == "setQuery:" || selector == "setPercentEncodedQuery:" || selector == "setQueryItems:" {
+                    attributes[object]?["querySnapshot"] = nil
+                }
                 collection.components[object] = parts
             }
         default: return false

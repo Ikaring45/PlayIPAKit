@@ -394,6 +394,14 @@ extension UIKitGuest {
                     label.imageMode = attributes[id]?["setContentMode:"] ?? 0
                 }
                 let state = attributes[id]?["controlState"] ?? 0
+                // Keep the title and background in one layout slot so compiled
+                // constraint indices, clipping and hit testing all stay intact.
+                if !isHidden, let ref = attributes[id]?["buttonBackground"+String(state)] ?? attributes[id]?["buttonBackground0"],
+                   let source = pictures[ref] {
+                    pixelBudget -= source.width * source.height
+                    guard pixelBudget >= 0 else { throw Stop("画像の合計画素数の上限") }
+                    label.buttonBackground = source
+                }
                 if let color = attributes[id]?["titleColor"+String(state)] ?? attributes[id]?["titleColor0"] {
                     label.color = try displayColor(color)
                 }

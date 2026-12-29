@@ -7,8 +7,8 @@ final class GuestCompactObjectTests:XCTestCase {
         let g = try UIKitGuest(MachImage(Data(count:32<<20)))
         let cpu = g.cpu
         XCTAssertEqual(cpu.handleLimit,98_304)
-        XCTAssertEqual(cpu.executionLimit,28_000_000)
-        XCTAssertEqual(cpu.heapLimit,32<<20)
+        XCTAssertEqual(cpu.executionLimit,112_000_000)
+        XCTAssertEqual(cpu.heapLimit,64<<20)
         // A dictionary, collection and view mix. Keep references on both
         // sides of the old ceiling and use the same key in each dictionary.
         var samples = [(dictionary:Int,key:Int,label:Int)]()

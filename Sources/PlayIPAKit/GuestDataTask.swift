@@ -118,6 +118,15 @@ extension UIKitGuest {
         guard let info = attributes[task], info["queued"] == 1, info["state"] != 3,
               let session = info["session"], let request = collection.requests[info["currentRequest"] ?? 0]
         else { return }
+        if info["state"] == 0, info["paced"] == nil, info["response"] == nil,
+           let url = collection.urls[request.url], let scheme = url.scheme?.lowercased(),
+           scheme == "https" || scheme == "http",
+           !network.hosts.contains(url.host?.lowercased() ?? "") || (request.method == "POST" && !network.allowPOST),
+           try postponeDeniedTask(task,queue:attributes[session]?["delegateQueue"] ?? 0) {
+            // Defer before readTaskData so no network attempt is duplicated.
+            attributes[task]?["paced"] = 1
+            return
+        }
         attributes[task]?["queued"] = nil
         guard info["state"] != 1 else { return }
         let block = info["block"] ?? 0

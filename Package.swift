@@ -13,6 +13,6 @@ let package = Package(
         ]),
         .target(name: "PlayIPAKit", dependencies: ["ZIPFoundation", "GuestSIMD", "GuestSQLiteC"],
                 linkerSettings: [.linkedLibrary("bcrypt", .when(platforms: [.windows]))]),
-        .testTarget(name: "PlayIPAKitTests", dependencies: ["PlayIPAKit"], resources: [.copy("Prism.ipa")])
+        .testTarget(name: "PlayIPAKitTests", dependencies: ["PlayIPAKit", "ZIPFoundation"], resources: [.copy("Prism.ipa")])
     ]
 )

@@ -3719,7 +3719,7 @@ final class UIKitGuest {
         try drainBlocks()
         cpu.x[0] = launched
         var frame = try snapshot()
-        if !actions.isEmpty || !background.pending.isEmpty || needsNextFrame { frame.session = GuestSession(self) }
+        if !actions.isEmpty || !background.pending.isEmpty || needsNextFrame || frame.videoHome != nil { frame.session = GuestSession(self) }
         return frame
     }
     private func makeDelegate(_ cls:Int) throws -> Int {
@@ -3808,6 +3808,7 @@ final class UIKitGuest {
         frame.pendingTasks = background.pending.count
         frame.timedWork = needsNextFrame
         frame.screen = screen
+        frame.videoHome = network.videoHome
         return frame
     }
 }
@@ -3821,6 +3822,11 @@ actor GuestSession {
         result.session = self
         return result
     }
+    func searchVideos(_ query:String) throws -> GuestVideoPage {
+        guard runtime.network.videoHome != nil else { throw Stop("ホーム応答がありません") }
+        return try runtime.network.videoPage(query:query)
+    }
+
     func advanceIfDue() throws -> Frame? {
         let now = Date().timeIntervalSinceReferenceDate
         guard runtime.workIsDue(now:now) else { return nil }

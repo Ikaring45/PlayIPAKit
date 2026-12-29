@@ -106,6 +106,35 @@ extension UIKitGuest {
         return meta
     }
 
+    // Dictionary literals can use a transient array of (NSNumber, any ObjCProtocol).
+    // Both members are single references. A Swift protocol, composition, or
+    // Optional has a different mangling and must not inherit this layout.
+    func numberProtocolTupleMetadata(_ ref:Int,length:Int) throws -> Int? {
+        let prefix = "So8NSNumberC_So"
+        guard (20...512).contains(length), (try? image.load(ref,1)) == 83,
+              let raw = try? image.string(image.offset(ref),limit:length),
+              raw.utf8.count == length, raw.hasPrefix(prefix), raw.hasSuffix("_pt") else { return nil }
+        let body = raw.dropFirst(prefix.count).dropLast(3)
+        let digits = body.prefix { $0.isASCII && $0.isNumber }
+        let name = String(body.dropFirst(digits.count))
+        guard !name.isEmpty, digits.first != "0", Int(digits) == name.utf8.count,
+              name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { return nil }
+        if let existing = ui.numberProtocolTuples[name] { return existing }
+        let storage = try make("Swift.NumberProtocolTuple.Type")
+        let metadata = storage+8, table = storage+128
+        try installWitnesses(storage,optional:false)
+        let copy = 0x500000138
+        image.imports[copy] = "PlayIPA.classProtocolCopy"
+        for slot in [0,2,3,4,5] { try cpu.write(table+slot*8,copy,8) }
+        try cpu.write(table+64,16,8)
+        try cpu.write(table+72,16,8)
+        try cpu.write(metadata,0x301,8)
+        try cpu.write(metadata+8,2,8)
+        try cpu.write(metadata+48,8,8)
+        ui.numberProtocolTuples[name] = metadata
+        return metadata
+    }
+
     // Preserve Optional tags and leave tail padding untouched. The directional
     // move variants can slide overlapping ranges of the same array.
     func guestArrayOperation(_ symbol:String) throws {
@@ -115,16 +144,22 @@ extension UIKitGuest {
         if count == 0 { return }
         guard (1...4096).contains(count) else { throw Stop("Swift 配列の個数が不正です") }
         let shape = ui.weakTypes.first(where:{ $0.value == metadata })?.key
+        let referencePair = ui.numberProtocolTuples.values.contains(metadata)
         let stride:Int, size:Int, witness:Int
         let slot = destroy ? 8 : (symbol.hasSuffix("Copy") ? 16 : 32)
-        if let shape {
+        if referencePair {
+            stride = 16
+            size = 16
+            witness = 0
+        } else if let shape {
             stride = shape.optional ? 16 : 8
             size = shape.optional ? 9 : 8
             witness = 0
         } else {
             // A concrete struct can supply its own value operations. Interpret
             // only static witnesses from the guest's executable text section.
-            guard metadata >= 8, metadata & 7 == 0, try image.load(metadata,8) == 0x200,
+            guard metadata >= 8, metadata < cpu.heapBase, metadata & 7 == 0,
+                  try image.load(metadata,8) == 0x200,
                   try image.load(image.load(metadata &+ 8,8),4) & 0x9f == 17,
                   let text = image.sections["__text"], text.size >= 4 else {
                 throw Stop("未対応の Swift 配列要素型")
@@ -158,7 +193,16 @@ extension UIKitGuest {
         defer { cpu.x[0] = dst; cpu.x[1] = destroy ? count : src }
         for i in 0..<count {
             let offset = (backward ? count-1-i : i)*stride
-            if witness != 0 {
+            if referencePair {
+                // Objective-C references live in the guest arena. Destruction
+                // does not invalidate the objects now owned by the dictionary.
+                let key = try cpu.read(src+offset,8)
+                let value = try cpu.read(src+offset+8,8)
+                if !destroy {
+                    try cpu.write(dst+offset,key,8)
+                    try cpu.write(dst+offset+8,value,8)
+                }
+            } else if witness != 0 {
                 _ = try runBlockHelper(witness,dst+offset,destroy ? metadata : src+offset,metadata)
             } else {
                 cpu.x[0] = dst+offset

@@ -12,6 +12,7 @@ struct Frame {
     let steps: Int
     let pixels: Data
     var screen: GuestScreen?
+    var videoHome:GuestHomeContent?
     var session: GuestSession?
     var frameworkCalls = [String:Int]()
 

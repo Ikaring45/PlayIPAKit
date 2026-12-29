@@ -9,6 +9,7 @@ public struct PlayIPAView: View {
     @State private var busy = false
     @State private var message: String?
     @State private var output: Output?
+    @State private var showingVideos = false
     @State private var input = 0
     @State private var networkItem:Item?
     @State private var approvedLaunch:(Item,Set<String>,Bool)?
@@ -108,6 +109,15 @@ public struct PlayIPAView: View {
                     } else if let image = result.image {
                         Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 480)
                     }
+                    if let home = result.frame.videoHome, let session = result.frame.session {
+                        Button { showingVideos = true } label: {
+                            Label("動画一覧を検索",systemImage:"magnifyingglass")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .sheet(isPresented:$showingVideos) {
+                            GuestVideoPanel(home:home,session:session)
+                        }
+                    }
                     if result.frame.screen == nil { Text("戻り値  \(result.frame.value)").font(.title2.bold()) }
                     if result.frame.pendingTasks > 0, let session = result.frame.session {
                         Button("予約タスクをコンテナー内で実行（\(result.frame.pendingTasks)件）") {
@@ -191,6 +201,13 @@ private struct NetworkGrant: View {
                     Text(item.bundle).foregroundStyle(.secondary)
                 }
                 Section {
+                    if item.bundle == "com.google.ios.youtube" {
+                        Button("YouTubeの通信先を入力") {
+                            input = "www.youtube.com, youtubei.googleapis.com, i.ytimg.com"
+                        }
+                        Text("ホームの受信には「POSTも許可」が必要です。検索の案内が届くと、実行画面から公開動画を検索できます。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     TextField("example.com",text:$input,axis:.vertical)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                         .keyboardType(.URL).lineLimit(2...6)

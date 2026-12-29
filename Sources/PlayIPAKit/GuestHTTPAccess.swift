@@ -10,6 +10,15 @@ struct GuestHTTPAccess {
     private(set) var requests = 0
     private(set) var received = 0
     private var remaining:TimeInterval = 24
+    private(set) var videoHome:GuestHomeContent?
+
+    mutating func observeHome(_ result:GuestHTTPTransport.Response, url:URL, method:String) {
+        guard method == "POST", allowPOST, url.scheme == "https", url.host == "youtubei.googleapis.com",
+              hosts.contains("youtubei.googleapis.com"), url.path == "/youtubei/v1/browse",
+              result.statusCode == 200, let home = GuestHomeContent.parse(result.data) else { return }
+        videoHome = home
+    }
+
     var enabled:Bool { !hosts.isEmpty }
 
     init(allowedHosts:Set<String>, allowPOST:Bool = false) {
@@ -53,6 +62,7 @@ extension UIKitGuest {
         let body = request.body == 0 ? nil : collection.data[request.body]
         do { result = try network.fetch(request,url:url,body:body) }
         catch let error as URLError { return (0,0,error.errorCode) }
+        network.observeHome(result,url:url,method:request.method)
         return try httpResponse(result,request:request)
     }
 

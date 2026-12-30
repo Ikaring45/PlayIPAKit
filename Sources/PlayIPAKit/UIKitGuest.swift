@@ -1643,6 +1643,28 @@ final class UIKitGuest {
 
     static let swiftQueueAsync = "_$sSo17OS_dispatch_queueC8DispatchE5async5group3qos5flags7executeySo0a1_b1_F0CSg_AC0D3QoSVAC0D13WorkItemFlagsVyyXBtF"
 
+    // Give every apply invocation a guest return address so a wait can
+    // suspend the worker without unwinding a host iteration loop.
+    private func resumeDispatchApply() throws {
+        guard cpu.atWorkerRoot, let worker = scheduler.active, var frame = worker.applyFrames.popLast() else {
+            throw Stop("dispatch_apply の再開位置が不正です")
+        }
+        if frame.index == frame.count {
+            currentQueue = frame.previous
+            currentQueueLabel = frame.previousLabel
+            cpu.x[30] = frame.link
+            return
+        }
+        currentQueue = frame.queue
+        currentQueueLabel = frame.label
+        cpu.x[0] = frame.context
+        cpu.x[1] = frame.index
+        cpu.x[30] = scheduler.nextApply
+        cpu.continuation = frame.entry
+        frame.index += 1
+        worker.applyFrames.append(frame)
+    }
+
     // Use a guest return address between receivers. A group wait in an
     // element method can then park its worker without suspending a Swift loop.
     func resumeArrayMessage() throws {
@@ -1692,6 +1714,11 @@ final class UIKitGuest {
         if symbol.hasPrefix("_CT") || symbol.hasPrefix("_CFArrayGet"), try coreTextCall(symbol) { return }
         if symbol.hasPrefix("_CGPath"), try pathCall(symbol) { return }
         if symbol.hasPrefix("_CG"), try affineCall(symbol) { return }
+        if symbol == "playipa.nextApply" {
+            guard scheduler.nextApply != 0, cpu.pc == scheduler.nextApply else { throw Stop("dispatch_apply の戻り先が不正です") }
+            try resumeDispatchApply()
+            return
+        }
         if symbol == "playipa.nextArrayMessage" {
             guard cpu.pc == collection.nextArrayMessage else { throw Stop("配列の戻り先が不正です") }
             try resumeArrayMessage()
@@ -2590,6 +2617,9 @@ final class UIKitGuest {
             cpu.x[0] = 0
         case "_getpagesize":
             cpu.x[0] = 16384
+        case "__ZNSt3__16thread20hardware_concurrencyEv":
+            // One virtual processor, as reported by guest NSProcessInfo.
+            cpu.x[0] = 1
         case "_sysconf":
             // Darwin constants, describing the guest rather than the host.
             switch id {
@@ -2628,7 +2658,7 @@ final class UIKitGuest {
             guard id != 0, cpu.x[1] == 0, conditionVariables.count < 65536 else { throw Stop("未対応の pthread_cond 属性") }
             conditionVariables.insert(id)
             cpu.x[0] = 0
-        case "_pthread_cond_destroy","_pthread_cond_signal","_pthread_cond_broadcast","_pthread_cond_wait":
+        case "_pthread_cond_destroy","_pthread_cond_signal","_pthread_cond_broadcast","_pthread_cond_wait","_pthread_cond_timedwait_relative_np":
             try conditionCall(symbol,id)
         case "_pthread_mutexattr_init":
             guard id != 0 else { cpu.x[0] = 22; return }
@@ -2941,8 +2971,21 @@ final class UIKitGuest {
             let entry = try direct ? cpu.x[3] : cpu.read(context &+ 16,8)
             guard entry != 0 else { throw Stop("無効な反復処理") }
             let previous = currentQueue, label = currentQueueLabel
-            defer { currentQueue = previous; currentQueueLabel = label }
             if queue != 0 { try requireActiveDispatchPath(queue) }
+            if let worker = scheduler.active, cpu.atWorkerRoot {
+                guard worker.applyFrames.count < 16 else { throw Stop("dispatch_apply の呼び出し階層上限") }
+                if scheduler.nextApply == 0 {
+                    let resume = try cpu.reserve(8)
+                    image.imports[resume] = "playipa.nextApply"
+                    scheduler.nextApply = resume
+                }
+                worker.applyFrames.append(.init(count:id,context:context,entry:entry,link:cpu.x[30],
+                    queue:queue == 0 ? previous : queue,label:queue == 0 ? label : (queues[queue] ?? label),
+                    previous:previous,previousLabel:label))
+                try resumeDispatchApply()
+                return
+            }
+            defer { currentQueue = previous; currentQueueLabel = label }
             if let name = queues[queue], queue != 0 {
                 currentQueue = queue
                 currentQueueLabel = name

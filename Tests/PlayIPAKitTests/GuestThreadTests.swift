@@ -517,6 +517,51 @@ final class GuestThreadTests: XCTestCase {
         return (mutex,condition,argument)
     }
 
+    func testRelativeConditionTimeoutAndInvalidTimespecKeepMutexOwnership() throws {
+        let g = try guest([0xd65f03c0])
+        let (mutex,condition,_) = try conditionFixture(g)
+        let duration = try g.cpu.reserve(16)
+        for (nanoseconds,expected) in [(0,60),(-1,22),(1_000_000_000,22)] {
+            try g.cpu.write(duration,0,8)
+            try g.cpu.write(duration+8,nanoseconds,8)
+            XCTAssertEqual(try pthread(g,"mutex_lock",mutex),0)
+            XCTAssertEqual(try pthread(g,"cond_timedwait_relative_np",condition,mutex,duration),expected)
+            XCTAssertEqual(g.scheduler.mutexOwner[mutex],g.threadID)
+            XCTAssertEqual(g.mutexDepth[mutex],1)
+            XCTAssertEqual(g.scheduler.conditions[condition]?.count ?? 0,0)
+            XCTAssertEqual(try pthread(g,"mutex_unlock",mutex),0)
+        }
+        XCTAssertEqual(try pthread(g,"cond_destroy",condition),0)
+        XCTAssertEqual(try pthread(g,"mutex_destroy",mutex),0)
+    }
+
+    func testRelativeConditionWorkerWaitsForSignalAndMutexReacquisition() throws {
+        // Lock, wait with the timespec pointer at +16, save the result at
+        // +24 and return the result of unlocking the reacquired mutex.
+        let g = try guest([
+            0xa9bf7bf3,0xaa0003f3,0xf9400260,0x9400000a,
+            0xf9400660,0xf9400261,0xf9400a62,0x94000007,
+            0xf9000e60,0xf9400260,0x94000005,0xa8c17bf3,0xd65f03c0
+        ],imports:["_pthread_mutex_lock","_pthread_cond_timedwait_relative_np","_pthread_mutex_unlock"])
+        let (mutex,condition,argument) = try conditionFixture(g)
+        let duration = try g.cpu.reserve(16)
+        try g.cpu.write(duration,60,8)
+        try g.cpu.write(duration+8,0,8)
+        try g.cpu.write(argument+16,duration,8)
+        let child = try create(g,argument)
+        XCTAssertTrue(try g.runWorker())
+        XCTAssertTrue(g.scheduler.workers[child]?.wait != nil)
+        XCTAssertEqual(try pthread(g,"mutex_trylock",mutex),0)
+        XCTAssertEqual(try pthread(g,"cond_signal",condition),0)
+        XCTAssertFalse(try g.runWorker())
+        XCTAssertEqual(try g.cpu.read(argument+24,8),-1)
+        XCTAssertEqual(try pthread(g,"mutex_unlock",mutex),0)
+        XCTAssertEqual(try join(g,child),0)
+        XCTAssertEqual(try g.cpu.read(argument+24,8),0)
+        XCTAssertEqual(try pthread(g,"cond_destroy",condition),0)
+        XCTAssertEqual(try pthread(g,"mutex_destroy",mutex),0)
+    }
+
     func testSignalledConditionReacquiresMutexBeforeReturning() throws {
         // Lock, wait on the condition, then yield while owning the mutex so
         // the parent can test ownership before the worker unlocks and exits.

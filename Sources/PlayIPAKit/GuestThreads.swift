@@ -22,6 +22,12 @@ final class GuestThread {
         let items:ArraySlice<Int>, selector:Int, argument:Int, link:Int
     }
     var messageBatches = [MessageBatch]()
+    struct ApplyFrame {
+        let count:Int, context:Int, entry:Int, link:Int
+        let queue:Int, label:String, previous:Int, previousLabel:String
+        var index = 0
+    }
+    var applyFrames = [ApplyFrame]()
     var dispatchBlock:UIKitGuest.WorkItem?
 
     init(_ handle:Int,_ number:Int,_ size:Int,_ detached:Bool) {
@@ -37,6 +43,7 @@ final class GuestThread {
 
 final class GuestCondition {
     var signalled = false
+    var deadline = -1
 }
 
 final class GuestScheduler {
@@ -54,6 +61,7 @@ final class GuestScheduler {
     }
     var sharedMutexes = [Int:SharedMutex]()
     var needsPoll = false
+    var nextApply = 0
     // Time advanced only while all runnable guest contexts are blocked.
     var timeOffset = 0
     var now:Int {
@@ -192,8 +200,8 @@ extension UIKitGuest {
             try exchangeWorker(thread)
             scheduler.active = thread
             swiftTasks.active = nil
-            currentQueue = thread.dispatchBlock?.queue ?? 0
-            currentQueueLabel = thread.dispatchBlock?.label ?? "guest.pthread"
+            currentQueue = thread.applyFrames.last?.queue ?? thread.dispatchBlock?.queue ?? 0
+            currentQueueLabel = thread.applyFrames.last?.label ?? thread.dispatchBlock?.label ?? "guest.pthread"
             inBackgroundBlock = true
             // Once there is a visible frame, pause long background callbacks
             // at the next frame boundary. A synchronous wait or a main-thread
@@ -201,6 +209,11 @@ extension UIKitGuest {
             // worker retains its queue and stack until the actual return.
             if thread.dispatchBlock == nil {
                 cpu.nextThreadTick = cpu.steps + 2048
+            } else if thread.pausedForFrame && cpu.interpreterDepth > 0 {
+                // A synchronous wait may depend on a different worker or on
+                // a block still in the queue. Give both a turn before running
+                // more of the already paused job.
+                cpu.nextThreadTick = cpu.steps + 16_384
             } else if cpu.interpreterDepth == 0, let deadline = frameDeadline {
                 let end = min(sliceEnd ?? deadline,deadline)
                 cpu.nextThreadTick = end > cpu.steps ? end : cpu.steps + 2048
@@ -337,12 +350,12 @@ extension UIKitGuest {
 
     // Each callback tries to complete the operation atomically. The ARM64
     // caller resumes at LR only after the result is available.
-    func awaitThreadOperation(_ operation:@escaping GuestThread.Poll) throws {
+    func awaitThreadOperation(deadline:Int = -1,_ operation:@escaping GuestThread.Poll) throws {
         if let result = try operation(self) { cpu.x[0] = result; return }
-        if scheduler.active != nil { try parkWorker(operation); return }
+        if scheduler.active != nil { try parkWorker(deadline:deadline,operation); return }
         var result:Int?
         var failure:Error?
-        try waitOnMain {
+        try waitOnMain(deadline:deadline) {
             if result != nil || failure != nil { return true }
             do { result = try operation(self) } catch { failure = error }
             return result != nil || failure != nil
@@ -403,19 +416,35 @@ extension UIKitGuest {
             conditionVariables.insert(id)
         }
         switch symbol {
-        case "_pthread_cond_wait":
+        case "_pthread_cond_wait","_pthread_cond_timedwait_relative_np":
             let mutex = cpu.x[1], owner = threadID
+            var deadline = -1
+            if symbol == "_pthread_cond_timedwait_relative_np" {
+                let time = cpu.x[2]
+                guard time != 0 else { cpu.x[0] = 22; return }
+                let seconds = try cpu.read(time,8), nanos = try cpu.read(time &+ 8,8)
+                guard seconds >= 0, (0..<1_000_000_000).contains(nanos) else { cpu.x[0] = 22; return }
+                let now = scheduler.now
+                let available = Int.max - now
+                deadline = nanos > available || seconds > (available - nanos) / 1_000_000_000
+                    ? Int.max : now + seconds * 1_000_000_000 + nanos
+            }
             guard mutexDepth[mutex] == 1, scheduler.mutexOwner[mutex] == owner else { cpu.x[0] = 1; return }
             let token = GuestCondition()
+            token.deadline = deadline
             scheduler.conditions[id,default:[]].append(token)
             scheduler.mutexOwner[mutex] = nil
             mutexDepth[mutex] = 0
             scheduler.needsPoll = true
-            try awaitThreadOperation { guest in
-                guard token.signalled, guest.mutexDepth[mutex] == 0 else { return nil }
+            try awaitThreadOperation(deadline:deadline) { guest in
+                if !token.signalled {
+                    guard token.deadline >= 0, guest.scheduler.now >= token.deadline else { return nil }
+                    guest.scheduler.conditions[id]?.removeAll { $0 === token }
+                }
+                guard guest.mutexDepth[mutex] == 0 else { return nil }
                 guest.scheduler.mutexOwner[mutex] = owner
                 guest.mutexDepth[mutex] = 1
-                return 0
+                return token.signalled ? 0 : 60
             }
         case "_pthread_cond_destroy":
             guard scheduler.conditions[id]?.isEmpty != false else { cpu.x[0] = 16; return }
@@ -429,11 +458,15 @@ extension UIKitGuest {
     }
 
     private func notifyCondition(_ id:Int,all:Bool) {
-        let count = scheduler.conditions[id]?.count ?? 0
-        for _ in 0..<(all ? count : min(count,1)) {
-            scheduler.conditions[id]?.removeFirst().signalled = true
+        guard scheduler.conditions[id]?.isEmpty == false else { return }
+        let now = scheduler.now
+        while let token = scheduler.conditions[id]?.first {
+            scheduler.conditions[id]?.removeFirst()
+            if token.deadline >= 0 && now >= token.deadline { continue }
+            token.signalled = true
+            if !all { break }
         }
-        if count > 0 { scheduler.needsPoll = true }
+        scheduler.needsPoll = true
     }
 
     func foundationCondition(_ id:Int,_ selector:String) throws {

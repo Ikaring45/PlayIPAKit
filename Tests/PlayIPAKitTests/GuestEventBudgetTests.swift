@@ -71,6 +71,62 @@ final class GuestEventBudgetTests: XCTestCase {
         XCTAssertEqual(try cpu.read(counter,8),1)
     }
 
+    func testThreadHardwareConcurrencyAgreesWithGuestProcessInfo() throws {
+        let g = try guest()
+        let info = try g.make("NSProcessInfo")
+        g.cpu.x[0] = -1
+        try g.dispatch("__ZNSt3__16thread20hardware_concurrencyEv")
+        let concurrency = g.cpu.x[0]
+        XCTAssertEqual(concurrency,1)
+        for name in ["activeProcessorCount","processorCount"] {
+            g.cpu.x[0] = info
+            XCTAssertTrue(try g.foundation(name,info,"NSProcessInfo",0))
+            XCTAssertEqual(g.cpu.x[0],concurrency)
+        }
+    }
+
+    func testSynchronousGroupWaitDoesNotDrainAnUnrelatedPausedWorker() throws {
+        // The first block has several frames of work left. The group only
+        // needs the independent block at entry+16 to run and return.
+        let g = try guest([0xf9401009,0xf1000529,0x54ffffe1,0xd65f03c0,0xd65f03c0])
+        let cpu = g.cpu
+        g.appMain = true
+        g.visible = try g.make("UIWindow")
+        g.navigation.current = try g.make("UIViewController")
+        g.image.imports[entry+20] = "_dispatch_group_wait"
+        func makeQueue() throws -> Int {
+            cpu.x[0] = 0
+            cpu.x[1] = 0
+            try g.dispatch("_dispatch_queue_create")
+            return cpu.x[0]
+        }
+        let slow = try makeQueue(), fast = try makeQueue()
+        cpu.x[0] = slow
+        cpu.x[1] = try block(g,entry,[300_000])
+        try g.dispatch("_dispatch_async")
+        cpu.steps = cpu.executionLimit/2 - 1
+        try g.drainBlocks()
+        XCTAssertEqual(g.scheduler.order.count,1)
+        try cpu.beginUIEvent()
+        try g.dispatch("_dispatch_group_create")
+        let group = cpu.x[0]
+        cpu.x[1] = fast
+        cpu.x[2] = try block(g,entry+16)
+        try g.dispatch("_dispatch_group_async")
+        cpu.x[0] = group
+        cpu.x[1] = -1
+        try cpu.execute(entry+20,call:g.dispatch)
+        XCTAssertEqual(cpu.x[0],0)
+        XCTAssertEqual(g.groups[group],0)
+        XCTAssertTrue(g.scheduler.workers.values.first?.pausedForFrame == true)
+        XCTAssertLessThan(cpu.steps-cpu.eventStart,20_000)
+        for _ in 0..<3 {
+            try cpu.beginUIEvent()
+            try g.drainBlocks()
+        }
+        XCTAssertTrue(g.scheduler.workers.isEmpty)
+    }
+
     func testDispatchResumesAtFrameBoundaryBeforeReleasingItsSerialQueue() throws {
         // Increment the captured counter twice. The first frame ends after
         // the first store. A second block records when it receives the lane.

@@ -51,6 +51,9 @@ final class GuestScheduler {
     var active:GuestThread?
     var workers = [Int:GuestThread]()
     var order = [Int]()
+    // The next frame must resume this critical section before running
+    // any other guest code, even if its dispatch group has finished.
+    var pinnedOwner:Int?
     var serial = 1
     var stackBytes = 0
     var mutexOwner = [Int:Int]()
@@ -183,9 +186,13 @@ extension UIKitGuest {
             // A periodic tick during a main callback must not immediately
             // resume the long dispatch job that yielded space for it.
             // An explicit join, lock wait or frame drain can resume it.
-            if automatic && thread.pausedForFrame {
+            if automatic && (thread.pausedForFrame || (waitingForDisplayGroup && thread.dispatchBlock != nil)) {
                 scheduler.order.append(handle)
                 continue
+            }
+            if let owner = scheduler.pinnedOwner {
+                guard handle == owner, thread.wait == nil else { throw Stop("待機中のロック所有者が不正です") }
+                scheduler.pinnedOwner = nil
             }
             if let poll = thread.wait {
                 guard let result = try poll(self) else {
@@ -230,6 +237,10 @@ extension UIKitGuest {
                 // section. Never skip explicit waits or reset the event cap.
                 while thread.dispatchBlock != nil, cpu.pc != 0, thread.wait == nil,
                       locks.contains(where:{ scheduler.mutexOwner[$0] == handle }) {
+                    if cpu.interpreterDepth == 0, waitingForDisplayGroup, shouldPresentEvent {
+                        scheduler.pinnedOwner = handle
+                        break
+                    }
                     cpu.nextThreadTick = cpu.steps + 2048
                     try cpu.resume(worker:true,call:dispatch)
                 }
@@ -258,6 +269,8 @@ extension UIKitGuest {
                 thread.canvases.removeAll()
                 thread.bindings.removeAll()
                 if thread.detached { scheduler.workers[handle] = nil }
+            } else if scheduler.pinnedOwner == handle {
+                scheduler.order.insert(handle,at:0)
             } else { scheduler.order.append(handle) }
             return true
         }
@@ -275,10 +288,14 @@ extension UIKitGuest {
 
     // Between worker quanta offer the queue one runnable item. Never sleep
     // the host or run a callback from a queue already on the waiting stack.
-    func waitOnMain(deadline:Int = -1,until done:() -> Bool) throws {
+    final class WaitBudget {
+        var remaining = 8192
         var idleBudget:Int?
-        for _ in 0..<8192 {
+    }
+    func waitOnMain(deadline:Int = -1,budget:WaitBudget = WaitBudget(),until done:() -> Bool) throws {
+        while budget.remaining > 0 {
             if done() { return }
+            budget.remaining -= 1
             let ran = try runWorker()
             if done() { return }
             if hasQueueTimers {
@@ -304,9 +321,9 @@ extension UIKitGuest {
                 // completions. Retries submitted by those callbacks must not
                 // turn an indefinite wait into an unbounded resubmit loop.
                 if let due = nextDenialDeadline(), due < (next ?? Int.max) {
-                    let budget = idleBudget ?? deferredTaskCount
-                    if budget > 0 {
-                        idleBudget = budget-1
+                    let available = budget.idleBudget ?? deferredTaskCount
+                    if available > 0 {
+                        budget.idleBudget = available-1
                         if due > now { scheduler.timeOffset += due-now }
                         resumeDeniedTasks()
                         continue

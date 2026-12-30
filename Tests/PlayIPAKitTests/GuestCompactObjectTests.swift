@@ -130,7 +130,7 @@ final class GuestCompactObjectTests:XCTestCase {
         XCTAssertEqual(cpu.heapLimit,128<<20)
         XCTAssertEqual(cpu.handleLimit,196608)
         XCTAssertEqual(cpu.executionLimit,112_000_000)
-        XCTAssertEqual(cpu.allocationLimit,524_288)
+        XCTAssertEqual(cpu.allocationLimit,1_048_576)
         XCTAssertEqual(cpu.remainingTransfer,128<<20)
         cpu.remainingTransfer -= 1024
         try cpu.beginUIEvent()
@@ -140,6 +140,25 @@ final class GuestCompactObjectTests:XCTestCase {
         XCTAssertEqual(cpu.heap.count,256)
         XCTAssertEqual(cpu.allocationSize(first),256)
         XCTAssertThrowsError(try cpu.reserve((4<<20)+1))
+    }
+
+    func testCompactRecordsKeepFullAddressChecksAndExactSize() throws {
+        let cpu = try GuestCPU(MachImage(Data(count:128<<20)))
+        let first = try cpu.reserve(3,alignment:64)
+        try cpu.write(first,0x44332211,4)
+        for alias in [first + (1<<32),first - (1<<32),Int.min,Int.max,first+1] {
+            XCTAssertEqual(cpu.allocationSize(alias),0)
+            XCTAssertThrowsError(try cpu.release(alias))
+            XCTAssertThrowsError(try cpu.resize(alias,16))
+        }
+        for _ in 0..<524_288 { _ = try cpu.reserve(16) }
+        let next = try cpu.resize(first,8)
+        XCTAssertEqual(try cpu.read(next,4),0x332211)
+        XCTAssertEqual(cpu.allocationSize(first),0)
+        XCTAssertEqual(cpu.allocationSize(next),16)
+        try cpu.release(next)
+        XCTAssertThrowsError(try cpu.release(next))
+        XCTAssertLessThan(cpu.heap.count,9<<20)
     }
 
     func testRealizedGuestRecordsAreAlignedAndKeptSeparate() throws {

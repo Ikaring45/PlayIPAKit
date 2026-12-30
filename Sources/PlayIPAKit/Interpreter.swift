@@ -8,6 +8,7 @@ struct Stop: LocalizedError {
 struct Frame {
     var pendingTasks = 0
     var timedWork = false
+    var waitingForMain = false
     let value: UInt32
     let steps: Int
     let pixels: Data
@@ -26,6 +27,7 @@ struct Frame {
         result.editorID = 0
         result.editorText = nil
         result.timedWork = false
+        result.waitingForMain = false
         result.pendingTasks = 0
         result.stoppedReason = reason
         return result

@@ -36,6 +36,65 @@ final class GuestEventBudgetTests: XCTestCase {
         try g.dispatch("_dispatch_async")
     }
 
+    func testAddAndSubtractWithCarryAcrossRegisterWidths() throws {
+        let g = try guest([
+            0xfa0b011f,0xd65f03c0, // sbcs xzr,x8,x11
+            0x3a0b0100,0xd65f03c0, // adcs w0,w8,w11
+            0x9a0b0100,0xd65f03c0, // adc x0,x8,x11
+            0x5a0b0100,0xd65f03c0  // sbc w0,w8,w11
+        ])
+        let cpu = g.cpu, sp = cpu.x[31]
+        func run(_ offset:Int,_ lhs:Int,_ rhs:Int,_ carry:Bool) throws -> Int {
+            cpu.x[0] = 123
+            cpu.x[8] = lhs
+            cpu.x[11] = rhs
+            cpu.carry = carry
+            try cpu.execute(entry+offset,call:g.dispatch)
+            XCTAssertEqual(cpu.x[31],sp)
+            return cpu.x[0]
+        }
+        func flags() -> [Bool] { [cpu.negative,cpu.zero,cpu.carry,cpu.overflow] }
+        XCTAssertEqual(try run(0,9,9,true),123)
+        XCTAssertEqual(flags(),[false,true,true,false])
+        XCTAssertEqual(try run(0,9,9,false),123)
+        XCTAssertEqual(flags(),[true,false,false,false])
+        XCTAssertEqual(try run(0,Int.min,0,false),123)
+        XCTAssertEqual(flags(),[false,false,true,true])
+        XCTAssertEqual(try run(8,0x7fffffff,0,true),0x80000000)
+        XCTAssertEqual(flags(),[true,false,false,true])
+        XCTAssertEqual(try run(8,-1,0,true),0)
+        XCTAssertEqual(flags(),[false,true,true,false])
+        XCTAssertEqual(try run(8,0x12345678,-1,true),0x12345678)
+        XCTAssertEqual(flags(),[false,false,true,false])
+        XCTAssertEqual(try run(16,Int.max,0,true),Int.min)
+        XCTAssertEqual(flags(),[false,false,true,false])
+        XCTAssertEqual(try run(24,0,0,false),0xffffffff)
+        XCTAssertEqual(flags(),[false,false,false,false])
+    }
+
+    func testLibcxxOncePublishesAfterCallbackAndResetsAfterFailure() throws {
+        // Increment the value at the opaque argument. The second entry
+        // calls an unsupported import so the same flag can be retried.
+        let g = try guest([0xf9400008,0x91000508,0xf9000008,0xd65f03c0,0x14000001])
+        g.image.imports[entry+20] = "_test_unsupported_once_callback"
+        let cpu = g.cpu, flag = try cpu.reserve(16), value = try cpu.reserve(8)
+        func run(_ target:Int) throws {
+            cpu.x[0] = flag
+            cpu.x[1] = value
+            cpu.x[2] = target
+            try g.dispatch("__ZNSt3__111__call_onceERVmPvPFvS2_E")
+        }
+        XCTAssertThrowsError(try run(entry+1))
+        XCTAssertThrowsError(try run(entry+16))
+        XCTAssertEqual(try cpu.read(flag,8),0)
+        XCTAssertEqual(try cpu.read(value,8),0)
+        try run(entry)
+        XCTAssertEqual(try cpu.read(flag,8),-1)
+        try run(entry)
+        XCTAssertEqual(try cpu.read(value,8),1)
+        XCTAssertEqual(try cpu.read(flag+8,8),0)
+    }
+
     func testBusyWorkerLeavesRoomForAnIndependentMainQueueBlock() throws {
         // Load a countdown from the block and loop until zero. A separate
         // callback crosses the 2,048-step automatic tick and then increments
@@ -294,17 +353,9 @@ final class GuestEventBudgetTests: XCTestCase {
         XCTAssertFalse(g.shouldPresentEvent)
     }
 
-    func testResubmittedMainQueueWorkPublishesOnTheNextSessionTurn() async throws {
-        // The producer submits a second block. The consumer sends setText:
-        // to its captured label, making its execution visible in the frame.
-        let g = try guest([
-            0xf9401401,0xf9401000,0x14000004,
-            0xf9401402,0xf9401000,0x14000002
-        ])
-        g.image.imports[entry+24] = "_dispatch_async"
-        g.image.imports[entry+28] = "_objc_msgSend$setText:"
+    private func visibleLabel(_ g:UIKitGuest) throws -> Int {
         let controller = try g.make("UIViewController"), root = try g.make("UIView")
-        let label = try g.make("UILabel"), text = try g.make("NSString")
+        let label = try g.make("UILabel")
         g.appMain = true
         g.visible = try g.make("UIWindow")
         g.navigation.current = controller
@@ -314,6 +365,183 @@ final class GuestEventBudgetTests: XCTestCase {
         var budget = 8
         try g.applyFrame(label,"UILabel",[8,10,100,30],0,&budget)
         g.labels[label]?.text = "Before"
+        return label
+    }
+
+    func testMainGroupWaitRetainsThePresentedFrameAndResumesExactlyOnce() async throws {
+        let g = try guest([
+            // Save x19 and LR. Increment entered, wait forever for the group,
+            // store the return status and increment resumed via saved x19.
+            0xa9bf7bf3,0xf9401013,0xf9400269,0x91000529,0xf9000269,
+            0xf9401400,0x92800001,0x9400000e,0xf9000660,
+            0xf9400a69,0x91000529,0xf9000a69,0xa8c17bf3,0xd65f03c0,
+            // Group member at +56. Its 700,002 instructions span multiple turns.
+            0xf9401009,0xf1000529,0x54ffffe1,0xd65f03c0,
+            // Main queue label setter at +72.
+            0xf9401402,0xf9401000,0x14000002
+        ])
+        g.image.imports[entry+84] = "_dispatch_group_wait"
+        g.image.imports[entry+88] = "_objc_msgSend$setText:"
+        let label = try visibleLabel(g)
+        let during = try g.make("NSString"), after = try g.make("NSString")
+        g.stringValues[during] = "During"
+        g.stringValues[after] = "After"
+        let session = GuestSession(g)
+        try enqueue(g,block(g,entry+68)) // Publish an initial frame.
+        let initial = try await session.advanceIfDue()
+        XCTAssertEqual(initial?.screen?.labels.first?.text,"Before")
+
+        let cpu = g.cpu, state = try cpu.reserve(24)
+        try cpu.write(state+8,99,8)
+        cpu.x[0] = 0
+        cpu.x[1] = 0
+        try g.dispatch("_dispatch_queue_create")
+        let lane = cpu.x[0]
+        try g.dispatch("_dispatch_group_create")
+        let group = cpu.x[0]
+        try enqueue(g,block(g,entry+72,[label,during]))
+        try enqueue(g,block(g,entry,[state,group]))
+        try enqueue(g,block(g,entry+72,[label,after]))
+        cpu.x[0] = group
+        cpu.x[1] = lane
+        cpu.x[2] = try block(g,entry+56,[350_000])
+        try g.dispatch("_dispatch_group_async")
+
+        var waitingTurns = 0
+        let start = cpu.steps
+        for _ in 0..<64 {
+            let previous = cpu.steps
+            let next = try await session.advanceIfDue()
+            let frame = try XCTUnwrap(next)
+            XCTAssertTrue(frame.session === session)
+            XCTAssertNil(frame.stoppedReason)
+            XCTAssertLessThanOrEqual(cpu.steps-previous,cpu.executionLimit)
+            XCTAssertEqual(try cpu.read(state,8),1)
+            if g.groups[group] == 1 {
+                waitingTurns += 1
+                XCTAssertTrue(frame.waitingForMain)
+                XCTAssertTrue(frame.timedWork)
+                XCTAssertEqual(frame.screen?.labels.first?.text,"Before")
+                XCTAssertEqual(g.labels[label]?.text,"During")
+                XCTAssertEqual(try cpu.read(state+8,8),99)
+                XCTAssertEqual(try cpu.read(state+16,8),0)
+            }
+            if !frame.timedWork {
+                XCTAssertEqual(frame.screen?.labels.first?.text,"After")
+                break
+            }
+        }
+        XCTAssertGreaterThanOrEqual(waitingTurns,2)
+        XCTAssertEqual(g.groups[group],0)
+        XCTAssertEqual(try cpu.read(state+8,8),0)
+        XCTAssertEqual(try cpu.read(state+16,8),1)
+        XCTAssertEqual(cpu.steps-start,700_002 + 15 + 2*4)
+        XCTAssertTrue(g.scheduler.workers.isEmpty)
+        XCTAssertEqual(g.pendingWorkCount,0)
+        let idle = try await session.advanceIfDue()
+        XCTAssertNil(idle)
+    }
+
+    func testMainGroupWaitPreservesJumpTargetAndOriginalDeadline() async throws {
+        let g = try guest([
+            // Save the block capture in x19. After longjmp skip the wait.
+            0xa9bf7bf3,0xf9401013,0xaa1303e0,0x94000010,0xb5000100,
+            0xf9400660,0xf9400a61,0x9400000d,0xf9000e60,
+            0xaa1303e0,0xd28000e1,0x9400000a,0xf9001260,0xa8c17bf3,0xd65f03c0,
+            // Unrelated work consumes the first turn without leaving the group.
+            0xf9401009,0xf1000529,0x54ffffe1,0xd65f03c0
+        ])
+        g.image.imports[entry+76] = "_setjmp"
+        g.image.imports[entry+80] = "_dispatch_group_wait"
+        g.image.imports[entry+84] = "_longjmp"
+        _ = try visibleLabel(g)
+        let session = GuestSession(g,initial:try g.snapshot())
+        let cpu = g.cpu, state = try cpu.reserve(40)
+        cpu.x[0] = 0
+        cpu.x[1] = 0
+        try g.dispatch("_dispatch_queue_create")
+        let lane = cpu.x[0]
+        try g.dispatch("_dispatch_group_create")
+        let group = cpu.x[0]
+        try g.dispatch("_dispatch_group_enter")
+        try cpu.write(state+8,group,8)
+        try cpu.write(state+16,g.scheduler.now+60_000_000_000,8)
+        try enqueue(g,block(g,entry,[state]))
+        cpu.x[0] = lane
+        cpu.x[1] = try block(g,entry+60,[150_000])
+        try g.dispatch("_dispatch_async")
+
+        let first = try await session.advanceIfDue()
+        XCTAssertEqual(first?.waitingForMain,true)
+        let steps = cpu.steps
+        let held = try await session.tap(1234)
+        XCTAssertEqual(held.steps,steps)
+        XCTAssertEqual(cpu.steps,steps)
+        XCTAssertEqual(try cpu.read(state+24,8),0)
+        g.scheduler.timeOffset += 61_000_000_000
+        let resumed = try await session.advanceIfDue()
+        XCTAssertEqual(resumed?.waitingForMain,false)
+        XCTAssertEqual(try cpu.read(state+24,8),1)
+        XCTAssertEqual(try cpu.read(state+32,8),7)
+        XCTAssertEqual(g.groups[group],1)
+        XCTAssertTrue(g.scheduler.workers.isEmpty)
+    }
+
+    func testParkedMainRestartsTheLockOwnerBeforeOtherWork() async throws {
+        let g = try guest([
+            // Tail call the group wait from the main queue.
+            0xf9401000,0x92800001,0x1400000e,
+            // Hold an unfair lock across two frame boundaries.
+            0xa9bf7bf3,0xf9401013,0xaa1303e0,0x9400000b,
+            0xf9400669,0xf1000529,0x54ffffe1,
+            0xaa1303e0,0x94000007,0xa8c17bf3,0xd65f03c0
+        ])
+        g.image.imports[entry+64] = "_dispatch_group_wait"
+        g.image.imports[entry+68] = "_os_unfair_lock_lock"
+        g.image.imports[entry+72] = "_os_unfair_lock_unlock"
+        _ = try visibleLabel(g)
+        let session = GuestSession(g,initial:try g.snapshot())
+        let cpu = g.cpu, lock = try cpu.reserve(16)
+        try cpu.write(lock+8,300_000,8)
+        cpu.x[0] = 0
+        cpu.x[1] = 0
+        try g.dispatch("_dispatch_queue_create")
+        let lane = cpu.x[0]
+        try g.dispatch("_dispatch_group_create")
+        let group = cpu.x[0]
+        try enqueue(g,block(g,entry,[group]))
+        cpu.x[0] = group
+        cpu.x[1] = lane
+        cpu.x[2] = try block(g,entry+12,[lock])
+        try g.dispatch("_dispatch_group_async")
+        for _ in 0..<2 {
+            let frame = try await session.advanceIfDue()
+            XCTAssertEqual(frame?.waitingForMain,true)
+            let owner = try XCTUnwrap(g.scheduler.pinnedOwner)
+            XCTAssertEqual(g.scheduler.order.first,owner)
+            XCTAssertEqual(g.scheduler.mutexOwner[lock],owner)
+            XCTAssertTrue(g.locks.contains(lock))
+            XCTAssertEqual(g.groups[group],1)
+        }
+        let last = try await session.advanceIfDue()
+        XCTAssertEqual(last?.waitingForMain,false)
+        XCTAssertEqual(g.groups[group],0)
+        XCTAssertNil(g.scheduler.pinnedOwner)
+        XCTAssertNil(g.scheduler.mutexOwner[lock])
+        XCTAssertFalse(g.locks.contains(lock))
+        XCTAssertTrue(g.scheduler.workers.isEmpty)
+    }
+
+    func testResubmittedMainQueueWorkPublishesOnTheNextSessionTurn() async throws {
+        // The producer submits a second block. The consumer sends setText:
+        // to its captured label, making its execution visible in the frame.
+        let g = try guest([
+            0xf9401401,0xf9401000,0x14000004,
+            0xf9401402,0xf9401000,0x14000002
+        ])
+        g.image.imports[entry+24] = "_dispatch_async"
+        g.image.imports[entry+28] = "_objc_msgSend$setText:"
+        let label = try visibleLabel(g), text = try g.make("NSString")
         g.stringValues[text] = "After"
         let consumer = try block(g,entry+12,[label,text])
         try enqueue(g,block(g,entry,[queue,consumer]))

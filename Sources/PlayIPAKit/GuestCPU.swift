@@ -19,12 +19,18 @@ final class GuestCPU {
         objectSlots[address] = bytes
         return address
     }
-    private var allocations = [Int:Int]()
+    // Heap offsets and request sizes fit in 32 bits even for the largest
+    // guest. Validate addresses before conversion so high bits cannot alias.
+    private var allocations = [UInt32:UInt32]()
+    private func heapOffset(_ address:Int) -> UInt32? {
+        guard address >= heapBase, address < heapBase + heap.count else { return nil }
+        return UInt32(address - heapBase)
+    }
     private var objectSlots = [Int:Int]()
     func allocationSize(_ address:Int) -> Int {
         if let bytes = objectSlots[address] { return bytes }
-        guard let size = allocations[address] else { return 0 }
-        return max(16,(size+15) & ~15)
+        guard let offset = heapOffset(address), let size = allocations[offset] else { return 0 }
+        return max(16,(Int(size)+15) & ~15)
     }
     func reserve(_ size:Int,alignment:Int = 16) throws -> Int {
         guard alignment > 0, alignment <= 65536, alignment.nonzeroBitCount == 1 else { throw Stop("不正なアラインメント") }
@@ -35,14 +41,14 @@ final class GuestCPU {
         heap.append(Data(count:padding))
         let address = heapBase + heap.count
         heap.append(Data(count:max(16,(size+15) & ~15)))
-        allocations[address] = size
+        allocations[UInt32(address-heapBase)] = UInt32(size)
         return address
     }
     func resize(_ address:Int,_ size:Int) throws -> Int {
         if address == 0 { return try reserve(size) }
-        guard let old = allocations[address] else { throw Stop("再確保対象がありません") }
+        guard let key = heapOffset(address), let old = allocations[key] else { throw Stop("再確保対象がありません") }
         let dest = try reserve(size)
-        let start = address-heapBase, count = min(size,old)
+        let start = address-heapBase, count = min(size,Int(old))
         let bytes = heap.subdata(in:start..<start+count)
         let offset = dest-heapBase
         heap.replaceSubrange(offset..<offset+count,with:bytes)
@@ -51,7 +57,10 @@ final class GuestCPU {
     }
     func release(_ address:Int) throws {
         // Never reuse guest pointers within the same session.
-        guard address == 0 || allocations.removeValue(forKey:address) != nil else { throw Stop("無効なメモリ解放") }
+        if address == 0 { return }
+        guard let offset = heapOffset(address), allocations.removeValue(forKey:offset) != nil else {
+            throw Stop("無効なメモリ解放")
+        }
     }
     // Each live stack occupies an isolated 16 MiB address slot. The rest
     // of the slot stays unmapped, including the guard below the stack.
@@ -115,6 +124,11 @@ final class GuestCPU {
         parkedStacks[low] = stack
         stack = next
         swap(&low,&state.base)
+        exchangeRegisters(&state)
+    }
+    // The main queue can keep using the same guest stack while parked.
+    // Only its register file is exchanged at a host frame boundary.
+    func exchangeRegisters(_ state:inout Registers) {
         swap(&jumps,&state.jumps)
         swap(&x,&state.x)
         swap(&fp,&state.fp)
@@ -162,9 +176,9 @@ final class GuestCPU {
         objectLimit = large ? 49152 : 8192
         handleLimit = extended ? 196608 : (large ? 98304 : 8192)
         heapLimit = extended ? 128<<20 : (large ? 64<<20 : 16<<20)
-        // Keep the same bound on allocation records per MiB across all
-        // heap sizes, including small allocations in large collections.
-        allocationLimit = heapLimit / 256
+        // Spend the saved record space only on extended images. Keep the
+        // smaller guests' limits and all byte limits unchanged.
+        allocationLimit = heapLimit / (extended ? 128 : 256)
         // Account for local copies and zero fills across the whole session.
         // An extended arena can process up to its own size. This does not
         // affect HTTP, any per-call limit or the budget for other guests.
@@ -200,7 +214,7 @@ final class GuestCPU {
         guard length > 0, length <= 4<<20, [0,1,3].contains(access) else { throw Stop("不正な匿名領域") }
         let bytes = (length+16383) & ~16383
         let start = try reserve(bytes,alignment:16384)
-        allocations[start] = nil
+        allocations[UInt32(start-heapBase)] = nil
         for page in stride(from:start,to:start+bytes,by:16384) { anonymousPages[page] = access }
         return start
     }
@@ -384,12 +398,14 @@ final class GuestCPU {
 
     // A worker can pause only between instructions in its outer interpreter.
     // Nested guest calls must return to the Swift helper that made them.
-    func resume(worker:Bool,call:(String) throws -> Void) throws {
+    var pauseMain = false
+    func resume(worker:Bool,mainBlock:Bool = false,call:(String) throws -> Void) throws {
         interpreterDepth += 1
         var parentJumps = [Int:JumpPoint]()
-        if !worker { swap(&jumps,&parentJumps) }
+        if !worker && !mainBlock { swap(&jumps,&parentJumps) }
         defer {
-            if !worker { swap(&jumps,&parentJumps) }
+            if !worker && !mainBlock { swap(&jumps,&parentJumps) }
+            if mainBlock && !pauseMain { jumps.removeAll() }
             interpreterDepth -= 1
         }
         let previous = atWorkerRoot
@@ -413,6 +429,8 @@ final class GuestCPU {
                 try call(name)
                 pc = continuation ?? x[30]
                 continuation = nil
+                // Retire the import exactly once, including tail calls.
+                if mainBlock && pauseMain { return }
                 continue
             }
             let op = try image.load(pc,4)
@@ -449,6 +467,21 @@ final class GuestCPU {
                 fp[d] = Int(truncatingIfNeeded:lanes[0])
                 fpHigh[d] = Int(truncatingIfNeeded:lanes[1])
             case 0xd65f03c0: pc = x[30]
+            case _ where op & 0x1fe0fc00 == 0x1a000000:
+                // ADC/ADCS and SBC/SBCS. For subtraction C means no borrow.
+                // Compute modulo the register width, including when Rd is ZR.
+                let lhs = a & mask
+                let rhs = (op & 0x40000000 != 0 ? ~b : b) & mask
+                let incoming = carry
+                let sum = (lhs &+ rhs &+ (incoming ? 1 : 0)) & mask
+                if op & 0x20000000 != 0 {
+                    let sign = wide ? Int.min : 0x80000000
+                    zero = sum == 0
+                    negative = sum & sign != 0
+                    carry = UInt(bitPattern:sum) < UInt(bitPattern:lhs) || (incoming && sum == lhs)
+                    overflow = (lhs ^ sum) & (rhs ^ sum) & sign != 0
+                }
+                set(sum)
             case _ where op & 0xfffffc1f == 0xd61f0000 || op & 0xfffffc1f == 0xd63f0000:
                 if op & 0x200000 != 0 { x[30] = pc }
                 pc = a

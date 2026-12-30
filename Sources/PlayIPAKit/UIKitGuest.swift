@@ -593,7 +593,22 @@ final class UIKitGuest {
         if let group { try waitForGroup(group,deadline:-1) }
     }
 
-    private func waitForGroup(_ id:Int,deadline:Int) throws {
+    // Only an outer, regular main-queue block entered by the display pump
+    // can be suspended. Nested calls still have Swift frames to unwind.
+    private final class MainTurn {
+        let block:WorkItem, previous:Int, afterUpdate:Bool
+        var registers = GuestCPU.Registers()
+        var poll:((UIKitGuest) -> Int?)?
+        var deadline = -1
+        var budget = WaitBudget()
+        init(_ block:WorkItem,_ previous:Int,_ afterUpdate:Bool) {
+            self.block = block; self.previous = previous; self.afterUpdate = afterUpdate
+        }
+    }
+    private var mainTurn:MainTurn?
+    fileprivate var mainParked:Bool { mainTurn != nil }
+    var waitingForDisplayGroup:Bool { mainTurn?.poll != nil }
+    private func waitForGroup(_ id:Int,deadline:Int,allowPause:Bool = false) throws {
         if groups[id] == 0 { cpu.x[0] = 0; return }
         guard deadline >= -1 else { throw Stop("未対応のグループ待機時刻") }
         if deadline != -1 && deadline <= scheduler.now { cpu.x[0] = 1; return }
@@ -605,6 +620,15 @@ final class UIKitGuest {
         }
         if scheduler.active != nil {
             try parkWorker(deadline:deadline,result)
+            return
+        }
+        if allowPause, let turn = mainTurn, cpu.interpreterDepth == 1, waitDepth == 0,
+           !inBackgroundBlock, currentQueue == turn.block.queue, frameDeadline != nil,
+           image.imports[cpu.pc] == "_dispatch_group_wait" {
+            turn.poll = result
+            turn.deadline = deadline
+            turn.budget = WaitBudget()
+            cpu.pauseMain = true
             return
         }
         try waitOnMain(deadline:deadline) { result(self) != nil }
@@ -632,7 +656,55 @@ final class UIKitGuest {
         return cpu.steps >= deadline
     }
 
-    func drainBlocks(beforeDisplay:Bool = false,interactive:Bool = false) throws {
+    // Return false while the main queue is still waiting. Cooperate from
+    // depth zero so newly dispatched workers also respect the frame deadline.
+    private func driveMain(_ turn:MainTurn) throws -> Bool {
+        mainTurn = turn
+        defer {
+            cpu.pauseMain = false
+            if turn.poll != nil { cpu.exchangeRegisters(&turn.registers) }
+            else { mainTurn = nil }
+        }
+        while true {
+            if let poll = turn.poll {
+                try waitOnMain(deadline:turn.deadline,budget:turn.budget) {
+                    self.shouldPresentEvent || (self.scheduler.pinnedOwner == nil && poll(self) != nil)
+                }
+                if scheduler.pinnedOwner != nil { return false }
+                guard let status = poll(self) else {
+                    if shouldPresentEvent { return false }
+                    throw Stop("グループ待機を解除できません")
+                }
+                cpu.x[0] = status
+                turn.poll = nil
+            }
+            cpu.pauseMain = false
+            try cpu.resume(worker:false,mainBlock:true,call:dispatch)
+            if turn.poll == nil { return true }
+        }
+    }
+
+    private func restoreMain(_ turn:MainTurn) throws {
+        let previous = (currentQueue,currentQueueLabel,inBackgroundBlock)
+        let saved = (cpu.x,cpu.fp,cpu.fpHigh)
+        defer {
+            (currentQueue,currentQueueLabel,inBackgroundBlock) = previous
+            (cpu.x,cpu.fp,cpu.fpHigh) = saved
+        }
+        let block = turn.block
+        currentQueue = block.queue; currentQueueLabel = block.label
+        inBackgroundBlock = false
+        cpu.exchangeRegisters(&turn.registers)
+        if try driveMain(turn) {
+            finishBlockOperation(block)
+            if block.releaseAfterCall { try releaseCopiedBlock(block.context) }
+            if let group = block.group { try leaveGroup(group) }
+            try presentLaunchTurn()
+        }
+    }
+
+    func drainBlocks(beforeDisplay:Bool = false,interactive:Bool = false,
+                     displayTurn:(previous:Int,afterUpdate:Bool)? = nil) throws {
         try flushTransactionCompletions()
         if beforeDisplay && pendingWindowTransition { return }
         if shouldPresentEvent { return }
@@ -711,6 +783,13 @@ final class UIKitGuest {
                     try completeDataTask(block.context)
                 } else if block.entry == 0 && type(block.context) == "AVAssetDownloadURLSession" {
                     try completeAssetInvalidation(block.context)
+                } else if let phase = displayTurn, block.main, block.dispatchBlock,
+                          block.entry != 0, !operation, block.operationID == 0, cpu.interpreterDepth == 0,
+                          frameDeadline != nil {
+                    cpu.pc = block.entry
+                    cpu.x[30] = 0
+                    let turn = MainTurn(block,phase.previous,phase.afterUpdate)
+                    if try !driveMain(turn) { return }
                 } else { try cpu.execute(block.entry,call:dispatch) }
                 finishBlockOperation(block)
                 if block.releaseAfterCall {
@@ -2629,6 +2708,33 @@ final class UIKitGuest {
             case 200: cpu.x[0] = cpu.heapLimit/16384
             default: throw Stop("未対応の sysconf 項目 " + String(id))
             }
+        case "__ZNSt3__111__call_onceERVmPvPFvS2_E":
+            // libc++ once_flag on the LP64 guest. The initializer takes
+            // the opaque argument in x0, not the address of the flag.
+            guard id != 0, id & 7 == 0 else { throw Stop("無効な once_flag") }
+            let flag = try cpu.read(id,8)
+            if flag == -1 { return }
+            if let owner = initializingOnce[id] {
+                guard owner != threadID else { throw Stop("call_once の再入") }
+                try awaitThreadOperation { guest in
+                    try guest.cpu.read(id,8) == -1 ? 0 : nil
+                }
+                return
+            }
+            let context = cpu.x[1], entry = cpu.x[2]
+            guard flag == 0, entry & 3 == 0, image.containsInstruction(entry) else {
+                throw Stop("call_once の状態または初期化関数が不正です")
+            }
+            try cpu.write(id,1,8)
+            initializingOnce[id] = threadID
+            defer { initializingOnce[id] = nil; scheduler.needsPoll = true }
+            do {
+                try runBlockHelper(entry,context,0)
+                try cpu.write(id,-1,8)
+            } catch {
+                try cpu.write(id,0,8)
+                throw error
+            }
         case "_pthread_once":
             // Darwin LP64 control contains a signature followed by os_once_t.
             // Only publish completion after the guest callback returns.
@@ -2799,7 +2905,7 @@ final class UIKitGuest {
         case "_dispatch_group_enter","_dispatch_group_leave","_dispatch_group_wait":
             guard let count = groups[id] else { throw Stop("不明なグループ") }
             if symbol == "_dispatch_group_wait" {
-                try waitForGroup(id,deadline:cpu.x[1])
+                try waitForGroup(id,deadline:cpu.x[1],allowPause:true)
             } else {
                 if symbol.hasSuffix("enter") { groups[id] = count+1 }
                 else { try leaveGroup(id) }
@@ -4163,7 +4269,7 @@ final class UIKitGuest {
         try drainBlocks()
         cpu.x[0] = launched
         var frame = try snapshot()
-        if !actions.isEmpty || !gestures.isEmpty || !background.pending.isEmpty || needsNextFrame || frame.editorID != 0 || frame.screen?.labels.contains(where:{ $0.button != nil }) == true { frame.session = GuestSession(self) }
+        if !actions.isEmpty || !gestures.isEmpty || !background.pending.isEmpty || needsNextFrame || frame.editorID != 0 || frame.screen?.labels.contains(where:{ $0.button != nil }) == true { frame.session = GuestSession(self,initial:frame) }
         return frame
     }
     private func makeDelegate(_ cls:Int) throws -> Int {
@@ -4270,32 +4376,64 @@ final class UIKitGuest {
         }
         return frame
     }
+
+    fileprivate func advanceDisplay(_ last:Frame?) throws -> Frame {
+        // Never run layout, observers or input on a suspended main stack.
+        let previous = mainTurn?.previous ?? navigation.current
+        let afterUpdate = mainTurn?.afterUpdate ?? false
+        if let turn = mainTurn {
+            try restoreMain(turn)
+        } else {
+            try notifyRunLoop(4)
+            try drainBlocks(beforeDisplay:true,displayTurn:last == nil ? nil : (previous,false))
+        }
+        if !mainParked && !afterUpdate {
+            try updateController()
+            try notifyRunLoop(32)
+            if previous == navigation.current {
+                try drainBlocks(beforeDisplay:true,displayTurn:last == nil ? nil : (previous,true))
+            }
+        }
+        if mainParked, let last {
+            var frame = Frame(value:last.value,steps:cpu.steps,pixels:last.pixels)
+            frame.screen = last.screen
+            frame.frameworkCalls = cpu.frameworkCalls
+            frame.timedWork = true
+            frame.waitingForMain = true
+            return frame
+        }
+        return try snapshot()
+    }
 }
 
 actor GuestSession {
     private let runtime: UIKitGuest
-    init(_ runtime: UIKitGuest) { self.runtime = runtime }
+    private var previous:Frame?
+    init(_ runtime: UIKitGuest,initial:Frame? = nil) {
+        self.runtime = runtime
+        previous = initial
+        previous?.session = nil
+    }
     // Stay synchronous so no other actor call can touch the active runtime.
-    private func perform(_ operation:@escaping @Sendable (UIKitGuest) throws -> Frame) throws -> Frame {
+    private func perform(display:Bool = false,_ operation:@escaping @Sendable (UIKitGuest) throws -> Frame) throws -> Frame {
+        if !display, runtime.mainParked, var last = previous {
+            last.session = self
+            return last
+        }
         var result = try GuestWorker.run(runtime) { guest in
             try guest.cpu.beginUIEvent()
             return try operation(guest)
         }
+        previous = result
+        previous?.session = nil
         result.session = self
         return result
     }
     func advanceIfDue() throws -> Frame? {
         let now = Date().timeIntervalSinceReferenceDate
-        guard runtime.workIsDue(now:now) else { return nil }
-        return try perform { runtime in
-            let previous = runtime.navigation.current
-            try runtime.notifyRunLoop(4)
-            try runtime.drainBlocks(beforeDisplay:true)
-            try runtime.updateController()
-            try runtime.notifyRunLoop(32)
-            if previous == runtime.navigation.current { try runtime.drainBlocks(beforeDisplay:true) }
-            return try runtime.snapshot()
-        }
+        guard runtime.mainParked || runtime.workIsDue(now:now) else { return nil }
+        let last = previous
+        return try perform(display:true) { try $0.advanceDisplay(last) }
     }
     func runBackgroundTask() throws -> Frame {
         try perform { runtime in

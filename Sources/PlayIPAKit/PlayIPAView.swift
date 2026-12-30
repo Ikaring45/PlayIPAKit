@@ -94,7 +94,7 @@ public struct PlayIPAView: View {
                         }
                         .id(screen.depth)
                         .transition(.opacity)
-                        .disabled(busy || result.frame.stoppedReason != nil)
+                        .disabled(busy || result.frame.waitingForMain || result.frame.stoppedReason != nil)
                     } else if let image = result.image {
                         Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 480)
                     }

@@ -2302,6 +2302,12 @@ final class UIKitGuest {
             cpu.x[0] = try responds(id,cpu.x[1]) ? 1 : 0
         case "_objc_opt_isKindOfClass":
             cpu.x[0] = try matches(id,cpu.x[1]) ? 1 : 0
+        case "_$s10Foundation4DataV36_unconditionallyBridgeFromObjectiveCyACSo6NSDataCSgFZ":
+            let pair = try swiftDataWords(id)
+            cpu.x[0] = pair.0
+            cpu.x[1] = pair.1
+        case "_$s10Foundation4DataV19_bridgeToObjectiveCSo6NSDataCyF":
+            cpu.x[0] = try dataObject(from:id,high:cpu.x[1])
         case "_$sSa10FoundationE36_unconditionallyBridgeFromObjectiveCySayxGSo7NSArrayCSgFZ":
             cpu.x[0] = try importAnyArray(id,elementType:cpu.x[1])
         case "_$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF":

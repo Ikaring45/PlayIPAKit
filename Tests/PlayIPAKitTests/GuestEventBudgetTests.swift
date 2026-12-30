@@ -36,6 +36,59 @@ final class GuestEventBudgetTests: XCTestCase {
         try g.dispatch("_dispatch_async")
     }
 
+    private let dataFromObjC = "_$s10Foundation4DataV36_unconditionallyBridgeFromObjectiveCyACSo6NSDataCSgFZ"
+    private let dataToObjC = "_$s10Foundation4DataV19_bridgeToObjectiveCSo6NSDataCyF"
+
+    func testSwiftDataBridgeUsesInlineAndSliceLayouts() throws {
+        let g = try guest(), cpu = g.cpu
+        for length in [0,1,14,15,100] {
+            let bytes = Data((0..<length).map { UInt8(0x80 + $0) })
+            let object = try g.make("NSData")
+            g.collection.data[object] = bytes
+            for source in length == 0 ? [0,object] : [object] {
+                cpu.x[0] = source
+                try g.dispatch(dataFromObjC)
+                let lo = cpu.x[0], hi = cpu.x[1]
+                if length == 0 {
+                    XCTAssertEqual(lo,0)
+                    XCTAssertEqual(hi,(-1 << 62))
+                } else if length <= 14 {
+                    XCTAssertEqual(hi >> 48,length)
+                    for i in bytes.indices {
+                        let word = i < 8 ? lo : hi
+                        XCTAssertEqual(UInt8(truncatingIfNeeded:word >> (8*(i % 8))),bytes[i])
+                    }
+                } else {
+                    XCTAssertEqual(lo,length << 32)
+                    XCTAssertEqual(hi >> 62,1)
+                }
+                try g.dispatch(dataToObjC)
+                XCTAssertEqual(g.collection.data[cpu.x[0]],bytes)
+            }
+        }
+    }
+
+    func testSwiftDataBridgeSnapshotsMutableBytesAndValidatesSlices() throws {
+        let g = try guest(), cpu = g.cpu, object = try g.make("NSMutableData")
+        g.collection.data[object] = Data(count:32)
+        XCTAssertTrue(try g.foundation("mutableBytes",object,"NSMutableData",0))
+        let address = cpu.x[0]
+        try cpu.write(address+4,0xa5,1)
+        cpu.x[0] = object
+        try g.dispatch(dataFromObjC)
+        let storage = cpu.x[1]
+        try cpu.write(address+4,0xff,1)
+        func slice(_ start:Int,_ end:Int) throws -> Data {
+            cpu.x[0] = start | (end << 32)
+            cpu.x[1] = storage
+            try g.dispatch(dataToObjC)
+            return try XCTUnwrap(g.collection.data[cpu.x[0]])
+        }
+        XCTAssertThrowsError(try slice(4,33))
+        XCTAssertThrowsError(try slice(9,8))
+        XCTAssertEqual(try slice(4,6),Data([0xa5,0]))
+    }
+
     func testAddAndSubtractWithCarryAcrossRegisterWidths() throws {
         let g = try guest([
             0xfa0b011f,0xd65f03c0, // sbcs xzr,x8,x11

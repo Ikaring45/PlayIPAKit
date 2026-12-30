@@ -4385,3 +4385,79 @@ extension UIKitGuest {
         return path
     }
 }
+
+// The guest's two-word Data layout is independent of host Foundation.
+// Only guest offsets and handles can appear in the returned registers.
+extension UIKitGuest {
+    func swiftDataWords(_ object:Int) throws -> (Int,Int) {
+        let empty = (0,-1 << 62)
+        if object == 0 { return empty }
+        guard let bytes = collection.data[object],
+              objects[object] == "NSData" || objects[object] == "NSMutableData" else {
+            throw Stop("Swift Data に変換できないオブジェクト")
+        }
+        let count = bytes.count
+        if count == 0 { return empty }
+        guard count <= 4<<20, count <= cpu.remainingTransfer else { throw Stop("Swift Data 転送上限") }
+        let live = objects[object] == "NSMutableData" ? attributes[object]?["bytes"] : nil
+        func byte(_ i:Int) throws -> Int {
+            if let live { return try cpu.read(live &+ i,1) }
+            return Int(bytes[bytes.startIndex+i])
+        }
+        if count <= 14 {
+            var lo = 0, hi = count << 48
+            for i in 0..<count {
+                let bits = try byte(i) << ((i & 7)*8)
+                if i < 8 { lo |= bits } else { hi |= bits }
+            }
+            cpu.remainingTransfer -= count
+            return (lo,hi)
+        }
+        // Snapshot mutable bytes as of the bridge, including direct writes.
+        let storage = try make("Swift.DataStorage")
+        let address = try cpu.reserve(count)
+        if live != nil {
+            for i in 0..<count { try cpu.write(address+i,byte(i),1) }
+        } else {
+            let start = address-cpu.heapBase
+            cpu.heap.replaceSubrange(start..<start+count,with:bytes)
+        }
+        cpu.remainingTransfer -= count
+        try cpu.write(storage+16,address,8)
+        try cpu.write(storage+24,count,8)
+        try cpu.write(storage+32,count,8)
+        attributes[storage] = ["dataBase":address,"dataSize":count]
+        return (count << 32,storage | (1 << 62))
+    }
+
+    func dataObject(from low:Int,high:Int) throws -> Int {
+        var data = Data()
+        switch (high >> 62) & 3 {
+        case 3:
+            guard low == 0, high == (-1 << 62) else { throw Stop("不正な空の Swift Data") }
+        case 0:
+            let length = (high >> 48) & 255
+            guard length <= 14, length <= cpu.remainingTransfer else { throw Stop("Swift Data インライン上限") }
+            for i in 0..<length {
+                data.append(UInt8(truncatingIfNeeded:(i < 8 ? low : high) >> ((i & 7)*8)))
+            }
+        case 1:
+            let storage = high & ((1 << 62)-1)
+            let from = low & 0xffffffff, end = low >> 32
+            guard objects[storage] == "Swift.DataStorage",
+                  let base = attributes[storage]?["dataBase"], let size = attributes[storage]?["dataSize"],
+                  from <= end, end <= size, end-from <= cpu.remainingTransfer,
+                  cpu.allocationSize(base) >= size, try cpu.read(storage+16,8) == base,
+                  try cpu.read(storage+24,8) == size, try cpu.read(storage+40,8) == 0 else {
+                throw Stop("Swift Data の範囲または格納先が不正です")
+            }
+            data.reserveCapacity(end-from)
+            for i in from..<end { data.append(UInt8(try cpu.read(base+i,1))) }
+        default: throw Stop("未対応の Swift Data 大容量スライス")
+        }
+        let result = try make("NSData")
+        cpu.remainingTransfer -= data.count
+        collection.data[result] = data
+        return result
+    }
+}

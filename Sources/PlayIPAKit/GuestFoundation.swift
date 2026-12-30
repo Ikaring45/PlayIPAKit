@@ -761,7 +761,7 @@ extension UIKitGuest {
         }
         // A large guest can accumulate one full permitted HTTP response.
         // Retain the shared transfer budget across all buffers and requests.
-        let mutableDataLimit = cpu.heapLimit >= 64<<20 ? 2<<20 : 1<<20
+        let mutableDataLimit = cpu.heapLimit >= 64<<20 ? httpResponseLimit : 1<<20
         switch (kind,selector) {
         case ("NSData","isEqualToData:"), ("NSMutableData","isEqualToData:"),
              ("NSData","isEqual:"), ("NSMutableData","isEqual:"):

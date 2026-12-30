@@ -243,9 +243,18 @@ final class GuestDataTaskTests: XCTestCase {
     }
 
     func testLargeGuestCanAccumulateOneFullHTTPResponseWithinTransferBudget() throws {
-        let g = try UIKitGuest(MachImage(Data(count:32<<20)))
+        try checkResponseBuffer(imageSize:32<<20,limit:2<<20)
+    }
+
+    func testExtendedGuestReceivesLargerChunksWithinOneAllocation() throws {
+        try checkResponseBuffer(imageSize:128<<20,limit:4<<20)
+    }
+
+    private func checkResponseBuffer(imageSize:Int,limit:Int) throws {
+        let g = try UIKitGuest(MachImage(Data(count:imageSize)))
+        XCTAssertEqual(g.httpResponseLimit,limit)
         let buffer = try g.make("NSMutableData"), data = try g.make("NSData")
-        let limit = 2<<20, first = 1_896_694
+        let first = 1_896_694
         g.collection.data[buffer] = Data()
         g.collection.data[data] = Data(repeating:7,count:first)
         let budget = g.cpu.remainingTransfer

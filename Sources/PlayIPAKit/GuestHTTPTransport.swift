@@ -26,7 +26,7 @@ struct GuestHTTPTransport {
     init(allowedHosts:Set<String>, byteLimit:Int = 2*1024*1024, timeout:TimeInterval = 8,
          allowPOST:Bool = false) {
         self.allowedHosts = Set(allowedHosts.filter(Self.validHost).map { $0.lowercased() })
-        self.byteLimit = min(max(byteLimit,0),2*1024*1024)
+        self.byteLimit = min(max(byteLimit,0),4*1024*1024)
         self.timeout = timeout.isFinite ? min(max(timeout,0),8) : 0
         self.allowPOST = allowPOST
     }

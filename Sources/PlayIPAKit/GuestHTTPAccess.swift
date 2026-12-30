@@ -17,7 +17,7 @@ struct GuestHTTPAccess {
         hosts = Set(allowedHosts.filter(GuestHTTPTransport.validHost).map { $0.lowercased() })
     }
 
-    mutating func fetch(_ request:GuestRequest, url:URL, body:Data? = nil) throws -> GuestHTTPTransport.Response {
+    mutating func fetch(_ request:GuestRequest, url:URL, body:Data? = nil, responseLimit:Int = 2 << 20) throws -> GuestHTTPTransport.Response {
         guard enabled else { throw URLError(.notConnectedToInternet) }
         guard requests < 32 else { throw URLError(.resourceUnavailable) }
         guard (request.body == 0) == (body == nil) else { throw URLError(.cannotDecodeContentData) }
@@ -32,7 +32,7 @@ struct GuestHTTPAccess {
             // Include failed uploads in the per-launch budget.
             submitted += bytes
         } else if body != nil { throw URLError(.resourceUnavailable) }
-        let capacity = (8 << 20) - received
+        let capacity = min(responseLimit,(8 << 20) - received)
         guard capacity > 0 else { throw URLError(.dataLengthExceedsMaximum) }
         let timeout = min(remaining,request.timeout)
         guard timeout.isFinite, timeout > 0 else { throw URLError(.timedOut) }
@@ -48,10 +48,14 @@ struct GuestHTTPAccess {
 }
 
 extension UIKitGuest {
+    // A single response must fit in one contiguous guest allocation. The
+    // request count and aggregate upload/download budgets remain per launch.
+    var httpResponseLimit:Int { cpu.heapLimit >= 128 << 20 ? 4 << 20 : 2 << 20 }
+
     func readHTTP(_ request:GuestRequest,url:URL) throws -> (data:Int,response:Int,code:Int) {
         let result:GuestHTTPTransport.Response
         let body = request.body == 0 ? nil : collection.data[request.body]
-        do { result = try network.fetch(request,url:url,body:body) }
+        do { result = try network.fetch(request,url:url,body:body,responseLimit:httpResponseLimit) }
         catch let error as URLError { return (0,0,error.errorCode) }
         return try httpResponse(result,request:request)
     }

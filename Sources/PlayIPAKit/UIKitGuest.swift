@@ -636,8 +636,16 @@ final class UIKitGuest {
         try flushTransactionCompletions()
         if beforeDisplay && pendingWindowTransition { return }
         if shouldPresentEvent { return }
+        // A large background decode can be ready on every frame. Reserve a
+        // quarter of this turn for ready callbacks, without giving a paused
+        // serial queue to another item or shortening synchronous waits.
+        var workerDeadline:Int?
+        if !scheduler.order.isEmpty, let deadline = frameDeadline, hasRunnableBlocks {
+            workerDeadline = deadline - (deadline - cpu.steps) / 4
+        }
         for _ in 0..<scheduler.order.count {
-            if try !runWorker() { break }
+            if let end = workerDeadline, cpu.steps >= end { break }
+            if try !runWorker(until:workerDeadline) { break }
             if shouldPresentEvent { return }
         }
         if !delayed.isEmpty || !timerSources.isEmpty { try dueWork(now:scheduler.now) }

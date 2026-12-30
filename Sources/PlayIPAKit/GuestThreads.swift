@@ -17,6 +17,7 @@ final class GuestThread {
     var wait:Poll?
     var deadline = -1
     var slices = 0
+    var pausedForFrame = false
     struct MessageBatch {
         let items:ArraySlice<Int>, selector:Int, argument:Int, link:Int
     }
@@ -72,7 +73,7 @@ extension UIKitGuest {
 
     private func scheduleWorker() {
         if cpu.onThreadTick == nil {
-            cpu.onThreadTick = { [weak self] in _ = try self?.runWorker() }
+            cpu.onThreadTick = { [weak self] in _ = try self?.runWorker(automatic:true) }
         }
         cpu.nextThreadTick = cpu.steps
     }
@@ -165,12 +166,19 @@ extension UIKitGuest {
     // Run at most one ready thread. A parked thread holds its return PC and
     // an operation that consumes a wake-up exactly once, without replaying a call.
     @discardableResult
-    func runWorker() throws -> Bool {
+    func runWorker(until sliceEnd:Int? = nil,automatic:Bool = false) throws -> Bool {
         guard scheduler.active == nil else { return false }
         defer { cpu.nextThreadTick = scheduler.order.isEmpty ? Int.max : cpu.steps+2048 }
         for _ in 0..<scheduler.order.count {
             let handle = scheduler.order.removeFirst()
             guard let thread = scheduler.workers[handle] else { continue }
+            // A periodic tick during a main callback must not immediately
+            // resume the long dispatch job that yielded space for it.
+            // An explicit join, lock wait or frame drain can resume it.
+            if automatic && thread.pausedForFrame {
+                scheduler.order.append(handle)
+                continue
+            }
             if let poll = thread.wait {
                 guard let result = try poll(self) else {
                     scheduler.order.append(handle)
@@ -194,7 +202,8 @@ extension UIKitGuest {
             if thread.dispatchBlock == nil {
                 cpu.nextThreadTick = cpu.steps + 2048
             } else if cpu.interpreterDepth == 0, let deadline = frameDeadline {
-                cpu.nextThreadTick = deadline > cpu.steps ? deadline : cpu.steps + 2048
+                let end = min(sliceEnd ?? deadline,deadline)
+                cpu.nextThreadTick = end > cpu.steps ? end : cpu.steps + 2048
             } else {
                 cpu.nextThreadTick = Int.max
             }
@@ -211,6 +220,8 @@ extension UIKitGuest {
                     cpu.nextThreadTick = cpu.steps + 2048
                     try cpu.resume(worker:true,call:dispatch)
                 }
+                thread.pausedForFrame = thread.dispatchBlock != nil && thread.wait == nil &&
+                    cpu.pc != 0 && cpu.steps >= cpu.nextThreadTick && frameDeadline != nil
                 if cpu.pc == 0 && thread.wait == nil {
                     thread.result = cpu.x[0]
                     if let block = thread.dispatchBlock { try dispatchCompleted(block) }

@@ -452,6 +452,40 @@ final class GuestCollectionCellsTests: XCTestCase {
         XCTAssertEqual(try send(g,attrs,"indexPath"),path)
     }
 
+    func testHorizontalFlowWrapsDownTheColumnAndScrollsToGuestCells() throws {
+        let (g,view,_,_) = try fixture()
+        let layout = try send(g,view,"collectionViewLayout")
+        try send(g,layout,"setScrollDirection:",1)
+        for (i,n) in [1.0,3,4,6].enumerated() { g.cpu.fp[i] = Int(n.bitPattern) }
+        try send(g,layout,"setSectionInset:")
+        g.cpu.fp[0] = Int(7.0.bitPattern)
+        try send(g,layout,"setMinimumInteritemSpacing:")
+        g.cpu.fp[0] = Int(13.0.bitPattern)
+        try send(g,layout,"setMinimumLineSpacing:")
+        try send(g,view,"reloadData")
+        // Two 120×40 cells fit vertically in 95 points. The third starts
+        // another column after a 13-point gap and is initially offscreen.
+        XCTAssertEqual(try send(g,view,"numberOfItemsInSection:",0),3)
+        let screen = try XCTUnwrap(g.snapshot().screen)
+        XCTAssertEqual(screen.labels.map(\.text),["Guest row","Guest row"])
+        XCTAssertEqual(screen.labels.map(\.rect),[[7,7,112,24],[7,54,112,24]])
+        let path = try send(g,8208,"indexPathForItem:inSection:",2,0)
+        XCTAssertEqual(try send(g,view,"cellForItemAtIndexPath:",path),0)
+        try send(g,view,"contentSize")
+        XCTAssertEqual(g.cpu.fp.prefix(2).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) },[262,95])
+        g.cpu.fp[0] = Int(136.0.bitPattern)
+        g.cpu.fp[1] = 0
+        try send(g,view,"setContentOffset:")
+        try send(g,view,"reloadData")
+        let cell = try send(g,view,"cellForItemAtIndexPath:",path)
+        XCTAssertNotEqual(cell,0)
+        XCTAssertEqual(g.viewFrames[cell],[0,1,120,40])
+        XCTAssertEqual(try g.snapshot().screen?.labels.map(\.rect),[[4,7,112,24]])
+        let attrs = try send(g,view,"layoutAttributesForItemAtIndexPath:",path)
+        try send(g,attrs,"frame")
+        XCTAssertEqual(g.cpu.fp.prefix(4).map { Double(bitPattern:UInt64(truncatingIfNeeded:$0)) },[136,1,120,40])
+    }
+
     func testGuestDataSourceCreatesActualVisibleSubviewsAndReplacesRows() throws {
         let (g,view,source,_) = try fixture()
         try send(g,view,"reloadData")

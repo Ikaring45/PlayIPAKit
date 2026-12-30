@@ -292,9 +292,10 @@ extension UIKitGuest {
         throw Stop("データソースの転送上限")
     }
 
-    func supportsVerticalCollectionLayout(_ layout:Int) throws -> Bool {
-        guard (attributes[layout]?["scrollDirection"] ?? 0) == 0 else { return false }
-        if attributes[layout]?["compositionSection"] != nil { return true }
+    func supportsCollectionLayout(_ layout:Int) throws -> Bool {
+        let direction = attributes[layout]?["scrollDirection"] ?? 0
+        if attributes[layout]?["compositionSection"] != nil { return direction == 0 }
+        guard direction == 0 || direction == 1 else { return false }
         return try inheritsSuffix(type(layout),"CollectionViewFlowLayout")
     }
 
@@ -303,7 +304,7 @@ extension UIKitGuest {
               attributes[view]?["dataSource"] == source, attributes[view]?["reloading"] == nil,
               let frame = viewFrames[view], frame[2] > 0, frame[3] > 0,
               classIDs[type(source)] != nil, let layout = attributes[view]?["collectionViewLayout"],
-              try supportsVerticalCollectionLayout(layout), try collectionIsOnScreen(view) else { return }
+              try supportsCollectionLayout(layout), try collectionIsOnScreen(view) else { return }
         let cmd = cpu.x[1]
         defer { cpu.x[1] = cmd }
         // Some subclasses initialize an asynchronous backing store before
@@ -326,7 +327,7 @@ extension UIKitGuest {
         try reloadGuestCells(view,initial:true)
     }
 
-    // Vertical collections. Only visible cells are materialized, and all
+    // Only visible cells are materialized, and all
     // titles, images and subviews must come from the guest's own callbacks.
     func reloadGuestCells(_ view:Int,usingCachedCounts:Bool = false,initial:Bool = false) throws {
         guard attributes[view]?["reloading"] == nil else { throw Stop("セル再読み込みの再入") }
@@ -356,10 +357,13 @@ extension UIKitGuest {
         attributes[view]?["contentSize0"] = 0
         attributes[view]?["contentSize1"] = 0
         guard let source = attributes[view]?["dataSource"] else { return }
-        guard classIDs[type(source)] != nil, let layout = attributes[view]?["collectionViewLayout"],
-              try supportsVerticalCollectionLayout(layout) else {
-            throw Stop("ゲストのデータソースと対応する縦方向のレイアウトが必要です")
+        guard classIDs[type(source)] != nil else { throw Stop("コレクションのデータソースが未対応です") }
+        guard let layout = attributes[view]?["collectionViewLayout"] else { throw Stop("コレクションのレイアウトがありません") }
+        guard try supportsCollectionLayout(layout) else {
+            throw Stop("未対応のコレクションレイアウト " + String(type(layout).prefix(120)))
         }
+        let direction = attributes[layout]?["scrollDirection"] ?? 0
+        let horizontal = direction == 1
         func number(_ ref:Int,_ key:String,_ fallback:Double = 0) -> Double {
             guard let bits = attributes[ref]?[key] else { return fallback }
             return Double(bitPattern:UInt64(truncatingIfNeeded:bits))
@@ -406,11 +410,16 @@ extension UIKitGuest {
         var checkedSize = false, checkedDisplay = false
         func checkBindings() throws {
             guard attributes[view]?["dataSource"] == source, attributes[view]?["delegate"] == delegate,
-                  attributes[view]?["collectionViewLayout"] == layout else {
+                  attributes[view]?["collectionViewLayout"] == layout,
+                  (attributes[layout]?["scrollDirection"] ?? 0) == direction else {
                 throw Stop("セル更新中にデータソース、デリゲートまたはレイアウトが変更されました")
             }
         }
-        var seen = Set<Int>(), remaining = 4096, total = 0, y = 0.0
+        // Fill each row (or column) on the cross axis. Keep the original
+        // item dimensions and UIKit offsets in physical x/y coordinates.
+        let crossStart = insets[horizontal ? 0 : 1]
+        let crossEnd = horizontal ? frame[3] - insets[2] : frame[2] - insets[3]
+        var seen = Set<Int>(), remaining = 4096, total = 0, origin = 0.0
         for section in 0..<sections {
             let count:Int
             if usingCachedCounts {
@@ -431,8 +440,8 @@ extension UIKitGuest {
                 sizeMethod = try collectionCallback(delegate,view,"collectionView:layout:sizeForItemAtIndexPath:")
                 try checkBindings()
             }
-            var x = insets[1], rowHeight = 0.0
-            y += insets[0]
+            var cross = crossStart, thickness = 0.0
+            origin += insets[horizontal ? 1 : 0]
             for item in 0..<count {
                 var width = defaultWidth, height = defaultHeight, path = 0
                 if let method = sizeMethod {
@@ -445,13 +454,18 @@ extension UIKitGuest {
                     }
                 }
                 // Each group occupies its own row, including narrow groups.
-                if item > 0 && (compositional || x + width > frame[2] - insets[3]) {
-                    x = insets[1]; y += rowHeight + line; rowHeight = 0
+                let extent = horizontal ? height : width
+                if item > 0 && (compositional || cross + extent > crossEnd) {
+                    cross = crossStart
+                    origin += thickness + line
+                    thickness = 0
                 }
+                let x = horizontal ? origin : cross
+                let y = horizontal ? cross : origin
                 flowRects[view,default:[:]][section*4096+item] = [x,y,width,height]
                 let rect = [x-offsetX,y-offsetY,width,height]
-                x += width + gap
-                rowHeight = max(rowHeight,height)
+                cross += extent + gap
+                thickness = max(thickness,horizontal ? width : height)
                 guard let viewport else { continue }
                 let clip = GuestLabel.intersection(rect,viewport)
                 guard clip[2] > 0, clip[3] > 0 else { continue }
@@ -482,11 +496,10 @@ extension UIKitGuest {
                     try checkBindings()
                 }
             }
-            y += rowHeight
-            y += insets[2]
+            origin += thickness + insets[horizontal ? 3 : 2]
         }
-        attributes[view]?["contentSize0"] = Int(truncatingIfNeeded:max(0,frame[2]).bitPattern)
-        attributes[view]?["contentSize1"] = Int(truncatingIfNeeded:max(0,y).bitPattern)
+        attributes[view]?["contentSize0"] = Int(truncatingIfNeeded:max(0,horizontal ? origin : frame[2]).bitPattern)
+        attributes[view]?["contentSize1"] = Int(truncatingIfNeeded:max(0,horizontal ? frame[3] : origin).bitPattern)
         // A reload before Auto Layout still answers item counts immediately.
         // Materialize those items once the view gets its first usable bounds.
         if total > 0, !canDisplay {

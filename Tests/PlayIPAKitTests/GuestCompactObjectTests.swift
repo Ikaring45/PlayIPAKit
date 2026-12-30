@@ -104,13 +104,33 @@ final class GuestCompactObjectTests:XCTestCase {
         XCTAssertEqual(g.objects.count,8192)
     }
 
+    func testAllocationRecordLimitIsSeparateFromByteAndPerCallLimits() throws {
+        let cpu = try GuestCPU(MachImage(Data(count:32)))
+        XCTAssertEqual(cpu.allocationLimit,65_536)
+        let first = try cpu.reserve(1)
+        for _ in 1..<cpu.allocationLimit { _ = try cpu.reserve(1) }
+        let size = cpu.heap.count
+        XCTAssertLessThan(size,cpu.heapLimit)
+        XCTAssertThrowsError(try cpu.reserve(1)) { error in
+            XCTAssertEqual(error.localizedDescription,"ゲストメモリの同時確保件数上限")
+        }
+        XCTAssertEqual(cpu.heap.count,size)
+        try cpu.release(first)
+        XCTAssertEqual(try cpu.reserve(1),cpu.heapBase+size)
+        XCTAssertThrowsError(try cpu.reserve(Int.max)) { error in
+            XCTAssertEqual(error.localizedDescription,"ゲストメモリの確保サイズ上限")
+        }
+        let large = try GuestCPU(MachImage(Data(count:32<<20)))
+        XCTAssertEqual(large.allocationLimit,262_144)
+    }
+
     func testExtendedHeapGrowsOnDemandAndLocalTransfersStayBoundedAcrossFrames() throws {
         let cpu = try GuestCPU(MachImage(Data(count:128<<20)))
         XCTAssertTrue(cpu.heap.isEmpty)
         XCTAssertEqual(cpu.heapLimit,128<<20)
         XCTAssertEqual(cpu.handleLimit,196608)
         XCTAssertEqual(cpu.executionLimit,112_000_000)
-        XCTAssertEqual(cpu.allocationLimit,262144)
+        XCTAssertEqual(cpu.allocationLimit,524_288)
         XCTAssertEqual(cpu.remainingTransfer,128<<20)
         cpu.remainingTransfer -= 1024
         try cpu.beginUIEvent()

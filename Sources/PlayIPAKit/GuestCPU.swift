@@ -29,8 +29,9 @@ final class GuestCPU {
     func reserve(_ size:Int,alignment:Int = 16) throws -> Int {
         guard alignment > 0, alignment <= 65536, alignment.nonzeroBitCount == 1 else { throw Stop("不正なアラインメント") }
         let padding = (-heap.count) & (alignment-1)
-        guard size >= 0, size <= 4<<20, heap.count + padding + max(16,(size+15) & ~15) <= heapLimit,
-              allocations.count < allocationLimit else { throw Stop("ゲストヒープ上限") }
+        guard size >= 0, size <= 4<<20 else { throw Stop("ゲストメモリの確保サイズ上限") }
+        guard heap.count + padding + max(16,(size+15) & ~15) <= heapLimit else { throw Stop("ゲストヒープ上限") }
+        guard allocations.count < allocationLimit else { throw Stop("ゲストメモリの同時確保件数上限") }
         heap.append(Data(count:padding))
         let address = heapBase + heap.count
         heap.append(Data(count:max(16,(size+15) & ~15)))
@@ -160,8 +161,10 @@ final class GuestCPU {
         executionLimit = large ? 112_000_000 : 500_000
         objectLimit = large ? 49152 : 8192
         handleLimit = extended ? 196608 : (large ? 98304 : 8192)
-        allocationLimit = large ? 262144 : 65536
         heapLimit = extended ? 128<<20 : (large ? 64<<20 : 16<<20)
+        // Keep the same bound on allocation records per MiB across all
+        // heap sizes, including small allocations in large collections.
+        allocationLimit = heapLimit / 256
         // Account for local copies and zero fills across the whole session.
         // An extended arena can process up to its own size. This does not
         // affect HTTP, any per-call limit or the budget for other guests.

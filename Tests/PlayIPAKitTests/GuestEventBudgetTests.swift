@@ -36,6 +36,41 @@ final class GuestEventBudgetTests: XCTestCase {
         try g.dispatch("_dispatch_async")
     }
 
+    func testBusyWorkerLeavesRoomForAnIndependentMainQueueBlock() throws {
+        // Load a countdown from the block and loop until zero. A separate
+        // callback crosses the 2,048-step automatic tick and then increments
+        // a counter. The tick must not run the paused worker to completion.
+        let g = try guest([
+            0xf9401009,0xf1000529,0x54ffffe1,0xd65f03c0,
+            0xf9401409,0xf1000529,0x54ffffe1,
+            0xf9401008,0xf9400109,0x91000529,0xf9000109,0xd65f03c0
+        ])
+        let cpu = g.cpu, counter = try cpu.reserve(16)
+        g.appMain = true
+        g.visible = try g.make("UIWindow")
+        g.navigation.current = try g.make("UIViewController")
+        cpu.x[0] = 0
+        cpu.x[1] = 0
+        try g.dispatch("_dispatch_queue_create")
+        cpu.x[1] = try block(g,entry,[230_000])
+        try g.dispatch("_dispatch_async")
+        cpu.steps = cpu.executionLimit/2 - 1
+        try g.drainBlocks()
+        XCTAssertEqual(g.scheduler.order.count,1)
+        try enqueue(g,block(g,entry+16,[counter,2_000]))
+        try cpu.beginUIEvent()
+        try g.drainBlocks()
+        XCTAssertEqual(try cpu.read(counter,8),1)
+        XCTAssertEqual(g.scheduler.order.count,1)
+        XCTAssertEqual(g.pendingWorkCount,0)
+        for _ in 0..<2 {
+            try cpu.beginUIEvent()
+            try g.drainBlocks()
+        }
+        XCTAssertTrue(g.scheduler.workers.isEmpty)
+        XCTAssertEqual(try cpu.read(counter,8),1)
+    }
+
     func testDispatchResumesAtFrameBoundaryBeforeReleasingItsSerialQueue() throws {
         // Increment the captured counter twice. The first frame ends after
         // the first store. A second block records when it receives the lane.

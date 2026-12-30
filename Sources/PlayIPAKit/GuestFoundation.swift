@@ -4061,6 +4061,18 @@ extension UIKitGuest {
             let result = try make("NSArray")
             collection.arrays[result] = prefix + suffix
             cpu.x[0] = result
+        case ("NSMutableArray","setArray:"):
+            guard ["NSArray","NSMutableArray","NSConstantArray"].contains(type(arg)) else {
+                throw Stop("置き換え元には配列が必要です")
+            }
+            if object == arg { return true }
+            let items = try elements(arg)
+            // Capture the source before replacing the receiver. Replacement
+            // retains the elements and only growth needs additional slots.
+            let growth = max(0,items.count - (collection.arrays[object]?.count ?? 0))
+            try charge(growth)
+            try cpu.write(object &+ 128,cpu.read(object &+ 128,8) &+ 1,8)
+            collection.arrays[object] = items
         case ("NSMutableArray","addObjectsFromArray:"):
             let items = try elements(arg)
             try charge(items.count)

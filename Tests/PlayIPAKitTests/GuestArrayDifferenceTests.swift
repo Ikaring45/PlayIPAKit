@@ -17,6 +17,42 @@ final class GuestArrayDifferenceTests: XCTestCase {
         return ref
     }
 
+    func testSetArrayPreservesTheReceiverAndSnapshotsTheSource() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let a = try g.make("NSNumber"), b = try g.make("NSNumber")
+        let target = try array(g,[a]), source = try array(g,[b,a,b])
+        let entries = g.collection.entries
+        let before = try g.cpu.read(target+128,8)
+        _ = try send(g,target,"setArray:",source)
+        XCTAssertEqual(g.collection.arrays[target],[b,a,b])
+        XCTAssertEqual(g.collection.entries,entries+2)
+        XCTAssertEqual(try g.cpu.read(target+128,8),before+1)
+        _ = try send(g,source,"removeAllObjects")
+        _ = try send(g,target,"setArray:",target)
+        XCTAssertEqual(g.collection.arrays[target],[b,a,b])
+        XCTAssertEqual(try g.cpu.read(target+128,8),before+1)
+        _ = try send(g,target,"setArray:",source)
+        XCTAssertEqual(g.collection.arrays[target],[])
+    }
+
+    func testSetArrayRejectsInvalidAndOverBudgetInputsBeforeMutation() throws {
+        let g = try UIKitGuest(MachImage(Data(count:32)))
+        let a = try g.make("NSString"), b = try g.make("NSNumber")
+        let target = try array(g,[a]), source = try array(g,[b,b])
+        let before = try g.cpu.read(target+128,8)
+        g.collection.entries = g.cpu.objectLimit*8
+        for invalid in [0,a,source] {
+            XCTAssertThrowsError(try send(g,target,"setArray:",invalid))
+            XCTAssertEqual(g.collection.arrays[target],[a])
+            XCTAssertEqual(try g.cpu.read(target+128,8),before)
+        }
+        let sameCount = try g.make("NSArray")
+        g.collection.arrays[sameCount] = [b]
+        _ = try send(g,target,"setArray:",sameCount)
+        XCTAssertEqual(g.collection.arrays[target],[b])
+        XCTAssertEqual(g.collection.entries,g.cpu.objectLimit*8)
+    }
+
     private func changes(_ g:UIKitGuest,_ diff:Int) throws -> [Int] {
         let state = try g.cpu.reserve(64), buffer = try g.cpu.reserve(8)
         var refs = [Int]()

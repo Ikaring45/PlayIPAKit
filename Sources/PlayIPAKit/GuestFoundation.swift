@@ -2048,11 +2048,11 @@ extension UIKitGuest {
         case ("NSString","characterAtIndex:"): cpu.x[0] = try guestCharacter(object,at:arg)
         case ("NSString","description"): cpu.x[0] = object
         case ("NSString","length"): cpu.x[0] = try text(object).utf16.count
-        case ("NSObject","isEqual:"): cpu.x[0] = object == arg ? 1 : 0
+        case ("NSObject","isEqual:"), ("NSNull","isEqual:"): cpu.x[0] = object == arg ? 1 : 0
         case ("NSObject","description"):
             guard let name = objects[object] else { return false }
             cpu.x[0] = try property("<\(name): 0x\(String(UInt(bitPattern:object),radix:16))>")
-        case ("NSObject","hash"): cpu.x[0] = object
+        case ("NSObject","hash"), ("NSNull","hash"): cpu.x[0] = object
         case ("NSString","isEqualToString:"), ("NSString","isEqual:"):
             cpu.x[0] = try arg != 0 && text(object) == text(arg) ? 1 : 0
         case ("NSUserDefaults","initWithSuiteName:"):

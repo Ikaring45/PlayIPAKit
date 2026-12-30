@@ -39,6 +39,30 @@ final class GuestEventBudgetTests: XCTestCase {
     private let dataFromObjC = "_$s10Foundation4DataV36_unconditionallyBridgeFromObjectiveCyACSo6NSDataCSgFZ"
     private let dataToObjC = "_$s10Foundation4DataV19_bridgeToObjectiveCSo6NSDataCyF"
 
+    func testNullClassAndSingletonUseDistinctIdentity() throws {
+        let g = try guest(), cls = entry+128, string = try g.make("NSString")
+        g.image.imports[cls] = "_OBJC_CLASS_$_NSNull"
+        g.stringValues[string] = "<null>"
+        func send(_ receiver:Int,_ message:String,_ other:Int = 0) throws -> Int {
+            g.cpu.x[0] = receiver
+            g.cpu.x[2] = other
+            try g.dispatch("_objc_msgSend$"+message)
+            return g.cpu.x[0]
+        }
+        let value = try send(cls,"null")
+        XCTAssertNotEqual(value,cls)
+        XCTAssertNotEqual(value,0)
+        XCTAssertEqual(try send(cls,"null"),value)
+        for ref in [cls,value] {
+            XCTAssertEqual(try send(ref,"isEqual:",ref),1)
+            XCTAssertEqual(try send(ref,"isEqual:",string),0)
+            XCTAssertEqual(try send(ref,"isEqual:",0),0)
+            XCTAssertEqual(try send(ref,"hash"),ref)
+        }
+        XCTAssertEqual(try send(cls,"isEqual:",value),0)
+        XCTAssertEqual(try send(value,"isEqual:",cls),0)
+    }
+
     func testSwiftDataBridgeUsesInlineAndSliceLayouts() throws {
         let g = try guest(), cpu = g.cpu
         for length in [0,1,14,15,100] {
